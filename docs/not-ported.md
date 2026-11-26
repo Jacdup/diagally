@@ -1,0 +1,93 @@
+# What diagally doesn't port from ddt4all (yet)
+
+diagally is a port of [ddt4all](https://github.com/cedricp/ddt4all). This file lists
+everything it leaves out, and every place it deliberately behaves differently, so
+nothing is lost by accident. Function names refer to ddt4all's sources:
+`core/elm/elm.py` unless another file is named.
+
+## Adapter: STN extras (OBDLink, VLinker, VGate) — to add
+
+These need STN-based adapters, which are common and much faster than plain ELM327
+clones. diagally currently drives every adapter as a plain ELM327, which STN chips
+also understand.
+
+| Feature | ddt4all | Where it goes in diagally |
+|---|---|---|
+| **STN detection.** `STI` gives the chip and firmware (`STN1110 v4.2.0`); `STP 53` tests basic STN support. ddt4all only probes on adapter types that can be STN, because some PIC clones misbehave on unknown commands. | `ELM.__init__` | `Elm::init` |
+| **UART buffer size**, from the chip: STN1xxx 0x1FF bytes, STN2xxx 0x3FF. Needed by the large-request path below. | `ELM.__init__` (`elm_uart_buffer_size`) | `Elm` field |
+| **STPX transmission.** With firmware ≥ 4.20, requests go out as `STPX D:<frames>,R:<n>`. The chip paces consecutive frames by the ECU's flow control, sending a whole block per command. Used instead of `send_can` whenever available. | `send_can_cfc` (`opt_stpx_full`) | an alternative to `Elm::can_request_auto` |
+| **Chip-side ISO-TP** (option `opt_caf`, recommended for wireless OBDLink): <br>• **CAN init:** `AT CAF1`, `STCSEGR 1`, `STCSEGT 1` instead of the second `AT CAF0`. <br>• **After addressing:** `STCFCPA <tx>, <rx>`. <br>• **Requests:** `STPX D:<payload>,R:1`. When the command exceeds the UART buffer, `STPX L:<len>,R:1` is sent first, then the data after `DATA>`. | `init_can`, `set_can_addr`, `send_can_cfc_caf` | `Elm::connect_can` (marked there), a third request path |
+| **Full fault lists.** With STPX, ddt4all sends `19 02 <mask>` unchanged. Without it, it rewrites the mask to AF because the full list overflows an ELM327 (seen in a real log: `BUFFER FULL` on a 195-byte list). | `send_cmd` | `Elm::mask_fault_reads` |
+| **Second CAN line.** For STN adapters rewired for another bus: `STP 53` (11-bit) or `STP 54` (29-bit), `STPBR 500000` or `STPBR 250000`. It probes with `0210C0` and falls back to `AT SP` on `CAN ERROR`. | `set_can_500`, `set_can_250` (`opt_can2`) | `Elm::connect_can` |
+| **UART speed switch.** `ST SBR <baud>` after connecting, then reopening the port at that speed. | `change_device_speed` | after `Elm::open_serial` |
+
+## Adapter: other omissions
+
+- **UART speed switch on ELM327:** `ATBRD 45/23/11/8` for 57600, 115200, 230400 and 500000 baud (`change_device_speed`).
+- **Adapter types and per-type serial settings:**
+  - ddt4all's adapter types: STD_USB, STD_BT, STD_WIFI, OBDLINK, VLINKER, VGATE, ELS27, DERLEK.
+  - It saves settings per port (RTS/CTS, DSR/DTR, timeouts) in `core/elm/device_manager.py` and `options.py`.
+  - ELS27 V5 also gets `ATSP6`, `ATSH81` at connect.
+  - diagally uses one setting for every adapter: 8N1, no flow control.
+- **Reply-count cache:** ddt4all can append the expected number of reply frames to a request, so the adapter answers without waiting out its timeout (`l1_cache`). It is off by default (`opt_n1c`).
+- **Double bit-rate detection:** when an ECU's bit rate is uncertain, ddt4all tries 250k, sends `0210C0`, and switches to 500k on `CAN ERROR` (`set_can_addr`, `brp`). It can also force the CAN line by choice (`canline`). diagally takes the rate from the ECU file.
+- **CAN timeout:**
+  - The user option `cantimeout` sends `AT ST`.
+  - `set_can_timeout` stretches the timeout, e.g. to 1500 ms while clearing faults (`param_widget.py` `clearDTC`).
+- **Pacing and caching:**
+  - Per-request delays (`serviceDelay`) and bus-load gaps (`cmd`).
+  - Replies cached within one screen refresh (`request`, `rsp_cache`).
+- **Logging:** `elm_*.txt`, `ecu_*.txt` and screen logs. If diagally writes the same formats, `tools/elm_traces.py` can turn its own sessions into test fixtures.
+- **Error counters:** frame errors, `BUFFER FULL`, `?`, `NO DATA`, timeouts, RX and CAN errors. diagally only uses frame errors and `BUFFER FULL`, to switch to manual flow control.
+- **Closing:** ddt4all sends `ATZ` when it closes the adapter (`ELM.__del__`), and has `ATPC` (`close_protocol`).
+- **Not in milestone 1:**
+  - CAN sniffer (`init_can_sniffer`, `monitor_can_bus` with `ATMA`)
+  - DoIP (`core/doip`)
+  - the custom USB-CAN device (`core/usbdevice`)
+
+## Deliberate differences from ddt4all
+
+**Adapter**
+- **Separation time:** ISO-TP separation times F1–F9 mean 100–900 µs, as in ISO 15765-2. ddt4all reads them as 100–900 ms, which is only slower.
+- **Speed probing:** speeds the user didn't pick get 1.5 s to answer. ddt4all gives 5 s for `ATZ` and 0.75 s for `ATI`.
+- **Connecting:** no bare carriage return is sent, because that repeats the adapter's last command.
+- **Manual flow control:** diagally stops asking for consecutive frames that never come. ddt4all loops forever.
+- **"Response pending":** every such notice is ignored when the real reply also came. ddt4all drops only the first.
+- **K-line replies:** adapter notes such as `BUS INIT: ...OK` aren't mixed into the reply bytes.
+
+**Database**
+- **Writes that can't be checked:**
+  - Multi-byte little-endian writes are refused: ddt4all's encoder disagrees with its own decoder.
+  - Values that don't fit the field are rejected instead of written garbled.
+- **Rounding:** typed scaled values are rounded to the nearest step, not truncated.
+- **Faults:**
+  - Fault fields use normal display values (labels, scaling).
+  - Header fields (fault count, availability mask) aren't repeated in every fault.
+  - A record length of 0 is reported instead of dividing by zero.
+- **Broken sizes:** data with a negative size loads as unusable instead of failing the whole ECU file.
+
+## ECU database omissions
+
+- **Other database sources:**
+  - the DDT2000 XML database (`eculist.xml`, `ecus/*.xml`; `core/ecu/ecu_file.py`, `ecu_database.py`)
+  - user-made ECUs (`json/*.json.targets`)
+  - converting `vehicles/projects.xml`
+  - building `ecu.zip` with its graphics (`core/parameters/helpers.py`)
+- **Addressing:** DoIP addressing tables, and finding an address from a CAN ID (ambiguous in the tables).
+- **Unused fields:**
+  - request `minbytes`, `deny_sds`
+  - data item `ref`
+  - ECU `kw1`/`kw2`
+  - device `dtctype`/`devicedata`
+  - data `byte`/`binary`/`description`
+- **"MoreDTC" follow-up fault reads:** these never worked in ddt4all (`param_widget.py` `readDTC` sends the Python list's text).
+- **Editing:** the data editor, screen designer, JSON export, "Create new ECU" and "Identify ECU".
+- **Simulation mode:** canned replies.
+
+## Application features after milestone 1
+
+- the 14 plugins
+- recording values to CSV
+- the sniffer view
+- the manual command line and the session selector
+- languages other than English
