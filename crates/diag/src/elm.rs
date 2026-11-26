@@ -1,8 +1,8 @@
 //! ELM327 adapter driver: AT commands over a `Transport`, carrying diagnostic
 //! requests over CAN (ISO-TP) or K-line. Port of ddt4all's `elm.py`.
 //!
-//! Not ported: STN-only extensions (STPX, the second CAN line), UART speed
-//! switching, and the reply-count cache that ddt4all leaves switched off.
+//! Not ported yet, notably the STN extras (STPX, chip-side ISO-TP, second CAN line)
+//! and UART speed switching: see docs/not-ported.md.
 
 use std::fmt;
 use std::io;
@@ -608,6 +608,9 @@ fn with_fault_mask(payload: &[u8]) -> Vec<u8> {
         _ => payload.to_vec(),
     }
 }
+
+#[cfg(test)]
+mod replay;
 
 #[cfg(test)]
 mod tests {
