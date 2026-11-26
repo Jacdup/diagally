@@ -7,6 +7,8 @@ use std::fmt;
 use std::thread;
 use std::time::Duration;
 
+use serde::Serialize;
+
 use crate::db::{
     Addressing, AutoIdent, Button, Database, EcuFile, EncodeError, Fault, Match, Protocol, Screen,
 };
@@ -56,6 +58,30 @@ impl<T: Transport> Adapter for Elm<T> {
 
     fn request(&mut self, payload: &[u8]) -> Result<Vec<u8>, elm::Error> {
         Elm::request(self, payload)
+    }
+}
+
+/// So an app can pick the adapter at run time.
+impl<A: Adapter + ?Sized> Adapter for Box<A> {
+    fn connect_can(
+        &mut self,
+        request_id: &str,
+        response_id: &str,
+        rate: CanBitRate,
+    ) -> Result<(), elm::Error> {
+        (**self).connect_can(request_id, response_id, rate)
+    }
+
+    fn connect_kline(&mut self, address: &str, init: KLineInit) -> Result<(), elm::Error> {
+        (**self).connect_kline(address, init)
+    }
+
+    fn start_session(&mut self, request: &[u8]) -> Result<Vec<u8>, elm::Error> {
+        (**self).start_session(request)
+    }
+
+    fn request(&mut self, payload: &[u8]) -> Result<Vec<u8>, elm::Error> {
+        (**self).request(payload)
     }
 }
 
@@ -110,7 +136,7 @@ impl From<EncodeError> for Error {
 }
 
 /// An ECU that answered a scan.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Found {
     /// Diagnostic address, hex.
     pub address: String,
@@ -123,7 +149,7 @@ pub struct Found {
 }
 
 /// One request's decoded outputs, or why there are none.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct RequestValues {
     /// Display value per data name; `None` where there is none.
     pub values: BTreeMap<String, Option<String>>,

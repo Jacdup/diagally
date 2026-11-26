@@ -5,9 +5,9 @@
 
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Layout {
     /// Category name -> names of its screens, in display order.
@@ -21,7 +21,7 @@ impl Layout {
     }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Screen {
     pub width: i32,
@@ -38,7 +38,7 @@ pub struct Screen {
     pub buttons: Vec<Button>,
 }
 
-#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Rect {
     pub left: i32,
@@ -47,7 +47,7 @@ pub struct Rect {
     pub height: i32,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Font {
     pub name: String,
@@ -58,29 +58,29 @@ pub struct Font {
     pub italic: bool,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Label {
     pub text: String,
     pub color: String,
-    #[serde(rename = "fontcolor")]
+    #[serde(rename(deserialize = "fontcolor"))]
     pub font_color: String,
     pub alignment: String,
-    #[serde(rename = "bbox")]
+    #[serde(rename(deserialize = "bbox"))]
     pub rect: Rect,
     pub font: Font,
 }
 
 /// A data value shown (or edited) next to its name.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Field {
     /// Data name, also the output or input name in `request`.
-    #[serde(rename = "text")]
+    #[serde(rename(deserialize = "text"))]
     pub data: String,
     pub request: String,
     pub color: String,
-    #[serde(rename = "fontcolor")]
+    #[serde(rename(deserialize = "fontcolor"))]
     pub font_color: String,
     /// Width of the name part; the value takes the rest of `rect`.
     pub width: i32,
@@ -88,7 +88,7 @@ pub struct Field {
     pub font: Font,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Button {
     pub text: String,
@@ -99,13 +99,13 @@ pub struct Button {
     pub send: Vec<Send>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Send {
-    #[serde(rename = "RequestName")]
+    #[serde(rename(deserialize = "RequestName"))]
     pub request: String,
     /// Milliseconds to wait after sending, as text.
-    #[serde(rename = "Delay")]
+    #[serde(rename(deserialize = "Delay"))]
     pub delay: String,
 }
 

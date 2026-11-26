@@ -9,7 +9,7 @@ use std::fs::File;
 use std::io::{self, BufReader, Read, Seek};
 use std::path::Path;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use zip::ZipArchive;
 use zip::result::ZipError;
 
@@ -31,7 +31,7 @@ pub struct EcuEntry {
 }
 
 /// What an ECU reports about itself, used to pick its definition.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct AutoIdent {
     pub diagnostic_version: String,
     pub supplier_code: String,
@@ -60,7 +60,7 @@ impl AutoIdent {
 }
 
 /// How well an ECU's identity matched its definition.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum Match {
     Exact,
     /// Same supplier and software, nearest version.
