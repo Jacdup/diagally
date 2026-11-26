@@ -83,7 +83,8 @@ also understand.
 **App**
 - **Button notices:** a button's notices can be cancelled. ddt4all only shows them.
 - **Text values:** control characters in text values show as `·`.
-- **Screens:** shown as a list by default, with ddt4all's fixed layout one click away.
+- **Screens:** shown as a list by default, with ddt4all's fixed layout one click away. In the list, each value has its write box and Send button on its own row. The layout is scaled to fit the window.
+- **Empty notices:** a button's empty notices are skipped, as ddt4all does for DDT2000 XML screens. Most notices in real layouts are empty.
 
 **Database**
 - **Writes that can't be checked:**

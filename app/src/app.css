@@ -425,6 +425,36 @@ progress {
   font-size: inherit;
 }
 
+/* A screen as a list: name, value, and in Expert mode the write box and its button. */
+.rows {
+  display: grid;
+  grid-template-columns: minmax(160px, max-content) minmax(100px, 1fr) auto;
+  align-items: center;
+  gap: 0.45rem 1.25rem;
+  margin: 0.75rem 0;
+}
+
+.rows .name {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.rows .read {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.rows .write {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.rows .write select,
+.rows .write input {
+  min-width: 12rem;
+}
+
 .canvas-wrap {
   overflow-x: auto;
   margin-top: 0.5rem;

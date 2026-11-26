@@ -24,7 +24,13 @@ export type Rect = { left: number; top: number; width: number; height: number };
 export type Font = { name: string; size: number; bold: boolean; italic: boolean };
 export type Label = { text: string; alignment: string; rect: Rect; font: Font };
 export type Field = { data: string; request: string; width: number; rect: Rect; font: Font };
-export type Button = { text: string; rect: Rect; font: Font; messages: string[] };
+export type Button = {
+  text: string;
+  rect: Rect;
+  font: Font;
+  messages: string[];
+  send: { request: string; delay: string }[];
+};
 export type Screen = {
   width: number;
   height: number;

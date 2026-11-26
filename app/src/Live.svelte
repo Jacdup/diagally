@@ -48,13 +48,14 @@
       {#each categories as [category, screens] (category)}
         <details open>
           <summary>{category}</summary>
-          {#each screens as name (name)}
+          {#each screens as name, i (i)}
             <button class:active={name === current} onclick={() => (current = name)}>{name}</button>
           {/each}
         </details>
       {/each}
     </nav>
     {#if ecu.layout.screens[current]}
+      {#key current}
       <ScreenView
         name={current}
         screen={ecu.layout.screens[current]}
@@ -64,6 +65,7 @@
         {expert}
         onpressed={(replies) => (values = { ...values, ...replies })}
       />
+      {/key}
     {/if}
   </div>
 {/if}
