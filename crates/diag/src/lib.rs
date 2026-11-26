@@ -3,4 +3,5 @@
 
 pub mod db;
 pub mod hex;
+pub mod proto;
 pub mod transport;
