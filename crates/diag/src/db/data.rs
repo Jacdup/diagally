@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::Range;
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
 use crate::hex;
 
@@ -57,7 +57,9 @@ impl DataItem {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct EcuData {
-    #[serde(rename = "bitscount")]
+    /// 0 for the few real definitions with a negative size: they decode to nothing,
+    /// as in ddt4all, without stopping the rest of the file from loading.
+    #[serde(rename = "bitscount", deserialize_with = "size")]
     pub bits_count: usize,
     /// Byte length for ASCII data; also selects the sign bit (8 or 16 bits only).
     #[serde(rename = "bytescount")]
@@ -179,6 +181,9 @@ impl EcuData {
         item: &DataItem,
         ecu_endian: Endian,
     ) -> Result<(), EncodeError> {
+        if self.bits_count == 0 {
+            return Err(EncodeError::InvalidRequest("data has no size".into()));
+        }
         let value = fit(&self.parse_input(input)?, self.bits_count)
             .ok_or_else(|| EncodeError::OutOfRange(input.to_owned()))?;
         let outside = || EncodeError::InvalidRequest("data item lies outside the request".into());
@@ -270,6 +275,10 @@ impl EcuData {
             _ => None,
         }
     }
+}
+
+fn size<'de, D: Deserializer<'de>>(deserializer: D) -> Result<usize, D::Error> {
+    Ok(usize::try_from(i64::deserialize(deserializer)?).unwrap_or(0))
 }
 
 fn to_u64(bytes: &[u8]) -> Option<u64> {
@@ -545,6 +554,18 @@ mod tests {
             wide.encode("0102", &mut request, &first, Endian::Little),
             Err(EncodeError::UnsupportedLittleEndian)
         );
+    }
+
+    #[test]
+    fn negative_size_loads_as_unusable() {
+        let broken = data(r#"{"bitscount": -6, "bytescount": 0}"#);
+        let first = item(r#"{"firstbyte": 1}"#);
+        assert_eq!(broken.bits_count, 0);
+        assert_eq!(broken.display(&[0xFF], &first, Endian::Big), None);
+        assert!(matches!(
+            broken.encode("0", &mut [0xFF], &first, Endian::Big),
+            Err(EncodeError::InvalidRequest(_))
+        ));
     }
 
     #[test]
