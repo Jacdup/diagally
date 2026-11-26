@@ -2,9 +2,11 @@
 //! in the JSON format ddt4all produces.
 
 mod data;
+mod database;
 mod ecu_file;
 mod layout;
 
 pub use data::{DataItem, EcuData, EncodeError, Endian};
+pub use database::{AutoIdent, Database, DbError, EcuEntry, Match};
 pub use ecu_file::{Device, EcuFile, Obd, Protocol, Request};
 pub use layout::{Button, Field, Font, Label, Layout, Rect, Screen, Send};

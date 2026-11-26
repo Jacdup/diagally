@@ -8,7 +8,7 @@ use serde::Deserialize;
 use super::{DataItem, EcuData, EncodeError, Endian};
 use crate::hex;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Deserialize)]
 pub enum Protocol {
     #[serde(rename = "CAN")]
     Can,
