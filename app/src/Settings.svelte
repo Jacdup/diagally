@@ -6,6 +6,8 @@
 
   let { expert = $bindable(), onclose }: { expert: boolean; onclose: () => void } = $props();
 
+  const logs = api.logFolder();
+
   async function toggle(event: Event) {
     const box = event.currentTarget as HTMLInputElement;
     const on = box.checked;
@@ -35,6 +37,11 @@
       <span class="muted small">{s.settingsPanel.expertHint}</span>
     </span>
   </label>
+  {#await logs then folder}
+    {#if folder}
+      <p class="muted small">{s.settingsPanel.logs} <span class="path">{folder}</span></p>
+    {/if}
+  {/await}
   <p class="muted small">{s.settingsPanel.about}</p>
   <button class="primary" onclick={onclose}>{s.settingsPanel.close}</button>
 </div>

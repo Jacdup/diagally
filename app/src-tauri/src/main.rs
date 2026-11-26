@@ -12,10 +12,10 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use diag::db::{Addressing, AutoIdent, Database, EcuFile, Fault, Layout, Match, Protocol};
-use diag::elm::Elm;
+use diag::elm::{Elm, SessionLog};
 use diag::session::{Adapter, Found, RequestValues, Session};
 use diag::sim::Simulator;
-use diag::transport::{self, SerialPortType};
+use diag::transport::{self, SerialPortType, Transport};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -140,6 +140,19 @@ fn save_settings(app: &AppHandle, settings: &Settings) {
     }
 }
 
+/// Where adapter sessions are logged, in ddt4all's formats.
+fn log_dir(app: &AppHandle) -> Option<PathBuf> {
+    app.path().app_log_dir().ok()
+}
+
+/// Best effort, like settings: diagnostics go on without a log.
+fn logged<T: Transport>(mut elm: Elm<T>, app: &AppHandle) -> Elm<T> {
+    if let Some(log) = log_dir(app).and_then(|dir| SessionLog::in_dir(&dir).ok()) {
+        elm.log_to(log);
+    }
+    elm
+}
+
 fn session(state: &mut State) -> Result<&mut Session<Box<dyn Adapter + Send>>> {
     state
         .session
@@ -197,6 +210,13 @@ fn settings(app: AppHandle) -> Settings {
 }
 
 #[tauri::command]
+fn log_folder(app: AppHandle) -> String {
+    log_dir(&app)
+        .map(|dir| dir.display().to_string())
+        .unwrap_or_default()
+}
+
+#[tauri::command]
 fn adapters() -> Vec<Port> {
     transport::serial_ports()
         .into_iter()
@@ -228,11 +248,11 @@ async fn connect(app: AppHandle, adapter: String, database: String) -> Result<Co
             let simulated = Database::open(&database).map_err(text)?;
             (Box::new(Simulator::new(simulated)), SIMULATOR.to_owned())
         } else if adapter.contains(':') {
-            let elm = Elm::open_tcp(&adapter).map_err(text)?;
+            let elm = logged(Elm::open_tcp(&adapter).map_err(text)?, app);
             let identity = elm.identity().to_owned();
             (Box::new(elm), identity)
         } else {
-            let elm = Elm::open_serial(&adapter, BAUD_RATE).map_err(text)?;
+            let elm = logged(Elm::open_serial(&adapter, BAUD_RATE).map_err(text)?, app);
             let identity = elm.identity().to_owned();
             (Box::new(elm), identity)
         };
@@ -427,6 +447,7 @@ fn main() {
         .manage(Mutex::new(State::default()))
         .invoke_handler(tauri::generate_handler![
             settings,
+            log_folder,
             adapters,
             connect,
             disconnect,

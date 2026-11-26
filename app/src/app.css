@@ -618,6 +618,11 @@ progress {
   align-self: flex-end;
 }
 
+.dialog .path {
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
 .switch {
   display: flex;
   gap: 0.75rem;

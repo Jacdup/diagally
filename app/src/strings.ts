@@ -69,6 +69,7 @@ export const s = {
     expertHint: "Allows writing values, running routines and resetting ECUs.",
     confirmExpert:
       "Expert mode lets you change how ECUs work. A wrong value can disable parts of the vehicle. Turn it on?",
+    logs: "Adapter sessions are logged in",
     about: "diagally is free software under GPL-3.0, built on ddt4all.",
     close: "Close",
   },

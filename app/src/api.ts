@@ -54,6 +54,7 @@ export type Progress = { done: number; total: number; ecu: Card | null };
 
 export const api = {
   settings: () => invoke<Settings>("settings"),
+  logFolder: () => invoke<string>("log_folder"),
   adapters: () => invoke<Port[]>("adapters"),
   connect: (adapter: string, database: string) =>
     invoke<Connected>("connect", { adapter, database }),
