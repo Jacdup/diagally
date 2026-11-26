@@ -2,6 +2,7 @@
 //! diagnostic protocols and the ECU database.
 
 pub mod db;
+pub mod elm;
 pub mod hex;
 pub mod proto;
 pub mod transport;
