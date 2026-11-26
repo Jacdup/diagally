@@ -8,6 +8,8 @@ use std::collections::BTreeMap;
 
 use diag::db::{Database, EcuFile};
 use diag::hex;
+use diag::session::Session;
+use diag::sim::Simulator;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -24,6 +26,32 @@ fn assert_none_failed(what: &str, total: usize, failures: &[String]) {
         failures.len(),
         shown.len(),
         shown.join("\n")
+    );
+}
+
+#[test]
+#[ignore = "needs DIAGALLY_ECU_ZIP"]
+fn simulator_identifies_a_vehicle() {
+    let mut session = Session::new(Simulator::new(database()));
+    let found = session
+        .scan(&database(), Some("X84"), |_, _, _| {})
+        .expect("scans");
+    let identified = found.iter().filter(|ecu| ecu.definition.is_some()).count();
+    eprintln!(
+        "simulated X84: {} ECUs answered, {identified} identified",
+        found.len()
+    );
+    for ecu in found.iter().filter(|ecu| ecu.definition.is_none()) {
+        eprintln!(
+            "unidentified: {} {:?} {:?}",
+            ecu.address, ecu.bus, ecu.ident
+        );
+    }
+    assert!(!found.is_empty());
+    assert_eq!(
+        identified,
+        found.len(),
+        "every simulated ECU matches a definition"
     );
 }
 
