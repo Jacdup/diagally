@@ -14,7 +14,7 @@ npm install
 npm run tauri dev
 ```
 
-Set `DIAGALLY_SIM=1` first to add a simulated vehicle to the adapter list: its ECUs answer from your `ecu.zip`, so you can try diagally without an adapter or a car.
+Choose **Demo** as the connection to try diagally without an adapter or a car: a simulated vehicle answers from your `ecu.zip`.
 
 ## Test
 

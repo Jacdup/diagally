@@ -204,8 +204,17 @@ select {
   gap: 0.5rem;
 }
 
-.row input {
+.row input,
+.row select {
   flex: 1;
+}
+
+.field > .secondary {
+  align-self: flex-start;
+}
+
+.field p {
+  margin: 0;
 }
 
 .tag {
@@ -404,6 +413,16 @@ progress {
   background: var(--sunken);
   color: var(--text);
   font-weight: 600;
+}
+
+.segmented.fill {
+  display: flex;
+}
+
+.segmented.fill button {
+  flex: 1;
+  padding: 0.45rem 0.5rem;
+  font-size: inherit;
 }
 
 .canvas-wrap {

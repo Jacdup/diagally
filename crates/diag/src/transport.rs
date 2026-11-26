@@ -7,7 +7,7 @@ use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::time::{Duration, Instant};
 
-pub use serialport::SerialPort;
+pub use serialport::{SerialPort, SerialPortInfo, SerialPortType};
 
 pub trait Transport {
     /// Sends all of `data` to the adapter.
@@ -81,11 +81,10 @@ pub fn open_serial(path: &str, baud_rate: u32) -> io::Result<Link<Box<dyn Serial
     Ok(Link::new(port))
 }
 
-/// Serial port names, for the user to pick from.
-pub fn serial_ports() -> Vec<String> {
-    serialport::available_ports()
-        .map(|ports| ports.into_iter().map(|port| port.port_name).collect())
-        .unwrap_or_default()
+/// Serial ports to pick from, with whether each is USB or Bluetooth when the
+/// system says.
+pub fn serial_ports() -> Vec<SerialPortInfo> {
+    serialport::available_ports().unwrap_or_default()
 }
 
 /// Opens a WiFi adapter, usually at 192.168.0.10:35000.

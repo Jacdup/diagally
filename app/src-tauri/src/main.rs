@@ -15,11 +15,11 @@ use diag::db::{Addressing, AutoIdent, Database, EcuFile, Fault, Layout, Match, P
 use diag::elm::Elm;
 use diag::session::{Adapter, Found, RequestValues, Session};
 use diag::sim::Simulator;
-use diag::transport;
+use diag::transport::{self, SerialPortType};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 
-/// The adapter choice that works without hardware, offered when DIAGALLY_SIM is set.
+/// The adapter choice that works without hardware: a simulated vehicle.
 const SIMULATOR: &str = "Simulator";
 /// ELM327 adapters' usual serial speed; others are tried after it.
 const BAUD_RATE: u32 = 38400;
@@ -59,6 +59,16 @@ struct Card {
     /// "exact", "closest" or "unknown" (no definition in the database).
     matched: &'static str,
     ident: AutoIdent,
+}
+
+/// A serial port an adapter may be on.
+#[derive(Debug, Serialize)]
+struct Port {
+    name: String,
+    /// "usb", "bluetooth", or "other" when the system doesn't say.
+    kind: &'static str,
+    /// The USB device's name, if it gives one.
+    description: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -187,12 +197,22 @@ fn settings(app: AppHandle) -> Settings {
 }
 
 #[tauri::command]
-fn adapters() -> Vec<String> {
-    let mut adapters = transport::serial_ports();
-    if std::env::var_os("DIAGALLY_SIM").is_some() {
-        adapters.push(SIMULATOR.to_owned());
-    }
-    adapters
+fn adapters() -> Vec<Port> {
+    transport::serial_ports()
+        .into_iter()
+        .map(|port| {
+            let (kind, description) = match port.port_type {
+                SerialPortType::UsbPort(usb) => ("usb", usb.product.or(usb.manufacturer)),
+                SerialPortType::BluetoothPort => ("bluetooth", None),
+                _ => ("other", None),
+            };
+            Port {
+                name: port.port_name,
+                kind,
+                description: description.unwrap_or_default(),
+            }
+        })
+        .collect()
 }
 
 #[tauri::command]

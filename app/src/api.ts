@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 export type Settings = { adapter: string; database: string; vehicle: string };
+export type Port = { name: string; kind: "usb" | "bluetooth" | "other"; description: string };
 export type Ident = {
   diagnostic_version: string;
   supplier_code: string;
@@ -47,7 +48,7 @@ export type Progress = { done: number; total: number; ecu: Card | null };
 
 export const api = {
   settings: () => invoke<Settings>("settings"),
-  adapters: () => invoke<string[]>("adapters"),
+  adapters: () => invoke<Port[]>("adapters"),
   connect: (adapter: string, database: string) =>
     invoke<Connected>("connect", { adapter, database }),
   disconnect: () => invoke<void>("disconnect"),
