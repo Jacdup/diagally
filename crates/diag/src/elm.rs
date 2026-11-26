@@ -115,6 +115,9 @@ pub struct Elm<T> {
     keep_alive: Duration,
     /// Running average of data round trips, for manual flow control timing.
     response_time: Duration,
+    /// Read faults with status mask AF (`with_fault_mask`). ddt4all turns this
+    /// off on STN adapters with STPX, which carry the full list.
+    mask_fault_reads: bool,
 }
 
 impl Elm<Link<Box<dyn SerialPort>>> {
@@ -189,6 +192,7 @@ impl<T: Transport> Elm<T> {
             last_command: Instant::now(),
             keep_alive: KEEP_ALIVE,
             response_time: Duration::ZERO,
+            mask_fault_reads: true,
         }
     }
 
@@ -239,6 +243,9 @@ impl<T: Transport> Elm<T> {
             "AT H0",
             "AT L0",
             "AT AL",
+            "AT CAF0",
+            // ddt4all's STN branch sends AT CAF1, STCSEGR 1 and STCSEGT 1 here
+            // instead (docs/not-ported.md); plain ELMs get CAF0 again.
             "AT CAF0",
             flow_control,
         ];
@@ -319,7 +326,11 @@ impl<T: Transport> Elm<T> {
     /// Sends a diagnostic request to the connected ECU and returns its reply,
     /// which may be a negative response.
     pub fn request(&mut self, payload: &[u8]) -> Result<Vec<u8>, Error> {
-        let payload = with_fault_mask(payload);
+        let payload = if self.mask_fault_reads {
+            with_fault_mask(payload)
+        } else {
+            payload.to_vec()
+        };
         match self.bus {
             Bus::None => Err(Error::NotConnected),
             Bus::KLine { .. } => self.kline_request(&payload),
@@ -498,10 +509,12 @@ impl<T: Transport> Elm<T> {
     /// Sends a line expecting data, failing if the prompt doesn't come.
     fn exchange(&mut self, command: &str) -> Result<Reply, Error> {
         let text = self.raw(command)?;
-        if !text.contains('>') {
+        let reply = Reply::parse(&text, command);
+        // Like ddt4all, frames that came before a missing prompt still count.
+        if !text.contains('>') && reply.frames.is_empty() {
             return Err(Error::Timeout(command.to_owned()));
         }
-        Ok(Reply::parse(&text, command))
+        Ok(reply)
     }
 
     /// Sends a line and returns the adapter's text up to its prompt, or what came
@@ -690,6 +703,7 @@ mod tests {
             "AT L0",
             "AT AL",
             "AT CAF0",
+            "AT CAF0",
             "AT CFC1",
             "AT SH 745",
             "AT FC SH 745",
@@ -720,6 +734,7 @@ mod tests {
             "AT H0",
             "AT L0",
             "AT AL",
+            "AT CAF0",
             "AT CAF0",
             "AT CFC1",
             "AT CP 18",
