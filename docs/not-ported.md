@@ -37,7 +37,10 @@ also understand.
 - **Pacing and caching:**
   - Per-request delays (`serviceDelay`) and bus-load gaps (`cmd`).
   - Replies cached within one screen refresh (`request`, `rsp_cache`).
-- **Logging:** `elm_*.txt`, `ecu_*.txt` and screen logs. If diagally writes the same formats, `tools/elm_traces.py` can turn its own sessions into test fixtures.
+- **Logging:** diagally writes `elm_ddt.txt` and `ecu_ddt.txt` in ddt4all's formats, with UTC times. It leaves out:
+  - the screen log
+  - adapter init (`ATZ`, `ATI`), which runs before the log is attached
+  - the `Connect to: [<ECU>]` markers, so `tools/elm_traces.py` cuts no scan cases from diagally's logs
 - **Error counters:** frame errors, `BUFFER FULL`, `?`, `NO DATA`, timeouts, RX and CAN errors. diagally only uses frame errors and `BUFFER FULL`, to switch to manual flow control.
 - **Closing:** ddt4all sends `ATZ` when it closes the adapter (`ELM.__del__`), and has `ATPC` (`close_protocol`).
 - **Not in milestone 1:**

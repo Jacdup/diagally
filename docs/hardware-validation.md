@@ -1,0 +1,44 @@
+# Hardware validation
+
+diagally is tested against recorded ddt4all sessions and a simulated vehicle, but has not yet driven a real adapter. This checklist puts it on a real car, with ddt4all as the reference.
+
+## You need
+
+- diagally from this repository (`cd app`, `npm run tauri dev`), and ddt4all, on the same computer.
+- An ELM327 on USB and one on WiFi. Add Bluetooth if you have one.
+- A car with CAN. If you can, also an older car with an ECU on K-line.
+- Your `ecu.zip`.
+
+Only one program can use the adapter at a time. Close ddt4all before connecting diagally, and the other way round.
+
+Keep the ignition on throughout. For long sessions, put a charger on the battery.
+
+## For each adapter
+
+1. **Clear the logs.** In diagally, Settings shows the folder where adapter sessions are logged. Delete `elm_ddt.txt` and `ecu_ddt.txt` there, and the same files in ddt4all's `logs` folder.
+2. **Run the steps below** in diagally. Then repeat steps 2, 3, 5 and 7 in ddt4all on the same ECUs.
+3. **Keep the four log files** in a folder named after the adapter, for example `usb/` or `wifi/`.
+
+| # | Step | Passes when |
+|---|---|---|
+| 1 | Connect. | The adapter's name shows, for example "ELM327 v1.5". |
+| 2 | Scan the car. | ddt4all finds the same ECUs and matches them to the same definitions. |
+| 3 | Open three ECUs (engine, BCM or UCH, and one more). Read a few screens in List mode. | The values match ddt4all's on the same screens. |
+| 4 | Stay on one screen for a minute. | Values keep updating with no errors. This tests the keep-alive. |
+| 5 | Read faults. | The codes and statuses match ddt4all's. |
+| 6 | Clear faults on an ECU whose stored faults are harmless, then read them again. | The faults clear. Faults that are still present come back. |
+| 7 | Open Info. | The identification matches ddt4all's. |
+| 8 | Unplug the adapter while a screen is open, then connect again. | The error is readable, and connecting again works. |
+
+Don't write values in Expert mode during this run.
+
+### K-line
+
+If the car has an ECU on K-line, scan, then do steps 3, 5 and 7 on that ECU. diagally's K-line connect sequence has never run on hardware, so its logs matter most, especially if it fails.
+
+## What to send back
+
+- The log folder for each adapter.
+- Notes for each adapter and car: whether each step passed. For a value that doesn't match, give the ECU, the screen and both values.
+
+The logs contain your car's VIN, so keep them private. `tools/elm_traces.py` turns the logs into replay tests and leaves out the requests that carry a VIN.

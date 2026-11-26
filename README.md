@@ -22,7 +22,7 @@ Choose **Demo** as the connection to try diagally without an adapter or a car: a
 cargo test --workspace
 ```
 
-`crates/diag/tests/real_database.rs` explains the extra checks against a real `ecu.zip` and ddt4all's session logs, which aren't in the repository.
+`crates/diag/tests/real_database.rs` explains the extra checks against a real `ecu.zip` and ddt4all's session logs, which aren't in the repository. [docs/hardware-validation.md](docs/hardware-validation.md) is the checklist for trying diagally on a car.
 
 ## ECU database
 
