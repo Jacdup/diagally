@@ -86,8 +86,17 @@ fn loads_every_definition_and_layout() {
     let hrefs: Vec<String> = db.ecus.keys().cloned().collect();
     let mut failures = Vec::new();
     for href in &hrefs {
-        if let Err(e) = db.ecu_file(href) {
-            failures.push(e.to_string());
+        match db.ecu_file(href) {
+            Ok(ecu) => {
+                if let Err(e) = ecu.fault_clear_request() {
+                    failures.push(format!("{href}: {e}"));
+                }
+                if let Some(read) = ecu.fault_read_request() {
+                    let reply = hex::parse(&read.reply_bytes).unwrap_or_default();
+                    ecu.decode_faults(read, &reply);
+                }
+            }
+            Err(e) => failures.push(e.to_string()),
         }
         if let Err(e) = db.layout(href) {
             failures.push(e.to_string());
