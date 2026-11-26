@@ -17,9 +17,11 @@ Fixture format: ddt4all's own log lines ("> [time] Request: ..." and
     #> connect can <tx> <rx> <500|250>
     #> connected can <tx> <rx> <500|250> [manual] | connected kline
     #> unmasked                       (the next 19 02 xx goes out unchanged)
+    #> scan can <address> = <identity as JSON> | none
     #> request <hex> = <hex> | error <kind>
 """
 import bisect
+import json
 import re
 import sys
 from pathlib import Path
@@ -128,6 +130,8 @@ def group_events(events):
                 close()
                 state["proto"] = "can" if "CAN" in event[1] else "iso"
                 current = Group("connect" if state["proto"] == "can" else "iso-setup", state)
+            elif "Connect to: [SCAN]" in event[1] and current and current.kind == "connect":
+                current.scan = event[1].split("Addr: ")[1].strip()
             continue
         _, time, command, roundtrip, raw = event
         exchange = (command, time, raw, roundtrip)
@@ -154,7 +158,10 @@ def group_events(events):
                     tx = can.get("cp", "") + can["sh"] if len(can["sh"]) == 6 else can["sh"]
                     state.update(tx=tx, rx=words[2], rate=can.get("rate"))
                     current.target = (tx, words[2], can.get("rate"))
-                    close()
+                    if hasattr(current, "scan"):
+                        current.kind = "scan"  # identification requests follow
+                    else:
+                        close()
                     can = {}
                 continue
             if current and current.kind == "request" and command == "AT CFC0":
@@ -171,6 +178,9 @@ def group_events(events):
         frame = frame_of(command)
         if frame is None or state["proto"] is None:
             close()
+            continue
+        if current and current.kind == "scan":
+            current.exchanges.append(exchange)
             continue
         if state["proto"] == "iso":
             close()
@@ -209,10 +219,13 @@ def group_events(events):
 
 def expected_reply(group, ecu_rows, ecu_times):
     """What ddt4all made of the request, from ecu_ddt.txt."""
-    end = group.end()
+    return logged_reply(group.payload, group.end(), ecu_rows, ecu_times)
+
+
+def logged_reply(payload, end, ecu_rows, ecu_times):
     lo = bisect.bisect_left(ecu_times, end - 0.3)
     hi = bisect.bisect_right(ecu_times, end + 0.3)
-    replies = [reply for _, command, reply in ecu_rows[lo:hi] if command == group.payload]
+    replies = [reply for _, command, reply in ecu_rows[lo:hi] if command == payload]
     for reply in replies:
         compact = reply.replace(" ", "")
         if compact and re.fullmatch(r"[0-9A-F]+", compact) and len(compact) % 2 == 0:
@@ -240,6 +253,57 @@ def describe(group, expected):
     return (group.kind, mode, "multi-frame request" if sent else "", size, tuple(flags))
 
 
+IDENT_REQUESTS = {"1003", "22F1A0", "22F18A", "22F194", "22F195", "1001", "10C0", "2180", "1081"}
+
+
+def with_scan_requests(groups):
+    """Each scan, followed by its single-frame requests as request groups too."""
+    for group in groups:
+        yield group
+        if group.kind != "scan":
+            continue
+        for exchange in group.exchanges:
+            frame = frame_of(exchange[0])
+            if frame and frame[0] == "0":
+                request = Group("request", group.state)
+                request.first, request.exchanges = frame, [exchange]
+                request.payload = frame[2:2 + 2 * int(frame[1], 16)]
+                yield request
+
+
+def scan_ident(group, ecu_rows, ecu_times):
+    """ddt4all's identification of a scanned ECU (ecu_scanner.py identify_new,
+    identify_old, check_ecu) from the replies it got: ("none",) or the four
+    identity strings. None if other traffic is mixed in."""
+    replies = {}
+    for command, time, raw, roundtrip in group.exchanges:
+        frame = frame_of(command)
+        if not frame:
+            continue
+        payload = frame[2:2 + 2 * int(frame[1], 16)] if frame[0] == "0" else None
+        if payload not in IDENT_REQUESTS:
+            return None  # e.g. ddt4all's tester present running alongside
+        reply = logged_reply(payload, time + roundtrip, ecu_rows, ecu_times)
+        if reply is None:  # sessions aren't logged: read the single frame
+            sf = next((f for f in frames(raw) if f[0] == "0"), "")
+            reply = sf[2:2 + 2 * int(sf[1], 16)] if sf else ""
+        replies[payload] = "" if reply.startswith("7F") else reply
+
+    def text(hexes):
+        return bytes.fromhex(hexes).decode("utf-8", "ignore")
+
+    if "22F195" in replies and len(replies.get("22F1A0", "")) >= 8:
+        soft = bytes.fromhex(replies["22F194"][6:]).rstrip(b"\x00\xff ").decode("utf-8", "ignore")
+        return (str(int(replies["22F1A0"][6:8], 16)), text(replies["22F18A"][6:132]), soft,
+                text(replies["22F195"][6:38]))
+    record = bytes.fromhex(replies.get("2180", ""))
+    if len(record) >= 20:
+        return str(record[7]), record[8:12].decode("utf-8", "ignore"), record[16:18].hex().upper(), record[18:20].hex().upper()
+    if len(record) >= 15:
+        return str(record[2]), record[3:7].decode("utf-8", "ignore"), record[7:11].hex().upper(), record[11:15].hex().upper()
+    return ("none",)
+
+
 def has_vin(group, expected):
     if group.payload in VIN_REQUESTS:
         return True
@@ -253,7 +317,7 @@ def main():
     ecu_rows.sort()
     ecu_times = [row[0] for row in ecu_rows]
     cases, seen = [], set()
-    for group in group_events(events):
+    for group in with_scan_requests(group_events(events)):
         if group.kind == "init":
             identity = next((line.strip() for _, _, raw, _ in group.exchanges
                              for line in response_text(raw).split("\n")[1:]
@@ -273,6 +337,19 @@ def main():
             directives = (["#> manual"] if group.state["manual"] else []) + [f"#> connect can {tx} {rx} {rate}"]
             name = f"connect {'29' if len(tx) > 3 else '11'}-bit {rate}k" + (" after fallback" if group.state["manual"] else "")
             cases.append((name, directives, group))
+        elif group.kind == "scan" and hasattr(group, "target"):
+            ident = scan_ident(group, ecu_rows, ecu_times)
+            if ident is None:
+                continue
+            sent = [frame_of(c) for c, _, _, _ in group.exchanges if frame_of(c)]
+            how = "nothing" if ident == ("none",) else "UDS" if any("22F1A0" in s for s in sent) else "21 80 record"
+            key = ("scan", how, group.state["manual"])
+            if key in seen:
+                continue
+            seen.add(key)
+            result = "none" if ident == ("none",) else json.dumps(list(ident), ensure_ascii=False)
+            directives = (["#> manual"] if group.state["manual"] else []) + [f"#> scan can {group.scan} = {result}"]
+            cases.append((f"scan finds {how}" + (" after fallback" if group.state["manual"] else ""), directives, group))
         elif group.kind in ("request", "iso") and group.payload:
             expected = expected_reply(group, ecu_rows, ecu_times)
             if expected is None or has_vin(group, expected):

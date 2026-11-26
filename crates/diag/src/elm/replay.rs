@@ -4,10 +4,16 @@
 //! results must be what ddt4all made of the same replies.
 
 use std::cell::RefCell;
+use std::io::{Cursor, Write};
 use std::panic::{self, AssertUnwindSafe};
 use std::rc::Rc;
 
+use zip::ZipWriter;
+use zip::write::SimpleFileOptions;
+
 use super::*;
+use crate::db::Database;
+use crate::session::Session;
 use crate::transport::ScriptedTransport;
 
 const TRACES: &str = include_str!("../../tests/fixtures/elm_traces.txt");
@@ -79,6 +85,22 @@ fn outcome<T>(result: Result<T, Error>, show: impl Fn(T) -> String) -> String {
     }
 }
 
+/// A database with one unidentifiable CAN ECU, to scan `address` alone.
+fn one_ecu_at(address: &str) -> Database<Cursor<Vec<u8>>> {
+    let index = format!(
+        r#"{{"X.json": {{"ecuname": "X", "group": "X", "protocol": "CAN", "address": "{address}",
+            "projects": [], "autoidents": []}}}}"#
+    );
+    let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+    writer
+        .start_file("db.json", SimpleFileOptions::default())
+        .unwrap();
+    writer.write_all(index.as_bytes()).unwrap();
+    let mut archive = writer.finish().unwrap();
+    archive.set_position(0);
+    Database::from_reader(archive).unwrap()
+}
+
 fn rate(text: &str) -> CanBitRate {
     match text {
         "500" => CanBitRate::Kbps500,
@@ -140,6 +162,26 @@ fn run(case: &Case) {
                     address: "7A".into(),
                     init: KLineInit::Fast,
                 };
+            }
+            ["scan", "can", address] => {
+                let scanner = std::mem::replace(elm, Elm::new(adapter.clone()));
+                let mut session = Session::new(scanner);
+                let found = session.scan(&one_ecu_at(address), None, |_, _, _| {});
+                let found = found.expect("scans");
+                let got = found.first().map(|ecu| {
+                    let ident = &ecu.ident;
+                    let parts = [
+                        &ident.diagnostic_version,
+                        &ident.supplier_code,
+                        &ident.soft_version,
+                        &ident.version,
+                    ];
+                    parts.map(String::clone).to_vec()
+                });
+                let expected = expected.expect("scan result");
+                let expected =
+                    (expected != "none").then(|| serde_json::from_str(expected).unwrap());
+                assert_eq!(got, expected, "scan {address}");
             }
             ["request", payload] => {
                 let got = outcome(elm.request(&hex::parse(payload).unwrap()), |reply| {
