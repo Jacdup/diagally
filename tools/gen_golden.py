@@ -4,8 +4,7 @@ ddt4all's own EcuData, which diagally's port must reproduce.
     python -I tools/gen_golden.py <path-to-ddt4all-checkout>
 
 Cases where diagally deliberately differs from ddt4all are left out:
-exponent notation in displayed numbers, truncating (not rounding) scaled
-input, and multi-byte little-endian writes.
+truncating (not rounding) scaled input, and multi-byte little-endian writes.
 """
 import json
 import math
@@ -89,10 +88,7 @@ def decode_cases():
                         raw = EcuData(data).getIntValue(response.hex(), DataItem(item, ""), ecu_endian)
                         keys = {0, 1} | ({raw} if raw is not None and rng.random() < 0.7 else set())
                         data["lists"] = {str(k): f"Label {k}" for k in sorted(keys)}
-                    case = decode_case(data, item, ecu_endian, response)
-                    if data.get("scaled") and case["expected"] and "e" in case["expected"]:
-                        continue  # exponent notation, see module docstring
-                    cases.append(case)
+                    cases.append(decode_case(data, item, ecu_endian, response))
     for count in (1, 2, 5, 17):
         for endian in ("Big", "Little"):
             data = {"bitscount": count * 8, "bytescount": count, "bytesascii": True}

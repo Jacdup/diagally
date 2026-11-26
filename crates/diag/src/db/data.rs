@@ -164,8 +164,7 @@ impl EcuData {
             Some(decimals) => format!("{:.*}", decimals.len(), result),
             // `+ 0.0` turns -0.0 into 0.0, so it shows as "0".
             None if result.fract() == 0.0 => format!("{:.0}", result + 0.0),
-            // Unlike ddt4all (Python), never uses exponent notation: 1e-05 shows as 0.00001.
-            None => result.to_string(),
+            None => python_float(result),
         })
     }
 
@@ -275,6 +274,20 @@ impl EcuData {
             _ => None,
         }
     }
+}
+
+/// `x` as Python's `str(float)` writes it, which ddt4all users know: shortest
+/// round-trip digits, in exponent form below 1e-4 ("1.5e-07"). Python also uses
+/// exponents from 1e16 up, but those values are whole and never reach here.
+fn python_float(x: f64) -> String {
+    if x == 0.0 || x.abs() >= 1e-4 {
+        return x.to_string();
+    }
+    let scientific = format!("{x:e}");
+    let (mantissa, exponent) = scientific.split_once('e').expect("{:e} has an exponent");
+    let exponent: i32 = exponent.parse().expect("{:e} exponent is an integer");
+    let sign = if exponent < 0 { '-' } else { '+' };
+    format!("{mantissa}e{sign}{:02}", exponent.abs())
 }
 
 fn size<'de, D: Deserializer<'de>>(deserializer: D) -> Result<usize, D::Error> {
@@ -554,6 +567,19 @@ mod tests {
             wide.encode("0102", &mut request, &first, Endian::Little),
             Err(EncodeError::UnsupportedLittleEndian)
         );
+    }
+
+    #[test]
+    fn formats_numbers_like_python() {
+        assert_eq!(python_float(0.1), "0.1");
+        assert_eq!(python_float(-12.25), "-12.25");
+        assert_eq!(python_float(0.0001), "0.0001");
+        assert_eq!(python_float(1e-5), "1e-05");
+        assert_eq!(
+            python_float(-1.525900000020023e-7),
+            "-1.525900000020023e-07"
+        );
+        assert_eq!(python_float(3.268e-123), "3.268e-123");
     }
 
     #[test]
