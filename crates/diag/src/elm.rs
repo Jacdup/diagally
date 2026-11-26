@@ -7,12 +7,15 @@
 use std::fmt;
 use std::io;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::hex;
 use crate::proto::NegativeResponse;
 use crate::proto::isotp::{self, FlowControl};
 use crate::transport::{self, Link, SerialPort, Tcp, Transport};
+
+mod log;
+pub use log::SessionLog;
 
 /// Longest wait for the adapter's prompt.
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -118,6 +121,7 @@ pub struct Elm<T> {
     /// Read faults with status mask AF (`with_fault_mask`). ddt4all turns this
     /// off on STN adapters with STPX, which carry the full list.
     mask_fault_reads: bool,
+    log: Option<SessionLog>,
 }
 
 impl Elm<Link<Box<dyn SerialPort>>> {
@@ -193,7 +197,13 @@ impl<T: Transport> Elm<T> {
             keep_alive: KEEP_ALIVE,
             response_time: Duration::ZERO,
             mask_fault_reads: true,
+            log: None,
         }
+    }
+
+    /// Records the session from here on, in ddt4all's log formats.
+    pub fn log_to(&mut self, log: SessionLog) {
+        self.log = Some(log);
     }
 
     /// The adapter's own description, e.g. "ELM327 v1.5".
@@ -218,6 +228,7 @@ impl<T: Transport> Elm<T> {
             return Ok(());
         }
         self.bus = Bus::None;
+        self.mark("Init CAN");
         let extended = tx.len() > 3;
         let flow_control = if self.manual_flow_control {
             "AT CFC0"
@@ -284,6 +295,7 @@ impl<T: Transport> Elm<T> {
             return Ok(());
         }
         self.bus = Bus::None;
+        self.mark("Init ISO");
         for command in ["AT WS", "AT E1", "AT S1", "AT L1", "AT D1"] {
             self.raw(command)?;
         }
@@ -331,13 +343,27 @@ impl<T: Transport> Elm<T> {
         } else {
             payload.to_vec()
         };
-        match self.bus {
-            Bus::None => Err(Error::NotConnected),
+        let outcome = match self.bus {
+            Bus::None => return Err(Error::NotConnected),
             Bus::KLine { .. } => self.kline_request(&payload),
-            Bus::Can { .. } => {
-                self.keep_session_alive()?;
-                self.can_request(&payload)
-            }
+            Bus::Can { .. } => self
+                .keep_session_alive()
+                .and_then(|()| self.can_request(&payload)),
+        };
+        if let Some(log) = &mut self.log {
+            let target = match &self.bus {
+                Bus::Can { request_id, .. } => request_id,
+                Bus::KLine { address, .. } => address,
+                Bus::None => "",
+            };
+            log.request(target, &payload, &outcome);
+        }
+        outcome
+    }
+
+    fn mark(&mut self, what: &str) {
+        if let Some(log) = &mut self.log {
+            log.mark(what);
         }
     }
 
@@ -524,14 +550,19 @@ impl<T: Transport> Elm<T> {
     }
 
     fn raw_within(&mut self, command: &str, timeout: Duration) -> Result<String, Error> {
-        let started = Instant::now();
+        let (sent_at, started) = (SystemTime::now(), Instant::now());
         self.transport.write(format!("{command}\r").as_bytes())?;
         let reply = self.transport.read_until(b'>', timeout)?;
         self.last_command = Instant::now();
+        let roundtrip = started.elapsed();
         if command.starts_with(|c: char| c.is_ascii_digit()) {
-            self.response_time = (self.response_time * 9 + started.elapsed()) / 10;
+            self.response_time = (self.response_time * 9 + roundtrip) / 10;
         }
-        Ok(String::from_utf8_lossy(&reply).into_owned())
+        let reply = String::from_utf8_lossy(&reply).into_owned();
+        if let Some(log) = &mut self.log {
+            log.exchange(sent_at, command, roundtrip, &reply);
+        }
+        Ok(reply)
     }
 }
 
@@ -791,6 +822,38 @@ mod tests {
         );
         assert!(matches!(elm.request(&[0x21, 0xA0]), Err(Error::Adapter(m)) if m == "NO DATA"));
         elm.transport.assert_finished();
+    }
+
+    #[test]
+    fn logs_the_session_like_ddt4all() {
+        let script = vec![
+            says("03222001", &["037F2231"]),
+            says("0221A0", &["NO DATA"]),
+        ];
+        let mut elm = elm(script, can());
+        let (exchanges, requests) = (
+            log::tests::Captured::default(),
+            log::tests::Captured::default(),
+        );
+        elm.log_to(SessionLog::new(exchanges.clone(), requests.clone()));
+        elm.request(&[0x22, 0x20, 0x01]).unwrap();
+        elm.request(&[0x21, 0xA0]).unwrap_err();
+
+        let exchanges = exchanges.text();
+        assert!(
+            exchanges.contains("] Request: 03222001\n< ["),
+            "{exchanges}"
+        );
+        assert!(
+            exchanges.contains("] Response: 03222001\n037F2231\n\n>\n"),
+            "{exchanges}"
+        );
+        let requests = requests.text();
+        assert!(requests.contains(";745;222001;7F 22 31 ;\n"), "{requests}");
+        assert!(
+            requests.contains(";745;21A0; ;the adapter reported NO DATA\n"),
+            "{requests}"
+        );
     }
 
     #[test]
