@@ -1,0 +1,425 @@
+//! diagally's desktop app: the window, and the commands its UI calls the
+//! diagnostics core with. Adapter work runs on a worker thread, one command at
+//! a time.
+
+// No console window behind the app in release builds on Windows.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Display;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use diag::db::{Addressing, AutoIdent, Database, EcuFile, Fault, Layout, Match, Protocol};
+use diag::elm::Elm;
+use diag::session::{Adapter, Found, RequestValues, Session};
+use diag::sim::Simulator;
+use diag::transport;
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, Manager};
+
+/// The adapter choice that works without hardware, offered when DIAGALLY_SIM is set.
+const SIMULATOR: &str = "Simulator";
+/// ELM327 adapters' usual serial speed; others are tried after it.
+const BAUD_RATE: u32 = 38400;
+
+type Result<T> = std::result::Result<T, String>;
+
+/// Remembered between runs. Expert mode isn't: it starts off every time.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Settings {
+    /// A serial port, "<ip>:<port>" for WiFi, or the simulator.
+    adapter: String,
+    /// Path of ecu.zip.
+    database: String,
+    /// Vehicle project code; empty for all.
+    vehicle: String,
+}
+
+#[derive(Default)]
+struct State {
+    /// Allows requests that can change the ECU; off at every start.
+    expert: bool,
+    session: Option<Session<Box<dyn Adapter + Send>>>,
+    db: Option<Database>,
+    found: Vec<Found>,
+    layout: Option<Layout>,
+}
+
+/// An ECU found by a scan, as the UI shows it.
+#[derive(Debug, Clone, Serialize)]
+struct Card {
+    address: String,
+    /// `Can`, or `Kwp2000` for K-line: some addresses answer on both.
+    bus: Protocol,
+    name: String,
+    group: String,
+    /// "exact", "closest" or "unknown" (no definition in the database).
+    matched: &'static str,
+    ident: AutoIdent,
+}
+
+#[derive(Debug, Serialize)]
+struct Connected {
+    adapter: String,
+    /// (project code, vehicle name) for vehicles in the database, by name.
+    vehicles: Vec<(String, String)>,
+    vehicle: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct Progress {
+    done: usize,
+    total: usize,
+    ecu: Option<Card>,
+}
+
+#[derive(Debug, Serialize)]
+struct EcuView {
+    card: Card,
+    protocol: Protocol,
+    layout: Option<Layout>,
+    /// Unit of each data shown on a screen.
+    units: BTreeMap<String, String>,
+    /// The labels an input can choose from, for inputs that have them.
+    choices: BTreeMap<String, Vec<String>>,
+}
+
+fn text(error: impl Display) -> String {
+    error.to_string()
+}
+
+/// Runs `job` on a worker thread with the app's state.
+async fn work<T: Send + 'static>(
+    app: AppHandle,
+    job: impl FnOnce(&mut State, &AppHandle) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<State>>();
+        // A panic mid-command leaves the state usable: the session reconnects as needed.
+        let mut state = state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        job(&mut state, &app)
+    })
+    .await
+    .map_err(text)?
+}
+
+fn settings_path(app: &AppHandle) -> Option<PathBuf> {
+    Some(app.path().app_config_dir().ok()?.join("settings.json"))
+}
+
+fn load_settings(app: &AppHandle) -> Settings {
+    settings_path(app)
+        .and_then(|path| fs::read(path).ok())
+        .and_then(|json| serde_json::from_slice(&json).ok())
+        .unwrap_or_default()
+}
+
+/// Best effort: forgetting settings is no reason to fail a command.
+fn save_settings(app: &AppHandle, settings: &Settings) {
+    if let Some(path) = settings_path(app)
+        && let Some(dir) = path.parent()
+        && fs::create_dir_all(dir).is_ok()
+        && let Ok(json) = serde_json::to_vec_pretty(settings)
+    {
+        let _ = fs::write(path, json);
+    }
+}
+
+fn session(state: &mut State) -> Result<&mut Session<Box<dyn Adapter + Send>>> {
+    state
+        .session
+        .as_mut()
+        .ok_or_else(|| "Not connected".to_owned())
+}
+
+fn card(db: &Database, ecu: &Found) -> Card {
+    let names = Addressing::builtin().names.get(&ecu.address);
+    let entry = ecu
+        .definition
+        .as_ref()
+        .and_then(|(href, _)| db.ecus.get(href));
+    let name = entry
+        .map(|e| e.name.clone())
+        .or_else(|| names.map(|n| n.1.clone()));
+    let group = names
+        .map(|n| n.0.clone())
+        .or_else(|| entry.map(|e| e.group.clone()));
+    Card {
+        address: ecu.address.clone(),
+        bus: ecu.bus,
+        name: name.unwrap_or_else(|| format!("ECU {}", ecu.address)),
+        group: group.unwrap_or_default(),
+        matched: match ecu.definition {
+            Some((_, Match::Exact)) => "exact",
+            Some((_, Match::Closest)) => "closest",
+            None => "unknown",
+        },
+        ident: ecu.ident.clone(),
+    }
+}
+
+/// Vehicles with ECUs in the database, by name.
+fn vehicles(db: &Database) -> Vec<(String, String)> {
+    let codes: BTreeSet<String> = db
+        .ecus
+        .values()
+        .flat_map(|ecu| &ecu.projects)
+        .map(|code| code.to_uppercase())
+        .collect();
+    let mut vehicles: Vec<(String, String)> = Addressing::builtin()
+        .projects
+        .iter()
+        .filter(|(code, _)| codes.contains(*code))
+        .map(|(code, name)| (code.clone(), name.clone()))
+        .collect();
+    vehicles.sort_by(|a, b| a.1.cmp(&b.1));
+    vehicles
+}
+
+#[tauri::command]
+fn settings(app: AppHandle) -> Settings {
+    load_settings(&app)
+}
+
+#[tauri::command]
+fn adapters() -> Vec<String> {
+    let mut adapters = transport::serial_ports();
+    if std::env::var_os("DIAGALLY_SIM").is_some() {
+        adapters.push(SIMULATOR.to_owned());
+    }
+    adapters
+}
+
+#[tauri::command]
+async fn connect(app: AppHandle, adapter: String, database: String) -> Result<Connected> {
+    work(app, move |state, app| {
+        let expert = state.expert;
+        *state = State {
+            expert,
+            ..State::default()
+        };
+        let db = Database::open(&database).map_err(text)?;
+        let (link, identity): (Box<dyn Adapter + Send>, String) = if adapter == SIMULATOR {
+            let simulated = Database::open(&database).map_err(text)?;
+            (Box::new(Simulator::new(simulated)), SIMULATOR.to_owned())
+        } else if adapter.contains(':') {
+            let elm = Elm::open_tcp(&adapter).map_err(text)?;
+            let identity = elm.identity().to_owned();
+            (Box::new(elm), identity)
+        } else {
+            let elm = Elm::open_serial(&adapter, BAUD_RATE).map_err(text)?;
+            let identity = elm.identity().to_owned();
+            (Box::new(elm), identity)
+        };
+        let mut settings = load_settings(app);
+        settings.adapter = adapter;
+        settings.database = database;
+        save_settings(app, &settings);
+        let connected = Connected {
+            adapter: identity,
+            vehicles: vehicles(&db),
+            vehicle: settings.vehicle,
+        };
+        let mut session = Session::new(link);
+        session.expert = expert;
+        state.session = Some(session);
+        state.db = Some(db);
+        Ok(connected)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn disconnect(app: AppHandle) -> Result<()> {
+    work(app, |state, _| {
+        *state = State {
+            expert: state.expert,
+            ..State::default()
+        };
+        Ok(())
+    })
+    .await
+}
+
+/// Scans the vehicle (or every address with no vehicle), reporting each address
+/// as "scan-progress".
+#[tauri::command]
+async fn scan(app: AppHandle, vehicle: String) -> Result<Vec<Card>> {
+    work(app, move |state, app| {
+        let mut settings = load_settings(app);
+        settings.vehicle = vehicle.clone();
+        save_settings(app, &settings);
+        let State {
+            session, db, found, ..
+        } = state;
+        let (Some(session), Some(db)) = (session, db) else {
+            return Err("Not connected".into());
+        };
+        let project = (!vehicle.is_empty()).then_some(vehicle.as_str());
+        *found = session
+            .scan(db, project, |done, total, ecu| {
+                let ecu = ecu.map(|ecu| card(db, ecu));
+                let _ = app.emit("scan-progress", Progress { done, total, ecu });
+            })
+            .map_err(text)?;
+        Ok(found.iter().map(|ecu| card(db, ecu)).collect())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn open_ecu(app: AppHandle, address: String, bus: Protocol) -> Result<EcuView> {
+    work(app, move |state, _| {
+        let found = state
+            .found
+            .iter()
+            .find(|ecu| ecu.address == address && ecu.bus == bus)
+            .cloned()
+            .ok_or("Scan again: that ECU is gone")?;
+        let (href, _) = found
+            .definition
+            .clone()
+            .ok_or("No definition for this ECU")?;
+        let db = state.db.as_mut().ok_or("Not connected")?;
+        let file = db.ecu_file(&href).map_err(text)?;
+        let layout = db.layout(&href).map_err(text)?;
+        let card = card(db, &found);
+        let (units, choices) = field_details(&file, layout.as_ref());
+        let protocol = file.obd.protocol;
+        session(state)?.open(file).map_err(text)?;
+        state.layout = layout.clone();
+        Ok(EcuView {
+            card,
+            protocol,
+            layout,
+            units,
+            choices,
+        })
+    })
+    .await
+}
+
+/// Units of the data screens show, and labels of the inputs that have them.
+fn field_details(
+    file: &EcuFile,
+    layout: Option<&Layout>,
+) -> (BTreeMap<String, String>, BTreeMap<String, Vec<String>>) {
+    let (mut units, mut choices) = (BTreeMap::new(), BTreeMap::new());
+    for screen in layout.iter().flat_map(|layout| layout.screens.values()) {
+        for field in screen.displays.iter().chain(&screen.inputs) {
+            if let Some(data) = file.data.get(&field.data)
+                && !data.unit.is_empty()
+            {
+                units.insert(field.data.clone(), data.unit.clone());
+            }
+        }
+        for input in &screen.inputs {
+            if let Some(data) = file.data.get(&input.data)
+                && !data.lists.is_empty()
+            {
+                choices.insert(input.data.clone(), data.lists.values().cloned().collect());
+            }
+        }
+    }
+    (units, choices)
+}
+
+fn screen_of(state: &State, name: &str) -> Result<diag::db::Screen> {
+    state
+        .layout
+        .as_ref()
+        .and_then(|layout| layout.screens.get(name))
+        .cloned()
+        .ok_or_else(|| format!("No screen {name:?}"))
+}
+
+#[tauri::command]
+async fn open_screen(app: AppHandle, screen: String) -> Result<()> {
+    work(app, move |state, _| {
+        let screen = screen_of(state, &screen)?;
+        session(state)?.open_screen(&screen).map_err(text)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn read_screen(app: AppHandle, screen: String) -> Result<BTreeMap<String, RequestValues>> {
+    work(app, move |state, _| {
+        let screen = screen_of(state, &screen)?;
+        session(state)?.read_screen(&screen).map_err(text)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn press_button(
+    app: AppHandle,
+    screen: String,
+    button: usize,
+    inputs: BTreeMap<String, String>,
+) -> Result<BTreeMap<String, RequestValues>> {
+    work(app, move |state, _| {
+        let screen = screen_of(state, &screen)?;
+        let button = screen.buttons.get(button).ok_or("No such button")?;
+        session(state)?.press_button(button, &inputs).map_err(text)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn read_faults(app: AppHandle) -> Result<Vec<Fault>> {
+    work(app, |state, _| session(state)?.read_faults().map_err(text)).await
+}
+
+#[tauri::command]
+async fn clear_faults(app: AppHandle) -> Result<()> {
+    work(app, |state, _| session(state)?.clear_faults().map_err(text)).await
+}
+
+#[tauri::command]
+async fn tester_present(app: AppHandle) -> Result<()> {
+    work(app, |state, _| {
+        session(state)?.tester_present().map_err(text)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn set_expert(app: AppHandle, on: bool) -> Result<()> {
+    work(app, move |state, _| {
+        state.expert = on;
+        if let Some(session) = &mut state.session {
+            session.expert = on;
+        }
+        Ok(())
+    })
+    .await
+}
+
+fn main() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(Mutex::new(State::default()))
+        .invoke_handler(tauri::generate_handler![
+            settings,
+            adapters,
+            connect,
+            disconnect,
+            scan,
+            open_ecu,
+            open_screen,
+            read_screen,
+            press_button,
+            read_faults,
+            clear_faults,
+            tester_present,
+            set_expert,
+        ])
+        .run(tauri::generate_context!())
+        .expect("the window opens");
+}

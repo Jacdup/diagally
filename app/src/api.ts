@@ -1,0 +1,67 @@
+// The commands of src-tauri/src/main.rs, and the shapes they return.
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+
+export type Settings = { adapter: string; database: string; vehicle: string };
+export type Ident = {
+  diagnostic_version: string;
+  supplier_code: string;
+  soft_version: string;
+  version: string;
+};
+export type Card = {
+  address: string;
+  /** Some addresses answer on both buses. */
+  bus: "CAN" | "KWP2000";
+  name: string;
+  group: string;
+  matched: "exact" | "closest" | "unknown";
+  ident: Ident;
+};
+export type Connected = { adapter: string; vehicles: [string, string][]; vehicle: string };
+export type Rect = { left: number; top: number; width: number; height: number };
+export type Font = { name: string; size: number; bold: boolean; italic: boolean };
+export type Label = { text: string; alignment: string; rect: Rect; font: Font };
+export type Field = { data: string; request: string; width: number; rect: Rect; font: Font };
+export type Button = { text: string; rect: Rect; font: Font; messages: string[] };
+export type Screen = {
+  width: number;
+  height: number;
+  labels: Label[];
+  displays: Field[];
+  inputs: Field[];
+  buttons: Button[];
+};
+export type Layout = { categories: Record<string, string[]>; screens: Record<string, Screen> };
+export type EcuView = {
+  card: Card;
+  protocol: string;
+  layout: Layout | null;
+  units: Record<string, string>;
+  choices: Record<string, string[]>;
+};
+/** Values of one request's outputs by data name, or why there are none. */
+export type RequestValues = { values: Record<string, string | null>; problem: string | null };
+export type Fault = Record<string, string>;
+export type Progress = { done: number; total: number; ecu: Card | null };
+
+export const api = {
+  settings: () => invoke<Settings>("settings"),
+  adapters: () => invoke<string[]>("adapters"),
+  connect: (adapter: string, database: string) =>
+    invoke<Connected>("connect", { adapter, database }),
+  disconnect: () => invoke<void>("disconnect"),
+  scan: (vehicle: string) => invoke<Card[]>("scan", { vehicle }),
+  onScanProgress: (handle: (progress: Progress) => void): Promise<UnlistenFn> =>
+    listen<Progress>("scan-progress", (event) => handle(event.payload)),
+  openEcu: (card: Card) => invoke<EcuView>("open_ecu", { address: card.address, bus: card.bus }),
+  openScreen: (screen: string) => invoke<void>("open_screen", { screen }),
+  readScreen: (screen: string) =>
+    invoke<Record<string, RequestValues>>("read_screen", { screen }),
+  pressButton: (screen: string, button: number, inputs: Record<string, string>) =>
+    invoke<Record<string, RequestValues>>("press_button", { screen, button, inputs }),
+  readFaults: () => invoke<Fault[]>("read_faults"),
+  clearFaults: () => invoke<void>("clear_faults"),
+  testerPresent: () => invoke<void>("tester_present"),
+  setExpert: (on: boolean) => invoke<void>("set_expert", { on }),
+};

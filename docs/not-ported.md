@@ -57,6 +57,12 @@ also understand.
 - **Recording:** recording values over time (`prepare_recording`, `export_record`) and the screen log (`screens.txt`).
 - **Simulation mode:** ddt4all's canned replies (`param_widget.py`, `ecu_scanner.py`).
 
+## App omissions
+
+- **Pictures in screens:** labels whose text is `::pic:<file>`, drawn from the database's `graphics/` (`ui/displaymod/label_widget.py`). diagally shows an empty frame.
+- **Screen colours:** colours from the layout. diagally uses its own light and dark theme.
+- **Refresh settings:** the refresh-rate setting, and the CAN-line choice per screen (`setCanLine`).
+
 ## Deliberate differences from ddt4all
 
 **Adapter**
@@ -73,6 +79,11 @@ also understand.
 - **Buttons:** a button's requests stop at the first one the ECU refuses. ddt4all carries on.
 - **After reading faults:** screens go back to their own session. ddt4all stays in the after-sales session without noticing (`readDTC` bypasses `currentsession`).
 - **ECU files with address 00:** these are CAN message lists, not ECUs, and are refused. ddt4all shows their screens without connecting.
+
+**App**
+- **Button notices:** a button's notices can be cancelled. ddt4all only shows them.
+- **Text values:** control characters in text values show as `·`.
+- **Screens:** shown as a list by default, with ddt4all's fixed layout one click away.
 
 **Database**
 - **Writes that can't be checked:**

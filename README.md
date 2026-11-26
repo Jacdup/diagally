@@ -2,15 +2,27 @@
 
 Diagnostics for Renault and Nissan vehicles through an ELM327-compatible adapter, with a deliberately minimal interface.
 
-**Status:** early development. Nothing is usable yet.
+**Status:** early development. Not yet tried on a car.
 
-## Build
+## Run
 
-Needs stable Rust (MSVC toolchain on Windows).
+Needs stable Rust (MSVC toolchain on Windows) and Node.js LTS.
+
+```sh
+cd app
+npm install
+npm run tauri dev
+```
+
+Set `DIAGALLY_SIM=1` first to add a simulated vehicle to the adapter list: its ECUs answer from your `ecu.zip`, so you can try diagally without an adapter or a car.
+
+## Test
 
 ```sh
 cargo test --workspace
 ```
+
+`crates/diag/tests/real_database.rs` explains the extra checks against a real `ecu.zip` and ddt4all's session logs, which aren't in the repository.
 
 ## ECU database
 
