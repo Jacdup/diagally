@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use diag::db::Database;
+use diag::db::{Database, EcuFile};
 use diag::hex;
 use serde::Deserialize;
 use serde_json::Value;
@@ -49,9 +49,18 @@ fn decodes_sample_replies_like_ddt4all() {
     let mut db = database();
     let (mut compared, mut ddt4all_crashed) = (0, 0);
     let mut failures = Vec::new();
+    let mut loaded: Option<(String, EcuFile)> = None;
     for line in lines.lines() {
         let decoded: Decoded = serde_json::from_str(line).expect("crosscheck line parses");
-        let ecu = db.ecu_file(&decoded.href).expect("ECU file loads");
+        // Lines for the same ECU come together.
+        if loaded
+            .as_ref()
+            .is_none_or(|(href, _)| *href != decoded.href)
+        {
+            let ecu = db.ecu_file(&decoded.href).expect("ECU file loads");
+            loaded = Some((decoded.href.clone(), ecu));
+        }
+        let (_, ecu) = loaded.as_ref().expect("just loaded");
         for (name, expected) in &decoded.requests {
             let Some(request) = ecu.request(name) else {
                 failures.push(format!("{}: no request {name:?}", decoded.href));
