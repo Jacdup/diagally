@@ -1,0 +1,394 @@
+use std::io::{Cursor, Write};
+
+use zip::ZipWriter;
+use zip::write::SimpleFileOptions;
+
+use super::*;
+use crate::db::Layout;
+
+/// ECUs answering by connection and request; logs what it is asked.
+#[derive(Default)]
+struct Fake {
+    replies: BTreeMap<(String, String), String>,
+    target: String,
+    log: Vec<String>,
+}
+
+impl Fake {
+    fn answers(mut self, target: &str, exchanges: &[(&str, &str)]) -> Self {
+        for (request, reply) in exchanges {
+            self.replies
+                .insert((target.into(), (*request).into()), (*reply).into());
+        }
+        self
+    }
+}
+
+impl Adapter for Fake {
+    fn connect_can(&mut self, tx: &str, rx: &str, rate: CanBitRate) -> Result<(), elm::Error> {
+        self.target = tx.into();
+        self.log.push(format!("can {tx} {rx} {rate:?}"));
+        Ok(())
+    }
+
+    fn connect_kline(&mut self, address: &str, init: KLineInit) -> Result<(), elm::Error> {
+        self.target = address.into();
+        self.log.push(format!("kline {address} {init:?}"));
+        Ok(())
+    }
+
+    fn start_session(&mut self, request: &[u8]) -> Result<Vec<u8>, elm::Error> {
+        self.request(request)
+    }
+
+    fn request(&mut self, payload: &[u8]) -> Result<Vec<u8>, elm::Error> {
+        let request = hex::upper(payload);
+        self.log.push(request.clone());
+        match self.replies.get(&(self.target.clone(), request)) {
+            Some(reply) => Ok(hex::parse(reply).unwrap()),
+            None => Err(elm::Error::Adapter("NO DATA".into())),
+        }
+    }
+}
+
+fn ascii(text: &str) -> String {
+    hex::upper(text.as_bytes())
+}
+
+fn database() -> Database<Cursor<Vec<u8>>> {
+    let index = r#"{
+        "UCH.json": {"ecuname": "UCH", "group": "UCH", "protocol": "CAN", "address": "26",
+            "projects": ["X84"], "autoidents": [{"diagnostic_version": "8",
+            "supplier_code": "CONTI", "soft_version": "1426", "version": "1000"}]},
+        "EPS.json": {"ecuname": "EPS", "group": "EPS", "protocol": "CAN", "address": "04",
+            "projects": ["X84"], "autoidents": [{"diagnostic_version": "4",
+            "supplier_code": "TRW", "soft_version": "0101", "version": "0203"}]},
+        "INJ.json": {"ecuname": "Injection", "group": "Injection", "protocol": "KWP2000",
+            "address": "7A", "projects": ["X84"], "autoidents": [{"diagnostic_version": "130",
+            "supplier_code": "SGM", "soft_version": "0A0B", "version": "0C0D"}]},
+        "ABS.json": {"ecuname": "ABS", "group": "ABS", "protocol": "CAN", "address": "01",
+            "projects": ["X95"], "autoidents": []}
+    }"#;
+    let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+    writer
+        .start_file("db.json", SimpleFileOptions::default())
+        .unwrap();
+    writer.write_all(index.as_bytes()).unwrap();
+    let mut archive = writer.finish().unwrap();
+    archive.set_position(0);
+    Database::from_reader(archive).unwrap()
+}
+
+fn eps_record(supplier: &str) -> String {
+    format!(
+        "6180000000000004{}000000000101020300000000000000",
+        ascii(supplier)
+    )
+}
+
+/// UCH (CAN, UDS), EPS (CAN, refuses UDS), injection (K-line).
+fn vehicle() -> Fake {
+    let supplier = format!("62F18A{}", ascii("CONTINENTAL "));
+    let soft = format!("62F194{}FFFF", ascii("1426"));
+    let version = format!("62F195{}", ascii("1000    "));
+    let eps = eps_record("TRW ");
+    let injection = format!("618082{}0A0B00000C0D0000", ascii("SGM "));
+    Fake::default()
+        .answers(
+            "745",
+            &[
+                ("1003", "5003"),
+                ("22F1A0", "62F1A008"),
+                ("22F18A", &supplier),
+                ("22F194", &soft),
+                ("22F195", &version),
+                ("1001", "5001"),
+            ],
+        )
+        .answers(
+            "742",
+            &[
+                ("1003", "7F1012"),
+                ("10C0", "50C0"),
+                ("2180", &eps),
+                ("1081", "5081"),
+            ],
+        )
+        .answers("7A", &[("10C0", "50C0"), ("2180", &injection)])
+}
+
+fn found(address: &str, bus: Protocol, href: &str, ident: [&str; 4]) -> Found {
+    let [diagnostic_version, supplier_code, soft_version, version] = ident.map(String::from);
+    Found {
+        address: address.into(),
+        bus,
+        ident: AutoIdent {
+            diagnostic_version,
+            supplier_code,
+            soft_version,
+            version,
+        },
+        definition: Some((href.into(), Match::Exact)),
+    }
+}
+
+#[test]
+fn scans_a_vehicle_like_ddt4all() {
+    let mut session = Session::new(vehicle());
+    let mut progress = Vec::new();
+    let ecus = session
+        .scan(&database(), Some("X84"), |done, total, ecu| {
+            progress.push((done, total, ecu.map(|e| e.address.clone())));
+        })
+        .unwrap();
+    assert_eq!(
+        ecus,
+        [
+            found(
+                "04",
+                Protocol::Can,
+                "EPS.json",
+                ["4", "TRW ", "0101", "0203"]
+            ),
+            found(
+                "26",
+                Protocol::Can,
+                "UCH.json",
+                ["8", "CONTINENTAL ", "1426", "1000    "]
+            ),
+            found(
+                "7A",
+                Protocol::Kwp2000,
+                "INJ.json",
+                ["130", "SGM ", "0A0B0000", "0C0D0000"]
+            ),
+        ]
+    );
+    let at = |address: &str| Some(address.to_owned());
+    assert_eq!(
+        progress,
+        [(1, 3, at("04")), (2, 3, at("26")), (3, 3, at("7A"))]
+    );
+    let expected = [
+        // EPS refuses UDS: the KWP2000 identification record instead.
+        "can 742 762 Kbps500",
+        "1003",
+        "10C0",
+        "2180",
+        "1081",
+        // UCH identifies over UDS, then goes back to its default session.
+        "can 745 765 Kbps500",
+        "1003",
+        "22F1A0",
+        "22F18A",
+        "22F194",
+        "22F195",
+        "1001",
+        // Injection on K-line: 5-baud init, session, record.
+        "kline 7A Slow",
+        "10C0",
+        "2180",
+    ];
+    assert_eq!(session.adapter.log, expected);
+}
+
+#[test]
+fn scans_every_address_without_a_vehicle() {
+    let mut session = Session::new(vehicle());
+    let mut tried = 0;
+    let ecus = session
+        .scan(&database(), None, |done, _, _| tried = done)
+        .unwrap();
+    assert_eq!((tried, ecus.len()), (4, 3), "ABS at 01 doesn't answer");
+}
+
+#[test]
+fn lists_ecus_missing_from_the_database() {
+    let acme = eps_record("ACME");
+    let stranger = Fake::default().answers(
+        "742",
+        &[("1003", "7F1012"), ("10C0", "50C0"), ("2180", &acme)],
+    );
+    let mut session = Session::new(stranger);
+    let ecus = session
+        .scan(&database(), Some("X84"), |_, _, _| {})
+        .unwrap();
+    assert_eq!(ecus.len(), 1);
+    assert_eq!(ecus[0].definition, None);
+    assert_eq!(ecus[0].ident.supplier_code, "ACME");
+}
+
+#[test]
+fn reads_identification_records() {
+    let long = hex::parse(&eps_record("TRW ")).unwrap();
+    assert_eq!(kwp_ident(&long).unwrap().supplier_code, "TRW ");
+    let short = hex::parse(&format!("618082{}0A0B00000C0D0000", ascii("SGM "))).unwrap();
+    assert_eq!(kwp_ident(&short).unwrap().diagnostic_version, "130");
+    assert_eq!(kwp_ident(&[0x61, 0x80, 0x01]), None);
+}
+
+const UCH: &str = r#"{
+    "ecuname": "UCH",
+    "obd": {"protocol": "CAN", "send_id": "745", "recv_id": "765", "baudrate": 250000, "funcaddr": "26"},
+    "devices": [],
+    "requests": [
+        {"name": "StartDiagnosticSession", "sentbytes": "1081",
+            "sendbyte_dataitems": {"Session Name": {"firstbyte": 2}}},
+        {"name": "Tester Present", "sentbytes": "3E00"},
+        {"name": "ReadSpeed", "sentbytes": "2101",
+            "receivebyte_dataitems": {"Speed": {"firstbyte": 3}, "Gear": {"firstbyte": 4}}},
+        {"name": "ReadCounter", "sentbytes": "2102", "manualsend": true,
+            "receivebyte_dataitems": {"Counter": {"firstbyte": 3}}},
+        {"name": "ReadOdometer", "sentbytes": "2103",
+            "receivebyte_dataitems": {"Odometer": {"firstbyte": 3}}},
+        {"name": "RoutineReset", "sentbytes": "3101FF00",
+            "receivebyte_dataitems": {"Result": {"firstbyte": 3}}},
+        {"name": "WriteLimit", "sentbytes": "2E010000",
+            "sendbyte_dataitems": {"Limit": {"firstbyte": 3}}},
+        {"name": "ReadDTCInformation.ReportDTC", "sentbytes": "1902FF", "shiftbytescount": 4,
+            "receivebyte_dataitems": {"DTCDeviceIdentifier": {"firstbyte": 4}}},
+        {"name": "ClearDiagnosticInformation.All", "sentbytes": "14FFFFFF"}
+    ],
+    "data": {
+        "Session Name": {"lists": {"129": "Default", "192": "After sales", "3": "Extended diagnostic"}},
+        "Speed": {"scaled": true}, "Gear": {"lists": {"1": "D", "2": "R"}},
+        "Counter": {}, "Odometer": {}, "Result": {},
+        "Limit": {"bitscount": 16, "bytescount": 2, "scaled": true},
+        "DTCDeviceIdentifier": {"bitscount": 16, "bytescount": 2, "lists": {"36882": "Battery voltage"}}
+    }
+}"#;
+
+const SCREEN: &str = r#"{"screens": {"Main": {
+    "presend": [{"Delay": "0", "RequestName": "ReadCounter"}],
+    "displays": [
+        {"text": "Speed", "request": "ReadSpeed"}, {"text": "Gear", "request": "ReadSpeed"},
+        {"text": "Counter", "request": "ReadCounter"}, {"text": "Odometer", "request": "ReadOdometer"},
+        {"text": "Result", "request": "RoutineReset"}, {"text": "Ghost", "request": "NoSuchRequest"}
+    ],
+    "buttons": [{"text": "Set limit", "send": [{"Delay": "0", "RequestName": "WriteLimit"}]}]
+}}}"#;
+
+fn opened() -> Session<Fake> {
+    let uch = Fake::default().answers(
+        "745",
+        &[
+            ("1003", "5003"),
+            ("10C0", "50C0"),
+            ("3E00", "7E00"),
+            ("2101", "61015002"),
+            ("2102", "610207"),
+            ("2103", "7F2112"),
+            ("2E010082", "6E01"),
+            ("1902FF", "5902FF90121609"),
+            ("14FFFFFF", "7F1422"),
+        ],
+    );
+    let mut session = Session::new(uch);
+    session
+        .open(EcuFile::from_json(UCH.as_bytes()).unwrap())
+        .unwrap();
+    session
+}
+
+fn screen() -> Screen {
+    Layout::from_json(SCREEN.as_bytes())
+        .unwrap()
+        .screens
+        .remove("Main")
+        .unwrap()
+}
+
+#[test]
+fn opens_in_the_extended_session_at_250k() {
+    let session = opened();
+    assert_eq!(session.adapter.log, ["can 745 765 Kbps250", "1003"]);
+    let names: Vec<&str> = session
+        .sessions()
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "After sales (default) [10C0]",
+            "Extended diagnostic [1003]",
+            "Default [1081]",
+            "After sales [10C0]",
+        ]
+    );
+}
+
+#[test]
+fn reads_a_screen() {
+    let mut session = opened();
+    let screen = screen();
+    session.open_screen(&screen).unwrap();
+    let read = session.read_screen(&screen).unwrap();
+    let value = |request: &str, data: &str| read[request].values[data].clone();
+    assert_eq!(value("ReadSpeed", "Speed").as_deref(), Some("80"));
+    assert_eq!(value("ReadSpeed", "Gear").as_deref(), Some("R"));
+    assert_eq!(value("ReadOdometer", "Odometer"), None);
+    let problem = |request: &str| read[request].problem.clone().unwrap();
+    assert!(problem("ReadOdometer").contains("refused"));
+    assert!(problem("RoutineReset").contains("Expert mode"));
+    assert_eq!(problem("NoSuchRequest"), "not in the ECU file");
+    assert!(!read.contains_key("ReadCounter"), "sent only on demand");
+    // The presend once, then each display request once, in the session already open.
+    assert_eq!(session.adapter.log[2..], ["2102", "2103", "2101"]);
+}
+
+#[test]
+fn writes_need_expert_mode() {
+    let mut session = opened();
+    let button = &screen().buttons[0];
+    let inputs = BTreeMap::from([("Limit".to_owned(), "130".to_owned())]);
+    assert!(matches!(
+        session.press_button(button, &inputs),
+        Err(Error::Blocked(0x2E))
+    ));
+    session.expert = true;
+    let replies = session.press_button(button, &inputs).unwrap();
+    assert_eq!(replies["WriteLimit"].problem, None);
+    assert_eq!(session.adapter.log.last().unwrap(), "2E010082");
+}
+
+#[test]
+fn reads_faults_in_the_after_sales_session() {
+    let mut session = opened();
+    let faults = session.read_faults().unwrap();
+    assert_eq!(faults.len(), 1);
+    assert_eq!(faults[0]["DTCDeviceIdentifier"], "Battery voltage");
+    // Screens go back to their own session.
+    session.read_screen(&Screen::default()).unwrap();
+    assert_eq!(session.adapter.log[2..], ["10C0", "1902FF", "1003"]);
+}
+
+#[test]
+fn clearing_faults_reports_a_refusal() {
+    let mut session = opened();
+    assert!(matches!(session.clear_faults(), Err(Error::Refused(n)) if n.code == 0x22));
+    assert_eq!(session.adapter.log.last().unwrap(), "14FFFFFF");
+}
+
+#[test]
+fn keeps_the_session_alive() {
+    let mut session = opened();
+    session.tester_present().unwrap();
+    assert_eq!(session.adapter.log.last().unwrap(), "3E00");
+}
+
+#[test]
+fn iso9141_ecus_have_no_session() {
+    let iso = UCH.replace(r#""protocol": "CAN""#, r#""protocol": "ISO8""#);
+    let mut session = Session::new(Fake::default());
+    session
+        .open(EcuFile::from_json(iso.as_bytes()).unwrap())
+        .unwrap();
+    assert_eq!(session.adapter.log, ["kline 26 Iso9141"]);
+}
+
+#[test]
+fn needs_an_open_ecu() {
+    let mut session = Session::new(Fake::default());
+    assert!(matches!(session.read_faults(), Err(Error::NoEcuOpen)));
+}

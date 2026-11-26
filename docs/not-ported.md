@@ -45,6 +45,18 @@ also understand.
   - DoIP (`core/doip`)
   - the custom USB-CAN device (`core/usbdevice`)
 
+## Session omissions (scanning, screens, faults)
+
+- **Scanning:**
+  - other CAN lines and scanning at 250k (`ecu_scanner.py` `scan`, `canline`)
+  - DoIP scanning (`scan_doip`)
+  - `ATPC` at the end of a scan
+  - ISO 9141 addresses, which ddt4all doesn't scan either
+- **Reconnecting:** ddt4all reconnects to the adapter when the connection drops (`param_widget.py` `sendElm`, `reconnect_elm`).
+- **Writing to the adapter:** the manual command line, and per-request ELM logging in the UI log.
+- **Recording:** recording values over time (`prepare_recording`, `export_record`) and the screen log (`screens.txt`).
+- **Simulation mode:** ddt4all's canned replies (`param_widget.py`, `ecu_scanner.py`).
+
 ## Deliberate differences from ddt4all
 
 **Adapter**
@@ -54,6 +66,13 @@ also understand.
 - **Manual flow control:** diagally stops asking for consecutive frames that never come. ddt4all loops forever.
 - **"Response pending":** every such notice is ignored when the real reply also came. ddt4all drops only the first.
 - **K-line replies:** adapter notes such as `BUS INIT: ...OK` aren't mixed into the reply bytes.
+
+**Session**
+- **Scan results:** a scan also lists ECUs that answer but have no definition in the database. ddt4all only logs them.
+- **Opening screens:** a screen's opening requests ("presend") go out once, when the screen opens. ddt4all sends them on every manual refresh and never in continuous refresh.
+- **Buttons:** a button's requests stop at the first one the ECU refuses. ddt4all carries on.
+- **After reading faults:** screens go back to their own session. ddt4all stays in the after-sales session without noticing (`readDTC` bypasses `currentsession`).
+- **ECU files with address 00:** these are CAN message lists, not ECUs, and are refused. ddt4all shows their screens without connecting.
 
 **Database**
 - **Writes that can't be checked:**
