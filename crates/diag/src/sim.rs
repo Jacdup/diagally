@@ -1,5 +1,5 @@
 //! A pretend vehicle for working without hardware: each ECU in the database
-//! answers as its definition says, with live values that change on every read
+//! answers as its definition says, with steady live values, like a parked car,
 //! and two faults until they are cleared.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,8 +24,6 @@ pub struct Simulator<R> {
     file: Option<(String, EcuFile)>,
     /// Targets whose faults were cleared.
     cleared: BTreeSet<Target>,
-    /// Advances on every request, so live values move.
-    tick: u8,
 }
 
 impl<R: Read + Seek> Simulator<R> {
@@ -54,7 +52,6 @@ impl<R: Read + Seek> Simulator<R> {
             target: None,
             file: None,
             cleared: BTreeSet::new(),
-            tick: 0,
         }
     }
 
@@ -74,7 +71,6 @@ impl<R: Read + Seek> Simulator<R> {
             [0x21, 0x80] => identification_record(&ident),
             _ => {
                 let cleared = self.cleared.contains(target);
-                let tick = self.tick;
                 let file = self.definition(&href)?;
                 let request = find_request(file, payload)?;
                 if file
@@ -83,7 +79,7 @@ impl<R: Read + Seek> Simulator<R> {
                 {
                     faults(file, request, cleared)
                 } else {
-                    live_reply(file, request, payload, tick)
+                    live_reply(file, request, payload)
                 }
             }
         })
@@ -114,7 +110,6 @@ impl<R: Read + Seek> Adapter for Simulator<R> {
     }
 
     fn request(&mut self, payload: &[u8]) -> Result<Vec<u8>, elm::Error> {
-        self.tick = self.tick.wrapping_add(1);
         let target = self.target.clone();
         target
             .and_then(|target| self.reply(&target, payload))
@@ -194,9 +189,10 @@ fn find_request<'a>(file: &'a EcuFile, payload: &[u8]) -> Option<&'a Request> {
         })
 }
 
-/// The sample reply, lengthened to cover every output with bytes that change
-/// on each read.
-fn live_reply(file: &EcuFile, request: &Request, payload: &[u8], tick: u8) -> Vec<u8> {
+/// The sample reply, lengthened to cover every output with made-up bytes. They
+/// stay the same from read to read: changing ones flip flags and labels on every
+/// refresh.
+fn live_reply(file: &EcuFile, request: &Request, payload: &[u8]) -> Vec<u8> {
     let mut reply = hex::parse(&request.reply_bytes)
         .filter(|sample| !sample.is_empty())
         .unwrap_or_else(|| {
@@ -215,7 +211,7 @@ fn live_reply(file: &EcuFile, request: &Request, payload: &[u8], tick: u8) -> Ve
         .max()
         .unwrap_or(0);
     while reply.len() < needed {
-        reply.push((reply.len() as u8).wrapping_mul(37).wrapping_add(tick));
+        reply.push((reply.len() as u8).wrapping_mul(37));
     }
     reply
 }
@@ -350,7 +346,7 @@ mod tests {
     }
 
     #[test]
-    fn live_values_change() {
+    fn live_values_hold_steady() {
         let mut session = opened();
         let screen = Layout::from_json(
             br#"{"screens": {"Main": {"displays": [{"text": "Odometer", "request": "ReadSpeed"}]}}}"#,
@@ -364,7 +360,7 @@ mod tests {
         };
         let first = odometer(&mut session);
         assert!(first.is_some());
-        assert_ne!(odometer(&mut session), first);
+        assert_eq!(odometer(&mut session), first);
     }
 
     #[test]
