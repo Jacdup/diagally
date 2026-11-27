@@ -24,7 +24,7 @@ jobs:
           cache: npm
           cache-dependency-path: app/package-lock.json
       # The app crate embeds the built frontend, so it comes first.
-      - run: npm ci && npm run check && npm run build
+      - run: npm ci && npm run check && npm test && npm run build
         working-directory: app
       - uses: dtolnay/rust-toolchain@stable
         with:

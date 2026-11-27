@@ -6,6 +6,7 @@
 
   let {
     name,
+    caption,
     screen,
     values,
     units,
@@ -14,6 +15,7 @@
     onpressed,
   }: {
     name: string;
+    caption: string;
     screen: Screen;
     values: Record<string, RequestValues>;
     units: Record<string, string>;
@@ -126,7 +128,10 @@
 
 <div class="screen">
   <div class="screen-head">
-    <h2>{name}</h2>
+    <div>
+      <h2>{name}</h2>
+      {#if caption}<p class="muted small">{caption}</p>{/if}
+    </div>
     <div class="segmented" role="group">
       <button class:active={mode === "list"} onclick={() => (mode = "list")}>{s.live.list}</button>
       <button class:active={mode === "layout"} onclick={() => (mode = "layout")}>{s.live.layout}</button>

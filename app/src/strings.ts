@@ -54,6 +54,7 @@ export const s = {
     confirmClear: "Clear every fault stored in this ECU? Faults that are still present will come back.",
   },
   info: {
+    meaning: "Meaning",
     name: "Name",
     group: "Function",
     address: "Address",

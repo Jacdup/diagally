@@ -378,6 +378,18 @@ progress {
   overflow-wrap: anywhere;
 }
 
+/* A name's meaning, from the glossary, under the name. */
+.caption {
+  display: block;
+  font-size: 0.8rem;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.screen-head p {
+  margin: 0.15rem 0 0;
+}
+
 .screens button:hover {
   background: var(--sunken);
 }

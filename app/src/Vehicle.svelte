@@ -1,5 +1,6 @@
 <script lang="ts">
   import { api, type Card } from "./api";
+  import { explain } from "./glossary";
   import { report } from "./notice.svelte";
   import { s } from "./strings";
 
@@ -69,8 +70,10 @@
 
   <div class="cards">
     {#each cards as card (`${card.bus} ${card.address}`)}
+      {@const meaning = explain(`${card.group} ${card.name}`)}
       <button class="card" onclick={() => onopen(card)} disabled={card.matched === "unknown"}>
         <span class="title">{card.name}</span>
+        {#if meaning}<span class="small">{meaning}</span>{/if}
         <span class="muted">
           {card.group} · {card.address}{card.bus === "KWP2000" ? ` · ${s.vehicle.kline}` : ""}
         </span>
