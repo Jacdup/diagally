@@ -227,7 +227,8 @@ select {
   color: var(--muted);
 }
 
-.tag.exact {
+.tag.exact,
+.tag.tested {
   color: var(--good);
 }
 

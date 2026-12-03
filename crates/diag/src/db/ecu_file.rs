@@ -24,7 +24,7 @@ pub enum Protocol {
 }
 
 /// How to reach the ECU.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(default)]
 pub struct Obd {
     pub protocol: Protocol,
@@ -135,6 +135,19 @@ impl EcuFile {
             data.encode(value, &mut bytes, item, self.endian)?;
         }
         Ok(bytes)
+    }
+
+    /// The shortest response that holds every output.
+    pub fn response_len(&self, request: &Request) -> usize {
+        request
+            .outputs
+            .iter()
+            .map(|(name, item)| {
+                let bits = self.data.get(name).map_or(8, |data| data.bits_count);
+                item.first_byte.saturating_sub(1) + (item.bit_offset + bits).div_ceil(8)
+            })
+            .max()
+            .unwrap_or(0)
     }
 
     /// Each output's display value: `None` where the response is too short or the

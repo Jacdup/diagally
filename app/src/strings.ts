@@ -1,3 +1,8 @@
+import type { Card } from "./api";
+
+/** A count with thousands separators: searches run to tens of thousands. */
+const count = (n: number) => n.toLocaleString();
+
 /** Every piece of UI text, kept together for translating later. */
 export const s = {
   back: "Back",
@@ -31,8 +36,19 @@ export const s = {
       total ? `Looking for ECUs: ${done} of ${total} addresses` : "Looking for ECUs…",
     found: (count: number) => (count === 1 ? "1 ECU found" : `${count} ECUs found`),
     none: "No ECU answered. Check that the ignition is on and the right vehicle is chosen.",
+    findClosest: "Find closest matches",
+    reading: (done: number, total: number) =>
+      total ? `Reading definitions: ${count(done)} of ${count(total)}` : "Reading definitions…",
+    testing: (done: number, total: number) =>
+      total ? `Testing ECU commands: ${count(done)} of ${count(total)}` : "Testing ECU commands…",
+    cancel: "Cancel",
+    cancelling: "Cancelling…",
+    noneCloser: "No definition in the database answered these ECUs better.",
     exact: "Identified",
+    tested: "Matched by testing",
     closest: "Closest match",
+    closestReads: ([answered, total]: [number, number]) =>
+      `Closest match: ${answered} of ${total} reads`,
     unknown: "Not in the database",
     kline: "K-line",
   },
@@ -75,3 +91,7 @@ export const s = {
     close: "Close",
   },
 };
+
+/** How a card's definition was found, as its tag and Info show it. */
+export const matchText = (card: Card) =>
+  card.reads && card.matched === "closest" ? s.vehicle.closestReads(card.reads) : s.vehicle[card.matched];

@@ -78,6 +78,7 @@ also understand.
 
 **Session**
 - **Scan results:** a scan also lists ECUs that answer but have no definition in the database. ddt4all only logs them.
+- **Closest matches:** ECUs a scan didn't identify exactly can be matched by testing. diagally tries every definition in the database for the ECU's address and bus, sending only its reads (21 and 22). It keeps the definition whose reads the ECU answers the largest share of, and stops at one it answers in full. The search can be cancelled: ECUs searched in full keep their match. ddt4all has no such search.
 - **Opening screens:** a screen's opening requests ("presend") go out once, when the screen opens. ddt4all sends them on every manual refresh and never in continuous refresh.
 - **Buttons:** a button's requests stop at the first one the ECU refuses. ddt4all carries on.
 - **After reading faults:** screens go back to their own session. ddt4all stays in the after-sales session without noticing (`readDTC` bypasses `currentsession`).

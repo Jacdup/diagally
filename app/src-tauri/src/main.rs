@@ -10,10 +10,11 @@ use std::fmt::Display;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use diag::db::{Addressing, AutoIdent, Database, EcuFile, Fault, Layout, Match, Protocol};
 use diag::elm::{Elm, SessionLog};
-use diag::session::{Adapter, Found, RequestValues, Session};
+use diag::session::{Adapter, Error, Found, RequestValues, Session, Stage};
 use diag::sim::Simulator;
 use diag::transport::{self, SerialPortType, Transport};
 use serde::{Deserialize, Serialize};
@@ -48,6 +49,10 @@ struct State {
     layout: Option<Layout>,
 }
 
+/// Stops a closest-match search. Kept apart from `State`, which the search holds.
+#[derive(Default)]
+struct Cancel(AtomicBool);
+
 /// An ECU found by a scan, as the UI shows it.
 #[derive(Debug, Clone, Serialize)]
 struct Card {
@@ -56,8 +61,11 @@ struct Card {
     bus: Protocol,
     name: String,
     group: String,
-    /// "exact", "closest" or "unknown" (no definition in the database).
+    /// "exact", "tested" (answers every read of its definition), "closest" or
+    /// "unknown" (no definition in the database).
     matched: &'static str,
+    /// For a definition found by testing: reads answered, and its reads.
+    reads: Option<(usize, usize)>,
     ident: AutoIdent,
 }
 
@@ -83,6 +91,8 @@ struct Connected {
 struct Progress {
     done: usize,
     total: usize,
+    /// What is counted: "addresses", "definitions" or "commands".
+    unit: &'static str,
     ecu: Option<Card>,
 }
 
@@ -172,16 +182,26 @@ fn card(db: &Database, ecu: &Found) -> Card {
     let group = names
         .map(|n| n.0.clone())
         .or_else(|| entry.map(|e| e.group.clone()));
+    let (matched, reads) = match ecu.definition {
+        Some((_, Match::Exact)) => ("exact", None),
+        Some((_, Match::Closest)) => ("closest", None),
+        Some((_, Match::Tested { answered, reads })) => (
+            if answered == reads {
+                "tested"
+            } else {
+                "closest"
+            },
+            Some((answered, reads)),
+        ),
+        None => ("unknown", None),
+    };
     Card {
         address: ecu.address.clone(),
         bus: ecu.bus,
         name: name.unwrap_or_else(|| format!("ECU {}", ecu.address)),
         group: group.unwrap_or_default(),
-        matched: match ecu.definition {
-            Some((_, Match::Exact)) => "exact",
-            Some((_, Match::Closest)) => "closest",
-            None => "unknown",
-        },
+        matched,
+        reads,
         ident: ecu.ident.clone(),
     }
 }
@@ -304,12 +324,64 @@ async fn scan(app: AppHandle, vehicle: String) -> Result<Vec<Card>> {
         *found = session
             .scan(db, project, |done, total, ecu| {
                 let ecu = ecu.map(|ecu| card(db, ecu));
-                let _ = app.emit("scan-progress", Progress { done, total, ecu });
+                let unit = "addresses";
+                let _ = app.emit(
+                    "scan-progress",
+                    Progress {
+                        done,
+                        total,
+                        unit,
+                        ecu,
+                    },
+                );
             })
             .map_err(text)?;
         Ok(found.iter().map(|ecu| card(db, ecu)).collect())
     })
     .await
+}
+
+/// Tests the database's definitions on the ECUs the last scan didn't identify
+/// exactly, reporting each definition read and each command sent as
+/// "scan-progress". Once cancelled, the ECUs searched in full keep their match.
+#[tauri::command]
+async fn find_closest(app: AppHandle) -> Result<Vec<Card>> {
+    app.state::<Cancel>().0.store(false, Ordering::Relaxed);
+    work(app, |state, app| {
+        let vehicle = load_settings(app).vehicle;
+        let State {
+            session, db, found, ..
+        } = state;
+        let (Some(session), Some(db)) = (session, db) else {
+            return Err("Not connected".into());
+        };
+        let project = (!vehicle.is_empty()).then_some(vehicle.as_str());
+        let cancel = &app.state::<Cancel>().0;
+        let searched = session.find_closest(db, found, project, cancel, |stage, done, total| {
+            let unit = match stage {
+                Stage::Reading => "definitions",
+                Stage::Testing => "commands",
+            };
+            let progress = Progress {
+                done,
+                total,
+                unit,
+                ecu: None,
+            };
+            let _ = app.emit("scan-progress", progress);
+        });
+        match searched {
+            Ok(()) | Err(Error::Cancelled) => Ok(found.iter().map(|ecu| card(db, ecu)).collect()),
+            Err(e) => Err(text(e)),
+        }
+    })
+    .await
+}
+
+/// Stops the closest-match search. Doesn't wait for the worker, which the search holds.
+#[tauri::command]
+fn cancel_search(cancel: tauri::State<Cancel>) {
+    cancel.0.store(true, Ordering::Relaxed);
 }
 
 #[tauri::command]
@@ -445,6 +517,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Mutex::new(State::default()))
+        .manage(Cancel::default())
         .invoke_handler(tauri::generate_handler![
             settings,
             log_folder,
@@ -452,6 +525,8 @@ fn main() {
             connect,
             disconnect,
             scan,
+            find_closest,
+            cancel_search,
             open_ecu,
             open_screen,
             read_screen,

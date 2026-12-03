@@ -201,15 +201,7 @@ fn live_reply(file: &EcuFile, request: &Request, payload: &[u8]) -> Vec<u8> {
                 .chain(echo)
                 .collect()
         });
-    let needed = request
-        .outputs
-        .iter()
-        .map(|(name, item)| {
-            let bits = file.data.get(name).map_or(8, |data| data.bits_count);
-            item.first_byte.saturating_sub(1) + (item.bit_offset + bits).div_ceil(8)
-        })
-        .max()
-        .unwrap_or(0);
+    let needed = file.response_len(request);
     while reply.len() < needed {
         reply.push((reply.len() as u8).wrapping_mul(37));
     }

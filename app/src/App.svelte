@@ -13,6 +13,7 @@
   let vehicles = $state<[string, string][]>([]);
   let vehicle = $state("");
   let cards = $state<Card[]>([]);
+  let searched = $state(false);
   let ecu = $state<EcuView | null>(null);
   let expert = $state(false);
   let showSettings = $state(false);
@@ -22,6 +23,7 @@
     vehicles = list;
     vehicle = last;
     cards = [];
+    searched = false;
     view = "vehicle";
   }
 
@@ -73,7 +75,7 @@
   {#if view === "connect"}
     <Connect onconnected={connected} />
   {:else if view === "vehicle"}
-    <Vehicle {vehicles} bind:vehicle bind:cards onopen={open} />
+    <Vehicle {vehicles} bind:vehicle bind:cards bind:searched onopen={open} />
   {:else if ecu}
     <Ecu {ecu} {expert} />
   {/if}

@@ -5,10 +5,11 @@
 //!         cargo test --release -- --ignored
 
 use std::collections::BTreeMap;
+use std::sync::atomic::AtomicBool;
 
-use diag::db::{Database, EcuFile};
+use diag::db::{Database, EcuFile, Match};
 use diag::hex;
-use diag::session::Session;
+use diag::session::{Session, Stage};
 use diag::sim::Simulator;
 use serde::Deserialize;
 use serde_json::Value;
@@ -53,6 +54,46 @@ fn simulator_identifies_a_vehicle() {
         found.len(),
         "every simulated ECU matches a definition"
     );
+}
+
+#[test]
+#[ignore = "needs DIAGALLY_ECU_ZIP"]
+fn simulator_finds_closest_definitions() {
+    let mut db = database();
+    let mut session = Session::new(Simulator::new(database()));
+    let mut found = session.scan(&db, Some("X84"), |_, _, _| {}).expect("scans");
+    // As if nothing were identified: candidates are tried in database order.
+    for ecu in &mut found {
+        ecu.definition = None;
+        ecu.ident = Default::default();
+    }
+    let start = std::time::Instant::now();
+    let (mut definitions, mut commands) = (0, 0);
+    let cancel = AtomicBool::new(false);
+    session
+        .find_closest(
+            &mut db,
+            &mut found,
+            Some("X84"),
+            &cancel,
+            |stage, _, total| match stage {
+                Stage::Reading => definitions = total,
+                Stage::Testing => commands = total,
+            },
+        )
+        .expect("searches");
+    eprintln!(
+        "{} ECUs: {definitions} definitions, {commands} distinct commands, in {:?}",
+        found.len(),
+        start.elapsed()
+    );
+    for ecu in &found {
+        eprintln!("{} {:?}: {:?}", ecu.address, ecu.bus, ecu.definition);
+        assert!(
+            matches!(ecu.definition, Some((_, Match::Tested { .. }))),
+            "every simulated ECU answers some definition"
+        );
+    }
 }
 
 /// One line of tools/crosscheck_ddt4all.py output.

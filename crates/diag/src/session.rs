@@ -2,15 +2,19 @@
 //! screens and faults. Port of ddt4all's `ecu_scanner.py` and of the request
 //! handling in `param_widget.py`.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::io::{Read, Seek};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
 use serde::Serialize;
 
 use crate::db::{
-    Addressing, AutoIdent, Button, Database, EcuFile, EncodeError, Fault, Match, Protocol, Screen,
+    Addressing, AutoIdent, Button, Database, EcuEntry, EcuFile, EncodeError, Fault, Match, Obd,
+    Protocol, Screen,
 };
 use crate::elm::{self, CanBitRate, Elm, KLineInit};
 use crate::hex;
@@ -21,6 +25,8 @@ use crate::transport::Transport;
 /// reads and clears, tester present. Everything else can change the ECU.
 const SAFE_SERVICES: [u8; 10] = [0x10, 0x12, 0x14, 0x17, 0x19, 0x1A, 0x21, 0x22, 0x23, 0x3E];
 const AFTER_SALES: [u8; 2] = [0x10, 0xC0];
+/// The only services definitions are tested with: reads, which change nothing.
+const READS: [u8; 2] = [0x21, 0x22];
 /// ddt4all waits this long before clearing faults.
 const CLEAR_DELAY: Duration = Duration::from_millis(500);
 
@@ -99,6 +105,8 @@ pub enum Error {
     Undecodable,
     Unsupported(String),
     NoEcuOpen,
+    /// Stopped on request.
+    Cancelled,
 }
 
 impl fmt::Display for Error {
@@ -117,6 +125,7 @@ impl fmt::Display for Error {
             Self::Undecodable => f.write_str("the fault list couldn't be read"),
             Self::Unsupported(what) => write!(f, "{what} is not supported"),
             Self::NoEcuOpen => f.write_str("no ECU open"),
+            Self::Cancelled => f.write_str("cancelled"),
         }
     }
 }
@@ -154,6 +163,91 @@ pub struct RequestValues {
     /// Display value per data name; `None` where there is none.
     pub values: BTreeMap<String, Option<String>>,
     pub problem: Option<String>,
+}
+
+/// What a closest-match search reports progress on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    /// Definitions read from the database.
+    Reading,
+    /// Distinct commands sent to the ECUs, or ruled out because no definition
+    /// left to test reads them.
+    Testing,
+}
+
+/// The definitions to test on one ECU. They share most of their reads, so each
+/// distinct command is sent once.
+#[derive(Default)]
+struct Candidates {
+    /// How the definitions reach the ECU: connection and session.
+    links: Distinct<(Obd, Vec<u8>)>,
+    /// Each request with the link it is sent over.
+    commands: Distinct<(usize, Vec<u8>)>,
+    definitions: Vec<Candidate>,
+}
+
+/// A definition to test: its link, and its reads as commands with the reply
+/// length each needs.
+struct Candidate {
+    href: String,
+    link: usize,
+    reads: Vec<(usize, usize)>,
+}
+
+impl Candidates {
+    /// Adds `file`, unless it has no reads.
+    fn add(&mut self, href: &str, file: &EcuFile) {
+        let reads: Vec<(Vec<u8>, usize)> = file
+            .requests
+            .iter()
+            .filter(|request| request.inputs.is_empty() && !request.outputs.is_empty())
+            .filter_map(|request| {
+                Some((hex::parse(&request.sent_bytes)?, file.response_len(request)))
+            })
+            .filter(|(bytes, _)| bytes.first().is_some_and(|service| READS.contains(service)))
+            .collect();
+        if reads.is_empty() {
+            return;
+        }
+        let session = screens_session(&diagnostic_sessions(file));
+        let link = self.links.add((file.obd.clone(), session));
+        let reads = reads
+            .into_iter()
+            .map(|(request, len)| (self.commands.add((link, request)), len))
+            .collect();
+        self.definitions.push(Candidate {
+            href: href.to_owned(),
+            link,
+            reads,
+        });
+    }
+}
+
+/// Values in the order first added, each kept once.
+struct Distinct<T> {
+    values: Vec<T>,
+    index: BTreeMap<T, usize>,
+}
+
+impl<T> Default for Distinct<T> {
+    fn default() -> Self {
+        Self {
+            values: Vec::new(),
+            index: BTreeMap::new(),
+        }
+    }
+}
+
+impl<T: Ord + Clone> Distinct<T> {
+    /// The value's index, adding it if it is new.
+    fn add(&mut self, value: T) -> usize {
+        if let Some(&index) = self.index.get(&value) {
+            return index;
+        }
+        self.values.push(value.clone());
+        self.index.insert(value, self.values.len() - 1);
+        self.values.len() - 1
+    }
 }
 
 struct OpenEcu {
@@ -209,6 +303,158 @@ impl<A: Adapter> Session<A> {
             found.extend(ecu);
         }
         Ok(found)
+    }
+
+    /// For each ECU in `found` that wasn't identified exactly, tests the database's
+    /// definitions for its address and bus, and keeps the one whose reads it
+    /// answers best. Tries the likeliest first and stops at one it answers in
+    /// full. Sends only reads, even in Expert mode. `progress` gets the stage, what
+    /// is done of it and its total. Setting `cancel` stops with
+    /// [`Error::Cancelled`]: the ECUs searched in full keep their match.
+    pub fn find_closest<R: Read + Seek>(
+        &mut self,
+        db: &mut Database<R>,
+        found: &mut [Found],
+        project: Option<&str>,
+        cancel: &AtomicBool,
+        mut progress: impl FnMut(Stage, usize, usize),
+    ) -> Result<(), Error> {
+        self.ecu = None;
+        let targets: Vec<(usize, Vec<String>)> = found
+            .iter()
+            .enumerate()
+            .filter(|(_, ecu)| matches!(ecu.definition, None | Some((_, Match::Closest))))
+            .map(|(at, ecu)| (at, candidates(db, ecu, project)))
+            .collect();
+        let total = targets.iter().map(|(_, hrefs)| hrefs.len()).sum();
+        let mut done = 0;
+        let mut searches = Vec::new();
+        for (at, hrefs) in targets {
+            let mut candidates = Candidates::default();
+            for href in hrefs {
+                stop_if(cancel)?;
+                // Definitions that can't be read are skipped: opening one says why.
+                if let Ok(file) = db.ecu_file(&href) {
+                    candidates.add(&href, &file);
+                }
+                done += 1;
+                progress(Stage::Reading, done, total);
+            }
+            searches.push((at, candidates));
+        }
+        let total = searches.iter().map(|(_, c)| c.commands.values.len()).sum();
+        let mut done = 0;
+        for (at, candidates) in searches {
+            let best = self.best_definition(&candidates, cancel, |checked| {
+                progress(Stage::Testing, done + checked, total)
+            })?;
+            done += candidates.commands.values.len();
+            progress(Stage::Testing, done, total);
+            if best.is_some() {
+                found[at].definition = best;
+            }
+        }
+        Ok(())
+    }
+
+    /// The candidate whose reads the ECU answers the largest share of, if it
+    /// answers any; the earlier one on a tie. A candidate is dropped as soon as it
+    /// can't beat the best so far. `checked` gets the number of commands sent, or
+    /// ruled out because no candidate left reads them.
+    fn best_definition(
+        &mut self,
+        candidates: &Candidates,
+        cancel: &AtomicBool,
+        mut checked: impl FnMut(usize),
+    ) -> Result<Option<(String, Match)>, Error> {
+        // The commands each candidate is the last to read.
+        let mut last_reads = vec![Vec::new(); candidates.definitions.len()];
+        let mut last = vec![0; candidates.commands.values.len()];
+        for (at, candidate) in candidates.definitions.iter().enumerate() {
+            for &(command, _) in &candidate.reads {
+                last[command] = at;
+            }
+        }
+        for (command, at) in last.into_iter().enumerate() {
+            last_reads[at].push(command);
+        }
+        // Command -> length of its positive reply, if it got one.
+        let mut replies: BTreeMap<usize, Option<usize>> = BTreeMap::new();
+        let mut ruled_out = 0;
+        let mut link = None;
+        let mut best: Option<(&str, usize, usize)> = None;
+        for (candidate, last_reads) in candidates.definitions.iter().zip(&last_reads) {
+            let total = candidate.reads.len();
+            let (best_answered, best_reads) = best.map_or((0, 1), |(_, a, r)| (a, r));
+            let beats = |answered: usize| answered * best_reads > best_answered * total;
+            let answered = 'test: {
+                let mut answered = 0;
+                for (n, &(command, len)) in candidate.reads.iter().enumerate() {
+                    if !beats(answered + total - n) {
+                        break 'test None;
+                    }
+                    let reply = match replies.get(&command) {
+                        Some(&reply) => reply,
+                        None => {
+                            stop_if(cancel)?;
+                            if link != Some(candidate.link) {
+                                link = None;
+                                let (obd, session) = &candidates.links.values[candidate.link];
+                                if !self.reach(obd, session)? {
+                                    break 'test None;
+                                }
+                                link = Some(candidate.link);
+                            }
+                            let request = &candidates.commands.values[command].1;
+                            let reply = self.probe(request)?;
+                            let reply = reply.filter(|r| echoes(request, r)).map(|r| r.len());
+                            replies.insert(command, reply);
+                            checked(replies.len() + ruled_out);
+                            reply
+                        }
+                    };
+                    if reply.is_some_and(|reply| reply >= len) {
+                        answered += 1;
+                    }
+                }
+                Some(answered)
+            };
+            let unsent = last_reads
+                .iter()
+                .filter(|c| !replies.contains_key(c))
+                .count();
+            if unsent > 0 {
+                ruled_out += unsent;
+                checked(replies.len() + ruled_out);
+            }
+            if let Some(answered) = answered.filter(|&answered| beats(answered)) {
+                best = Some((&candidate.href, answered, total));
+                if answered == total {
+                    break;
+                }
+            }
+        }
+        Ok(
+            best.map(|(href, answered, reads)| {
+                (href.to_owned(), Match::Tested { answered, reads })
+            }),
+        )
+    }
+
+    /// Connects to the ECU `obd` describes and enters `session`, if it has
+    /// sessions. False if it can't connect.
+    fn reach(&mut self, obd: &Obd, session: &[u8]) -> Result<bool, Error> {
+        match self.connect(obd) {
+            Err(Error::Adapter(elm::Error::Io(e))) => {
+                return Err(Error::Adapter(elm::Error::Io(e)));
+            }
+            Err(_) => return Ok(false),
+            Ok(()) => {}
+        }
+        if has_sessions(obd.protocol) {
+            self.opens_session(session)?;
+        }
+        Ok(true)
     }
 
     /// UDS identification, else the KWP2000 identification record (ddt4all
@@ -326,7 +572,30 @@ impl<A: Adapter> Session<A> {
     /// Connects to the ECU `file` describes and opens its default diagnostic session.
     pub fn open(&mut self, file: EcuFile) -> Result<(), Error> {
         self.ecu = None;
-        let obd = &file.obd;
+        self.connect(&file.obd)?;
+        let sessions = diagnostic_sessions(&file);
+        let session = screens_session(&sessions);
+        let tester_present = file
+            .requests
+            .iter()
+            .find(|r| {
+                let name = r.name.to_lowercase();
+                name.contains("tester") && name.contains("present")
+            })
+            .and_then(|r| hex::parse(&r.sent_bytes))
+            .unwrap_or_else(|| vec![0x3E]);
+        self.ecu = Some(OpenEcu {
+            file,
+            sessions,
+            session,
+            active_session: None,
+            tester_present,
+        });
+        self.enter_session(None)
+    }
+
+    /// Connects to the ECU `obd` describes.
+    fn connect(&mut self, obd: &Obd) -> Result<(), Error> {
         if obd.address == "00" {
             return Err(Error::Unsupported(
                 "an ECU file without a diagnostic address".into(),
@@ -354,30 +623,7 @@ impl<A: Adapter> Session<A> {
                 .connect_kline(&obd.address, KLineInit::Iso9141)?,
             Protocol::Other => return Err(Error::Unsupported("this ECU's protocol".into())),
         }
-        let sessions = diagnostic_sessions(&file);
-        let session = sessions
-            .iter()
-            .find(|(name, _)| name.to_uppercase().contains("EXTENDED"))
-            .unwrap_or(&sessions[0])
-            .1
-            .clone();
-        let tester_present = file
-            .requests
-            .iter()
-            .find(|r| {
-                let name = r.name.to_lowercase();
-                name.contains("tester") && name.contains("present")
-            })
-            .and_then(|r| hex::parse(&r.sent_bytes))
-            .unwrap_or_else(|| vec![0x3E]);
-        self.ecu = Some(OpenEcu {
-            file,
-            sessions,
-            session,
-            active_session: None,
-            tester_present,
-        });
-        self.enter_session(None)
+        Ok(())
     }
 
     /// The open ECU's definition.
@@ -400,7 +646,7 @@ impl<A: Adapter> Session<A> {
     /// every 1.5 s.
     pub fn tester_present(&mut self) -> Result<(), Error> {
         let ecu = self.open_ecu()?;
-        if !has_sessions(&ecu.file) {
+        if !has_sessions(ecu.file.obd.protocol) {
             return Ok(());
         }
         let request = ecu.tester_present.clone();
@@ -502,7 +748,7 @@ impl<A: Adapter> Session<A> {
     fn enter_session(&mut self, session: Option<&[u8]>) -> Result<(), Error> {
         let ecu = self.open_ecu()?;
         let wanted = session.map_or_else(|| ecu.session.clone(), <[u8]>::to_vec);
-        if !has_sessions(&ecu.file) || ecu.active_session.as_ref() == Some(&wanted) {
+        if !has_sessions(ecu.file.obd.protocol) || ecu.active_session.as_ref() == Some(&wanted) {
             return Ok(());
         }
         // Like ddt4all, a failed session start isn't fatal: the requests will tell.
@@ -615,8 +861,28 @@ pub fn diagnostic_sessions(file: &EcuFile) -> Vec<(String, Vec<u8>)> {
     sessions
 }
 
-fn has_sessions(file: &EcuFile) -> bool {
-    matches!(file.obd.protocol, Protocol::Can | Protocol::Kwp2000)
+fn has_sessions(protocol: Protocol) -> bool {
+    matches!(protocol, Protocol::Can | Protocol::Kwp2000)
+}
+
+/// The session screens are read in: extended diagnostic if the ECU has one, else
+/// after-sales.
+fn screens_session(sessions: &[(String, Vec<u8>)]) -> Vec<u8> {
+    sessions
+        .iter()
+        .find(|(name, _)| name.to_uppercase().contains("EXTENDED"))
+        .unwrap_or(&sessions[0])
+        .1
+        .clone()
+}
+
+/// [`Error::Cancelled`] once `cancel` is set.
+fn stop_if(cancel: &AtomicBool) -> Result<(), Error> {
+    if cancel.load(Ordering::Relaxed) {
+        Err(Error::Cancelled)
+    } else {
+        Ok(())
+    }
 }
 
 /// Addresses to scan: the vehicle's, or every one in the database. Addresses 00
@@ -636,6 +902,35 @@ fn scan_targets<R>(db: &Database<R>, project: Option<&str>) -> Vec<(Protocol, St
         })
         .map(|(bus, address)| (bus, address.to_owned()))
         .collect()
+}
+
+/// The definitions an ECU could be, at its address and on its bus, likeliest
+/// first: its closest match, then those sharing most of its identity, then those
+/// fitted to vehicle `project`.
+fn candidates<R>(db: &Database<R>, ecu: &Found, project: Option<&str>) -> Vec<String> {
+    let guess = ecu.definition.as_ref().map(|(href, _)| href);
+    let mut hrefs: Vec<(&String, &EcuEntry)> = db
+        .ecus
+        .iter()
+        .filter(|(_, entry)| {
+            entry.protocol == ecu.bus && entry.address.eq_ignore_ascii_case(&ecu.address)
+        })
+        .collect();
+    hrefs.sort_by_cached_key(|&(href, entry)| {
+        let shared = entry
+            .autoidents
+            .iter()
+            .map(|known| known.shared(&ecu.ident))
+            .max();
+        let fitted = project.is_some_and(|project| entry.is_for(project));
+        Reverse((Some(href) == guess, shared, fitted))
+    });
+    hrefs.into_iter().map(|(href, _)| href.clone()).collect()
+}
+
+/// `reply` is a positive reply to `request`, echoing its identifier.
+fn echoes(request: &[u8], reply: &[u8]) -> bool {
+    reply.first() == Some(&(request[0] + 0x40)) && reply.get(1..request.len()) == request.get(1..)
 }
 
 /// ddt4all's reading of a KWP2000 identification record (`21 80` reply, `check_ecu`).

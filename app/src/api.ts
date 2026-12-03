@@ -16,7 +16,10 @@ export type Card = {
   bus: "CAN" | "KWP2000";
   name: string;
   group: string;
-  matched: "exact" | "closest" | "unknown";
+  /** "tested": the ECU answers every read of a definition found by testing. */
+  matched: "exact" | "tested" | "closest" | "unknown";
+  /** For a definition found by testing: reads answered, and its reads. */
+  reads: [number, number] | null;
   ident: Ident;
 };
 export type Connected = { adapter: string; vehicles: [string, string][]; vehicle: string };
@@ -50,7 +53,12 @@ export type EcuView = {
 /** Values of one request's outputs by data name, or why there are none. */
 export type RequestValues = { values: Record<string, string | null>; problem: string | null };
 export type Fault = Record<string, string>;
-export type Progress = { done: number; total: number; ecu: Card | null };
+export type Progress = {
+  done: number;
+  total: number;
+  unit: "addresses" | "definitions" | "commands";
+  ecu: Card | null;
+};
 
 export const api = {
   settings: () => invoke<Settings>("settings"),
@@ -62,6 +70,9 @@ export const api = {
   scan: (vehicle: string) => invoke<Card[]>("scan", { vehicle }),
   onScanProgress: (handle: (progress: Progress) => void): Promise<UnlistenFn> =>
     listen<Progress>("scan-progress", (event) => handle(event.payload)),
+  /** Reports progress like a scan. Cancelled, it returns what it found so far. */
+  findClosest: () => invoke<Card[]>("find_closest"),
+  cancelSearch: () => invoke<void>("cancel_search"),
   openEcu: (card: Card) => invoke<EcuView>("open_ecu", { address: card.address, bus: card.bus }),
   openScreen: (screen: string) => invoke<void>("open_screen", { screen }),
   readScreen: (screen: string) =>

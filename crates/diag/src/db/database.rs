@@ -30,6 +30,15 @@ pub struct EcuEntry {
     pub autoidents: Vec<AutoIdent>,
 }
 
+impl EcuEntry {
+    /// Fitted to vehicle `project`, ignoring case.
+    pub fn is_for(&self, project: &str) -> bool {
+        self.projects
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(project))
+    }
+}
+
 /// What an ECU reports about itself, used to pick its definition.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct AutoIdent {
@@ -57,14 +66,34 @@ impl AutoIdent {
             && self.supplier_code.trim() == reported.supplier_code.trim()
             && self.soft_version.trim() == reported.soft_version.trim()
     }
+
+    /// How many of supplier, software and diagnostic version the reported
+    /// identity starts with this one's.
+    pub fn shared(&self, reported: &AutoIdent) -> usize {
+        [
+            (&reported.supplier_code, &self.supplier_code),
+            (&reported.soft_version, &self.soft_version),
+            (&reported.diagnostic_version, &self.diagnostic_version),
+        ]
+        .into_iter()
+        .filter(|(reported, known)| {
+            !known.trim().is_empty() && reported.trim().starts_with(known.trim())
+        })
+        .count()
+    }
 }
 
-/// How well an ECU's identity matched its definition.
+/// How an ECU's definition was found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum Match {
     Exact,
     /// Same supplier and software, nearest version.
     Closest,
+    /// By testing: the ECU answered `answered` of the definition's `reads`.
+    Tested {
+        answered: usize,
+        reads: usize,
+    },
 }
 
 #[derive(Debug)]
@@ -163,7 +192,7 @@ impl<R> Database<R> {
     pub fn addresses_for_project(&self, project: &str) -> BTreeSet<(Protocol, &str)> {
         self.ecus
             .values()
-            .filter(|ecu| ecu.projects.iter().any(|p| p.eq_ignore_ascii_case(project)))
+            .filter(|ecu| ecu.is_for(project))
             .map(|ecu| (ecu.protocol, ecu.address.as_str()))
             .collect()
     }

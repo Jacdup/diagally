@@ -1,5 +1,6 @@
 use std::io::{Cursor, Write};
 
+use serde_json::json;
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
@@ -69,11 +70,17 @@ fn database() -> Database<Cursor<Vec<u8>>> {
         "ABS.json": {"ecuname": "ABS", "group": "ABS", "protocol": "CAN", "address": "01",
             "projects": ["X95"], "autoidents": []}
     }"#;
+    archive(&[("db.json", index)])
+}
+
+fn archive(files: &[(&str, &str)]) -> Database<Cursor<Vec<u8>>> {
     let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
-    writer
-        .start_file("db.json", SimpleFileOptions::default())
-        .unwrap();
-    writer.write_all(index.as_bytes()).unwrap();
+    for (name, content) in files {
+        writer
+            .start_file(*name, SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(content.as_bytes()).unwrap();
+    }
     let mut archive = writer.finish().unwrap();
     archive.set_position(0);
     Database::from_reader(archive).unwrap()
@@ -216,6 +223,154 @@ fn lists_ecus_missing_from_the_database() {
     assert_eq!(ecus.len(), 1);
     assert_eq!(ecus[0].definition, None);
     assert_eq!(ecus[0].ident.supplier_code, "ACME");
+}
+
+/// A definition's href, address and reads: sent bytes, and the length a reply
+/// needs to hold the read's one-byte output.
+type Definition<'a> = (&'a str, &'a str, &'a [(&'a str, usize)]);
+
+fn definitions(ecus: &[Definition]) -> Database<Cursor<Vec<u8>>> {
+    let mut index = serde_json::Map::new();
+    let mut files = Vec::new();
+    for &(href, address, reads) in ecus {
+        index.insert(
+            href.into(),
+            json!({"ecuname": href, "group": "UCH", "protocol": "CAN", "address": address,
+                "projects": [], "autoidents": []}),
+        );
+        let requests: Vec<_> = reads
+            .iter()
+            .map(|&(sent, len)| {
+                json!({"name": sent, "sentbytes": sent,
+                    "receivebyte_dataitems": {"Value": {"firstbyte": len}}})
+            })
+            .collect();
+        let (tx, rx) = Addressing::builtin().can_ids(address, false).unwrap();
+        let file = json!({"obd": {"protocol": "CAN", "send_id": tx, "recv_id": rx,
+            "funcaddr": address}, "devices": [], "requests": requests, "data": {"Value": {}}});
+        files.push((href, file.to_string()));
+    }
+    let index = serde_json::Value::Object(index).to_string();
+    let mut all = vec![("db.json", index.as_str())];
+    all.extend(files.iter().map(|(href, json)| (*href, json.as_str())));
+    archive(&all)
+}
+
+/// An ECU at 26 that answers 2101 and 2102 but refuses 2103.
+fn unidentified() -> (Session<Fake>, Vec<Found>) {
+    let ecu = Fake::default().answers(
+        "745",
+        &[
+            ("10C0", "50C0"),
+            ("2101", "61015002"),
+            ("2102", "610207"),
+            ("2103", "7F2112"),
+            ("3101", "7101"),
+        ],
+    );
+    let unknown = Found {
+        address: "26".into(),
+        bus: Protocol::Can,
+        ident: AutoIdent::default(),
+        definition: None,
+    };
+    let exact = found("04", Protocol::Can, "D.json", ["", "", "", ""]);
+    (Session::new(ecu), vec![unknown, exact])
+}
+
+#[test]
+fn finds_the_definition_an_ecu_answers_in_full() {
+    let mut db = definitions(&[
+        ("A.json", "26", &[("2101", 3), ("2103", 3)]),
+        ("B.json", "26", &[("2101", 3), ("2102", 3), ("3101", 3)]),
+        ("C.json", "26", &[("2104", 3)]),
+        ("D.json", "04", &[("2105", 3)]),
+    ]);
+    let (mut session, mut found) = unidentified();
+    session.expert = true;
+    let mut progress = Vec::new();
+    session
+        .find_closest(
+            &mut db,
+            &mut found,
+            None,
+            &AtomicBool::new(false),
+            |stage, done, total| progress.push((stage, done, total)),
+        )
+        .unwrap();
+    let tested = Match::Tested {
+        answered: 2,
+        reads: 2,
+    };
+    assert_eq!(found[0].definition, Some(("B.json".into(), tested)));
+    assert_eq!(found[1].definition.as_ref().unwrap().1, Match::Exact);
+    // Four distinct commands; C's is never sent.
+    let (reading, testing) = (Stage::Reading, Stage::Testing);
+    assert_eq!(
+        progress,
+        [
+            (reading, 1, 3),
+            (reading, 2, 3),
+            (reading, 3, 3),
+            (testing, 1, 4),
+            (testing, 2, 4),
+            (testing, 3, 4),
+            (testing, 4, 4),
+        ]
+    );
+    // One connection for both; B's 2101 comes from A's test, and its routine
+    // isn't a read.
+    assert_eq!(
+        session.adapter.log,
+        ["can 745 765 Kbps500", "10C0", "2101", "2103", "2102"]
+    );
+}
+
+#[test]
+fn keeps_the_closest_when_none_answers_in_full() {
+    let mut db = definitions(&[
+        // The reply to 2101 is too short for an output at byte 5.
+        ("A.json", "26", &[("2101", 5), ("2102", 3)]),
+        // After 2103, it can't beat A's half: 2106 isn't sent.
+        ("B.json", "26", &[("2103", 3), ("2106", 3)]),
+        ("C.json", "26", &[("2107", 3)]),
+    ]);
+    let (mut session, mut found) = unidentified();
+    let mut checked = Vec::new();
+    let cancel = AtomicBool::new(false);
+    session
+        .find_closest(&mut db, &mut found, None, &cancel, |stage, done, total| {
+            if stage == Stage::Testing {
+                checked.push((done, total));
+            }
+        })
+        .unwrap();
+    let tested = Match::Tested {
+        answered: 1,
+        reads: 2,
+    };
+    assert_eq!(found[0].definition, Some(("A.json".into(), tested)));
+    assert!(!session.adapter.log.contains(&"2106".to_owned()));
+    assert!(session.adapter.log.contains(&"2107".to_owned()));
+    // 2106 counts as checked once B, its last reader, is dropped.
+    let done: Vec<usize> = checked.iter().map(|&(done, _)| done).collect();
+    assert_eq!(done, [1, 2, 3, 4, 5, 5]);
+    assert!(checked.iter().all(|&(_, total)| total == 5));
+}
+
+#[test]
+fn stops_when_cancelled() {
+    let mut db = definitions(&[("A.json", "26", &[("2101", 3), ("2102", 3)])]);
+    let (mut session, mut found) = unidentified();
+    let cancel = AtomicBool::new(false);
+    let result = session.find_closest(&mut db, &mut found, None, &cancel, |stage, _, _| {
+        if stage == Stage::Testing {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    });
+    assert!(matches!(result, Err(Error::Cancelled)));
+    assert_eq!(found[0].definition, None);
+    assert_eq!(session.adapter.log.last().unwrap(), "2101");
 }
 
 #[test]
