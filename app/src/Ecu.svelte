@@ -1,14 +1,18 @@
 <script lang="ts">
   import { api, type EcuView } from "./api";
   import { s } from "./strings";
+  import Command from "./Command.svelte";
   import Faults from "./Faults.svelte";
   import Info from "./Info.svelte";
   import Live from "./Live.svelte";
 
   let { ecu, expert }: { ecu: EcuView; expert: boolean } = $props();
 
-  const tabs = ["live", "faults", "info"] as const;
-  let tab = $state<(typeof tabs)[number]>("live");
+  type Tab = "live" | "faults" | "info" | "command";
+  /** Commands typed by hand can change the ECU: Expert mode only. */
+  const tabs = $derived<Tab[]>(expert ? ["live", "faults", "info", "command"] : ["live", "faults", "info"]);
+  let chosen = $state<Tab>("live");
+  const tab = $derived(tabs.includes(chosen) ? chosen : "live");
 
   // Live keeps the ECU's session open by reading it; elsewhere tester present
   // does, every 1.5 s as in ddt4all.
@@ -22,7 +26,7 @@
 <div class="ecu">
   <div class="tabs" role="tablist">
     {#each tabs as name (name)}
-      <button role="tab" aria-selected={tab === name} class:active={tab === name} onclick={() => (tab = name)}>
+      <button role="tab" aria-selected={tab === name} class:active={tab === name} onclick={() => (chosen = name)}>
         {s.ecu[name]}
       </button>
     {/each}
@@ -31,6 +35,8 @@
     <Live {ecu} {expert} />
   {:else if tab === "faults"}
     <Faults />
+  {:else if tab === "command"}
+    <Command ecu={ecu.card.name} />
   {:else}
     <Info {ecu} />
   {/if}

@@ -35,6 +35,11 @@ const READS: [u8; 2] = [0x21, 0x22];
 const SCAN_RATE: CanBitRate = CanBitRate::Kbps500;
 /// ddt4all waits this long before clearing faults.
 const CLEAR_DELAY: Duration = Duration::from_millis(500);
+/// Requests that reprogram an ECU, which commands typed by the user may not start:
+/// the programming sessions (UDS 10 02, KWP2000 10 85), and the data transfers
+/// (34 to 37).
+const PROGRAMMING_SESSIONS: [u8; 2] = [0x02, 0x85];
+const TRANSFERS: [u8; 4] = [0x34, 0x35, 0x36, 0x37];
 
 /// What a session needs from an adapter: `Elm` provides it; tests and a
 /// simulator can stand in.
@@ -660,6 +665,39 @@ impl<A: Adapter> Session<A> {
     pub fn set_session(&mut self, request: &[u8]) -> Result<(), Error> {
         self.open_ecu_mut()?.session = request.to_vec();
         self.enter_session(None)
+    }
+
+    /// Sends a request typed by the user to the open ECU, and gives its reply. As
+    /// on screens, only reads go out without Expert mode, and a negative reply is
+    /// an error. A session start (10 xx) becomes the ECU's session, for screens
+    /// too; anything else is sent in that session. Programming sessions and data
+    /// transfers are refused: diagally doesn't reprogram ECUs.
+    pub fn send_command(&mut self, request: &[u8]) -> Result<Vec<u8>, Error> {
+        self.open_ecu()?;
+        match *request {
+            [] => Err(Error::Missing("request bytes".into())),
+            [0x10, kind, ..] if PROGRAMMING_SESSIONS.contains(&kind) => {
+                Err(Error::Unsupported("reprogramming".into()))
+            }
+            [service, ..] if TRANSFERS.contains(&service) => {
+                Err(Error::Unsupported("reprogramming".into()))
+            }
+            [0x10, ..] => {
+                // Through the adapter's session start, so it keeps this session alive.
+                let reply = self.adapter.start_session(request)?;
+                if let Some(negative) = NegativeResponse::parse(&reply) {
+                    return Err(Error::Refused(negative));
+                }
+                let ecu = self.open_ecu_mut()?;
+                ecu.session = request.to_vec();
+                ecu.active_session = Some(request.to_vec());
+                Ok(reply)
+            }
+            _ => {
+                self.enter_session(None)?;
+                self.send(request)
+            }
+        }
     }
 
     /// Keeps the ECU's session open while nothing else is sent: ddt4all sends this

@@ -74,7 +74,7 @@ Not ported:
   - DoIP scanning (`scan_doip`)
   - `ATPC` at the end of a scan
   - ISO 9141 addresses, which ddt4all doesn't scan either
-- **Writing to the adapter:** the manual command line, and per-request ELM logging in the UI log.
+- **Writing to the adapter:** raw ELM commands (ddt4all's manual command sends them unchecked), and per-request ELM logging in the UI log.
 - **Recording:** recording values over time (`prepare_recording`, `export_record`) and the screen log (`screens.txt`).
 - **Simulation mode:** ddt4all's canned replies (`param_widget.py`, `ecu_scanner.py`).
 
@@ -108,6 +108,10 @@ Not ported:
 **App**
 - **Reconnecting:** when the adapter's connection fails (unplugged, say), the app opens it again and reconnects to the open ECU. Reads are retried at once; writes, routines and clears are left for the user to send again. ddt4all reconnects too (`reconnect_elm`).
 - **Button notices:** a button's notices can be cancelled. ddt4all only shows them.
+- **Manual commands:** an open ECU's *Command* tab, in Expert mode only, sends a request typed in hex (ddt4all's "Manual command"). It goes through the session like a screen's request:
+  - It is sent in the ECU's session; a typed session start becomes that session, which replaces ddt4all's session selector.
+  - Anything but a read or a session start asks for confirmation, showing the bytes.
+  - Programming sessions (`10 02`, `10 85`) and data transfers (`34` to `37`) are refused: diagally doesn't reprogram ECUs.
 - **Text values:** control characters in text values show as `·`.
 - **Screens:** shown as a list by default, with ddt4all's fixed layout one click away. In the list, each value has its write box and Send button on its own row. The layout is scaled to fit the window.
 - **Empty notices:** a button's empty notices are skipped, as ddt4all does for DDT2000 XML screens. Most notices in real layouts are empty.
@@ -148,5 +152,4 @@ Not ported:
 - the 14 plugins
 - recording values to CSV
 - the sniffer view
-- the manual command line and the session selector
 - languages other than English

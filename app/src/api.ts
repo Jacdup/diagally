@@ -153,6 +153,8 @@ export const api = {
     invoke<Record<string, RequestValues>>("press_button", { screen, button, inputs }),
   readFaults: () => invoke<Fault[]>("read_faults"),
   clearFaults: () => invoke<void>("clear_faults"),
+  /** Sends a request typed in hex to the open ECU; its reply, in hex. */
+  sendCommand: (command: string) => invoke<string>("send_command", { command }),
   testerPresent: () => invoke<void>("tester_present"),
   setExpert: (on: boolean) => invoke<void>("set_expert", { on }),
   systems: () => invoke<Systems>("list_systems"),

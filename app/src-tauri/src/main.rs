@@ -764,6 +764,20 @@ async fn clear_faults(app: AppHandle) -> Result<()> {
     .await
 }
 
+/// Sends a request typed in hex by the user to the open ECU. Its reply, as hex.
+#[tauri::command]
+async fn send_command(app: AppHandle, command: String) -> Result<String> {
+    let request = diag::hex::parse(&command)
+        .filter(|bytes| !bytes.is_empty())
+        .ok_or("Type the request as pairs of hex digits, such as 22 F1 90")?;
+    work(app, move |state, app| {
+        let reply = on_session(state, app, false, |session| session.send_command(&request))?;
+        let bytes: Vec<String> = reply.iter().map(|byte| format!("{byte:02X}")).collect();
+        Ok(bytes.join(" "))
+    })
+    .await
+}
+
 #[tauri::command]
 async fn tester_present(app: AppHandle) -> Result<()> {
     work(app, |state, app| {
@@ -809,6 +823,7 @@ fn main() {
             press_button,
             read_faults,
             clear_faults,
+            send_command,
             tester_present,
             set_expert,
             diagnostics::list_systems,

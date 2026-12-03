@@ -60,7 +60,17 @@ export const s = {
     saved: (name: string) => `Saved as "${name}".`,
     replace: (name: string) => `A car named "${name}" is already saved. Replace it?`,
   },
-  ecu: { live: "Live", faults: "Faults", info: "Info" },
+  ecu: { live: "Live", faults: "Faults", info: "Info", command: "Command" },
+  command: {
+    hint: "Sends a request to this ECU, typed in hex, in its session. A session start (10 …) becomes its session. Reprogramming requests are refused.",
+    request: "Request",
+    placeholder: "e.g. 22 21 6E",
+    send: "Send",
+    invalid: "Type the request as pairs of hex digits, e.g. 22 21 6E.",
+    confirmTitle: "Send a command",
+    confirm: (request: string, ecu: string) =>
+      `Send ${request} to ${ecu}? This request can change how the ECU works. Note the current value first.`,
+  },
   live: {
     screens: "Screens",
     noScreens: "This ECU has no screens.",
@@ -132,7 +142,7 @@ export const s = {
   },
   settingsPanel: {
     expert: "Expert mode",
-    expertHint: "Allows writing values, running routines and resetting ECUs.",
+    expertHint: "Allows writing values, running routines, resetting ECUs and sending commands by hand.",
     confirmExpert:
       "Expert mode lets you change how ECUs work. A wrong value can disable parts of the vehicle. Turn it on?",
     logs: "Adapter sessions are logged in",

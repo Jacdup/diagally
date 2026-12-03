@@ -786,3 +786,31 @@ progress {
   cursor: pointer;
   padding: 0.25rem 0;
 }
+
+/* Commands typed by hand */
+.command {
+  max-width: 900px;
+}
+
+.command .hex,
+.command code {
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+
+.command .hex {
+  min-width: 20rem;
+}
+
+.sent {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  gap: 0.35rem;
+}
+
+.sent li {
+  display: flex;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
