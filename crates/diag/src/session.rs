@@ -621,11 +621,10 @@ impl<A: Adapter> Session<A> {
         }
         match obd.protocol {
             Protocol::Can => {
-                // Only ECUs a scan found are opened or tested, so they answer at the
-                // scan's speed. A definition's speed (250 kbit/s for 250000 or
-                // 10400) is that of the cars it was written for: a closest match
-                // from another model can name the wrong one, and sending at the wrong
-                // speed fills the bus with errors.
+                // ECUs are reached at the speed scans find them at. A definition's
+                // speed (250 kbit/s for 250000 or 10400) is that of the cars it was
+                // written for: one from another model can name the wrong speed, and
+                // sending at it fills the bus with errors.
                 // shortcut: one speed for every ECU; keep each ECU's speed when scans
                 // also look at 250 kbit/s.
                 self.adapter
@@ -949,7 +948,7 @@ fn scan_targets<R>(db: &Database<R>, project: Option<&str>) -> Vec<(Protocol, St
 /// The definitions an ECU could be, at its address and on its bus, likeliest
 /// first: its closest match, then those sharing most of its identity, then those
 /// fitted to vehicle `project`.
-fn candidates<R>(db: &Database<R>, ecu: &Found, project: Option<&str>) -> Vec<String> {
+pub fn candidates<R>(db: &Database<R>, ecu: &Found, project: Option<&str>) -> Vec<String> {
     let guess = ecu.definition.as_ref().map(|(href, _)| href);
     let mut hrefs: Vec<(&String, &EcuEntry)> = db
         .ecus

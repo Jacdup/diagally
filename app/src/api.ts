@@ -10,6 +10,17 @@ export type Ident = {
   soft_version: string;
   version: string;
 };
+/** A definition in the database, to choose an ECU from. */
+export type Definition = {
+  href: string;
+  name: string;
+  group: string;
+  address: string;
+  bus: Card["bus"];
+  /** Fitted to the vehicle chosen for scanning. */
+  fitted: boolean;
+  ident: Ident | null;
+};
 export type Card = {
   address: string;
   /** Some addresses answer on both buses. */
@@ -17,7 +28,8 @@ export type Card = {
   name: string;
   group: string;
   /** "tested": the ECU answers every read of a definition found by testing. */
-  matched: "exact" | "tested" | "closest" | "unknown";
+  /** "chosen": picked by the user from the database's definitions. */
+  matched: "exact" | "tested" | "chosen" | "closest" | "unknown";
   /** For a definition found by testing: reads answered, and its reads. */
   reads: [number, number] | null;
   ident: Ident;
@@ -79,6 +91,11 @@ export const api = {
   loadCar: (name: string) => invoke<{ vehicle: string; cards: Card[] }>("load_car", { name }),
   cancelSearch: () => invoke<void>("cancel_search"),
   openEcu: (card: Card) => invoke<EcuView>("open_ecu", { address: card.address, bus: card.bus }),
+  /** The definitions a scanned ECU could be, likeliest first; else the vehicle's. */
+  definitions: (card: Card | null) =>
+    invoke<Definition[]>("definitions", { address: card?.address ?? null, bus: card?.bus ?? null }),
+  /** Opens a definition on its ECU; returns it and the cards, with the ECU's own. */
+  chooseDefinition: (href: string) => invoke<{ ecu: EcuView; cards: Card[] }>("choose_definition", { href }),
   openScreen: (screen: string) => invoke<void>("open_screen", { screen }),
   readScreen: (screen: string) =>
     invoke<Record<string, RequestValues>>("read_screen", { screen }),

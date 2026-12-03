@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use diag::db::{Addressing, AutoIdent, Database, EcuFile, Fault, Layout, Match, Protocol};
 use diag::elm::{self, Elm, SessionLog};
-use diag::session::{Adapter, Error, Found, RequestValues, Session, Stage};
+use diag::session::{self, Adapter, Error, Found, RequestValues, Session, Stage};
 use diag::sim::Simulator;
 use diag::transport::{self, SerialPortType, Transport};
 use serde::{Deserialize, Serialize};
@@ -47,6 +47,28 @@ struct SavedCar {
     /// Vehicle project code; empty for all.
     vehicle: String,
     ecus: Vec<Found>,
+}
+
+/// A definition in the database, as the list to choose an ECU from shows it.
+#[derive(Debug, Serialize)]
+struct Definition {
+    href: String,
+    name: String,
+    group: String,
+    address: String,
+    bus: Protocol,
+    /// Fitted to the vehicle chosen for scanning.
+    fitted: bool,
+    /// The identity of the first ECU version it was written for, to compare with
+    /// what an ECU reports.
+    ident: Option<AutoIdent>,
+}
+
+/// An ECU opened from a chosen definition, and the cards with its own.
+#[derive(Debug, Serialize)]
+struct Chosen {
+    ecu: EcuView,
+    cards: Vec<Card>,
 }
 
 /// A saved car, opened.
@@ -282,6 +304,7 @@ fn card(db: &Database, ecu: &Found) -> Card {
         .or_else(|| entry.map(|e| e.group.clone()));
     let (matched, reads) = match ecu.definition {
         Some((_, Match::Exact)) => ("exact", None),
+        Some((_, Match::Chosen)) => ("chosen", None),
         Some((_, Match::Closest)) => ("closest", None),
         Some((_, Match::Tested { answered, reads })) => (
             if answered == reads {
@@ -538,25 +561,115 @@ async fn open_ecu(app: AppHandle, address: String, bus: Protocol) -> Result<EcuV
             .find(|ecu| ecu.address == address && ecu.bus == bus)
             .cloned()
             .ok_or("Scan again: that ECU is gone")?;
-        let (href, _) = found
-            .definition
-            .clone()
-            .ok_or("No definition for this ECU")?;
-        let db = state.db.as_mut().ok_or("Not connected")?;
-        let file = db.ecu_file(&href).map_err(text)?;
-        let layout = db.layout(&href).map_err(text)?;
-        let card = card(db, &found);
-        let (units, choices) = field_details(&file, layout.as_ref());
-        let protocol = file.obd.protocol;
-        on_session(state, app, true, |session| session.open(file.clone()))?;
-        state.layout = layout.clone();
-        Ok(EcuView {
-            card,
-            protocol,
-            layout,
-            units,
-            choices,
-        })
+        open_found(state, app, &found)
+    })
+    .await
+}
+
+/// Connects to `found` with its definition and reads its screens' layout.
+fn open_found(state: &mut State, app: &AppHandle, found: &Found) -> Result<EcuView> {
+    let (href, _) = found
+        .definition
+        .clone()
+        .ok_or("No definition for this ECU")?;
+    let db = state.db.as_mut().ok_or("Not connected")?;
+    let file = db.ecu_file(&href).map_err(text)?;
+    let layout = db.layout(&href).map_err(text)?;
+    let card = card(db, found);
+    let (units, choices) = field_details(&file, layout.as_ref());
+    let protocol = file.obd.protocol;
+    on_session(state, app, true, |session| session.open(file.clone()))?;
+    state.layout = layout.clone();
+    Ok(EcuView {
+        card,
+        protocol,
+        layout,
+        units,
+        choices,
+    })
+}
+
+/// The definitions to choose an ECU from. For the scanned ECU at `address` on
+/// `bus`: those at its address and on its bus, likeliest first. Otherwise those
+/// fitted to the vehicle chosen for scanning (every one if none is), by group.
+#[tauri::command]
+async fn definitions(
+    app: AppHandle,
+    address: Option<String>,
+    bus: Option<Protocol>,
+) -> Result<Vec<Definition>> {
+    work(app, move |state, app| {
+        let db = state.db.as_ref().ok_or("Not connected")?;
+        let vehicle = load_settings(app).vehicle;
+        let project = (!vehicle.is_empty()).then_some(vehicle.as_str());
+        let hrefs: Vec<String> = match (address, bus) {
+            (Some(address), Some(bus)) => {
+                let scanned = state
+                    .found
+                    .iter()
+                    .find(|ecu| ecu.address == address && ecu.bus == bus)
+                    .ok_or("Scan again: that ECU is gone")?;
+                session::candidates(db, scanned, project)
+            }
+            _ => {
+                let mut fitted: Vec<(&String, &diag::db::EcuEntry)> = db
+                    .ecus
+                    .iter()
+                    .filter(|(_, entry)| project.is_none_or(|project| entry.is_for(project)))
+                    .collect();
+                fitted.sort_by(|a, b| (&a.1.group, &a.1.name).cmp(&(&b.1.group, &b.1.name)));
+                fitted.into_iter().map(|(href, _)| href.clone()).collect()
+            }
+        };
+        Ok(hrefs
+            .into_iter()
+            .map(|href| {
+                let entry = &db.ecus[&href];
+                Definition {
+                    name: entry.name.clone(),
+                    group: entry.group.clone(),
+                    address: entry.address.clone(),
+                    bus: entry.protocol,
+                    fitted: project.is_some_and(|project| entry.is_for(project)),
+                    ident: entry.autoidents.first().cloned(),
+                    href,
+                }
+            })
+            .collect())
+    })
+    .await
+}
+
+/// Opens definition `href` on the ECU at its address, as the user's choice. The
+/// ECU's card takes it, or a new card is made if no scan found the ECU.
+#[tauri::command]
+async fn choose_definition(app: AppHandle, href: String) -> Result<Chosen> {
+    work(app, move |state, app| {
+        let db = state.db.as_ref().ok_or("Not connected")?;
+        let entry = db
+            .ecus
+            .get(&href)
+            .ok_or("That definition is not in the database")?;
+        let (address, bus) = (entry.address.clone(), entry.protocol);
+        let at = state
+            .found
+            .iter()
+            .position(|ecu| ecu.bus == bus && ecu.address.eq_ignore_ascii_case(&address));
+        let at = at.unwrap_or_else(|| {
+            state.found.push(Found {
+                address,
+                bus,
+                ident: AutoIdent::default(),
+                definition: None,
+            });
+            state.found.len() - 1
+        });
+        state.found[at].definition = Some((href, Match::Chosen));
+        let found = state.found[at].clone();
+        let ecu = open_found(state, app, &found)?;
+        let db = state.db.as_ref().ok_or("Not connected")?;
+        let cards = state.found.iter().map(|ecu| card(db, ecu)).collect();
+        Ok(Chosen { ecu, cards })
     })
     .await
 }
@@ -683,6 +796,8 @@ fn main() {
             cars,
             save_car,
             load_car,
+            definitions,
+            choose_definition,
             open_ecu,
             open_screen,
             read_screen,

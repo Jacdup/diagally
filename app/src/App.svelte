@@ -75,7 +75,17 @@
   {#if view === "connect"}
     <Connect onconnected={connected} />
   {:else if view === "vehicle"}
-    <Vehicle {vehicles} bind:vehicle bind:cards bind:searched onopen={open} />
+    <Vehicle
+      {vehicles}
+      bind:vehicle
+      bind:cards
+      bind:searched
+      onopen={open}
+      onopened={(opened) => {
+        ecu = opened;
+        view = "ecu";
+      }}
+    />
   {:else if ecu}
     <Ecu {ecu} {expert} />
   {/if}

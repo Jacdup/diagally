@@ -94,6 +94,8 @@ pub enum Match {
         answered: usize,
         reads: usize,
     },
+    /// Picked by the user.
+    Chosen,
 }
 
 #[derive(Debug)]

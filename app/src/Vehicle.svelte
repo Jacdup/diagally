@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { ask } from "@tauri-apps/plugin-dialog";
-  import { api, type Card, type Progress } from "./api";
+  import { api, type Card, type Definition, type EcuView, type Progress } from "./api";
+  import Chooser from "./Chooser.svelte";
   import { explain } from "./glossary";
   import { notice, report } from "./notice.svelte";
   import { matchText, s } from "./strings";
@@ -12,6 +13,7 @@
     cards = $bindable(),
     searched = $bindable(),
     onopen,
+    onopened,
   }: {
     vehicles: [string, string][];
     vehicle: string;
@@ -19,7 +21,23 @@
     /** Closest matches were searched for since the last scan. */
     searched: boolean;
     onopen: (card: Card) => void;
+    /** An ECU opened from a chosen definition. */
+    onopened: (ecu: EcuView) => void;
   } = $props();
+
+  /** Choosing a definition: for this scanned ECU, or null for any; else false. */
+  let choosing = $state<Card | null | false>(false);
+
+  async function choose(definition: Definition) {
+    choosing = false;
+    try {
+      const chosen = await api.chooseDefinition(definition.href);
+      cards = chosen.cards;
+      onopened(chosen.ecu);
+    } catch (error) {
+      report(error);
+    }
+  }
 
   let busy = $state<"scan" | "search" | "load" | null>(null);
   /** Names of the saved cars. */
@@ -138,6 +156,7 @@
     {#if !busy && unidentified && !searched}
       <button onclick={findClosest}>{s.vehicle.findClosest}</button>
     {/if}
+    <button onclick={() => (choosing = null)} disabled={!!busy}>{s.vehicle.choose}</button>
     {#if !busy && cards.length}
       {#if naming === null}
         <button onclick={() => (naming = vehicles.find(([code]) => code === vehicle)?.[1] ?? "")}>
@@ -185,7 +204,11 @@
   <div class="cards">
     {#each cards as card (`${card.bus} ${card.address}`)}
       {@const meaning = explain(`${card.group} ${card.name}`)}
-      <button class="card" onclick={() => onopen(card)} disabled={card.matched === "unknown"}>
+      <button
+        class="card"
+        onclick={() => (card.matched === "unknown" ? (choosing = card) : onopen(card))}
+        disabled={!!busy}
+      >
         <span class="title">{card.name}</span>
         {#if meaning}<span class="small">{meaning}</span>{/if}
         <span class="muted">
@@ -196,3 +219,7 @@
     {/each}
   </div>
 </section>
+
+{#if choosing !== false}
+  <Chooser card={choosing} onchoose={choose} onclose={() => (choosing = false)} />
+{/if}

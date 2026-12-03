@@ -628,6 +628,48 @@ progress {
   box-shadow: 0 12px 40px rgb(0 0 0 / 0.3);
 }
 
+.dialog.wide {
+  width: min(720px, 94vw);
+  max-height: 85vh;
+}
+
+.dialog p {
+  margin: 0;
+}
+
+/* Definitions to choose from, scrolling inside the dialog. */
+.choices {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  overflow: hidden auto;
+  min-height: 0;
+}
+
+.choice {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.15rem;
+  text-align: left;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.choice:hover {
+  border-color: var(--accent);
+}
+
+.choice .title {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.tag.chosen {
+  color: var(--accent);
+}
+
 .dialog h2 {
   margin: 0;
 }

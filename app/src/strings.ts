@@ -46,6 +46,8 @@ export const s = {
     noneCloser: "No definition in the database answered these ECUs better.",
     exact: "Identified",
     tested: "Matched by testing",
+    chosen: "Chosen by hand",
+    choose: "Choose ECU",
     closest: "Closest match",
     closestReads: ([answered, total]: [number, number]) =>
       `Closest match: ${answered} of ${total} reads`,
@@ -86,6 +88,18 @@ export const s = {
     supplier: "Supplier",
     software: "Software",
     version: "Version",
+  },
+  chooser: {
+    title: "Choose an ECU",
+    titleFor: (card: Card) => `Choose a definition for ${card.group || "the ECU"} at ${card.address}`,
+    hint: "The vehicle's ECUs in the database. Open one to read it.",
+    hintFor: "Likeliest first. Open one to see whether its values read.",
+    reports: (identity: string) => `This ECU reports ${identity}.`,
+    search: "Search by name, group or address",
+    loading: "Reading the database…",
+    none: "No definition matches.",
+    fitted: "This vehicle",
+    more: (count: number) => `${count} more: type to narrow the list.`,
   },
   settingsPanel: {
     expert: "Expert mode",
