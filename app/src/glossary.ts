@@ -56,7 +56,6 @@ export const glossary: Record<string, string> = {
   GW: "Gateway",
   HFCK: "Hands-free car kit",
   HFM: "Hands-free module",
-  HLS: "High beam lighting system",
   HMD: "Head-up display",
   HU: "Head unit",
   HUD: "Head-up display",
