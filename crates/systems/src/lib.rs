@@ -19,7 +19,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-pub use read::{Part, Reading, read, roles};
+pub use read::{Part, Participant, Reading, participants, read};
 pub use report::{Finding, Kind, Level, Outcome, Report, State, Verdict, evaluate};
 
 /// The systems in data/, one JSON file each.

@@ -3,10 +3,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use diag::db::{EcuFile, Fault, Field, Screen};
+use diag::db::{EcuEntry, EcuFile, Fault, Field, Match, Screen};
 use diag::elm;
 use diag::hex;
-use diag::session::{Adapter, Error, Session};
+use diag::session::{Adapter, Error, Found, Session};
 use serde::{Deserialize, Serialize};
 
 use crate::{Role, System, fits, values};
@@ -39,6 +39,19 @@ pub struct Reading {
     pub problems: Vec<String>,
 }
 
+/// One of the car's ECUs taking part in a system.
+#[derive(Debug, Clone, Copy)]
+pub struct Participant<'a> {
+    pub found: &'a Found,
+    /// Its definition's href.
+    pub href: &'a str,
+    /// Without one, it is read only for its VIN and faults.
+    pub role: Option<&'a Role>,
+    /// Its definition only approximately fits its software: the closest by
+    /// identity, or by testing without every read answered.
+    pub approximate: bool,
+}
+
 /// How one ECU takes part in a check.
 #[derive(Debug, Clone)]
 pub struct Part<'a> {
@@ -57,10 +70,53 @@ impl Reading {
     }
 }
 
+/// The car's ECUs taking part in `system`: every one with a definition, however
+/// it got it (identified, found by testing, or picked by hand), with the
+/// role it takes. Those with a role come first, in the system's order. `index`
+/// is the database's, by href.
+pub fn participants<'a>(
+    system: &'a System,
+    index: &BTreeMap<String, EcuEntry>,
+    found: &'a [Found],
+) -> Vec<Participant<'a>> {
+    let defined: Vec<(&Found, &str, String)> = found
+        .iter()
+        .filter_map(|ecu| {
+            let href = ecu.definition.as_ref()?.0.as_str();
+            let entry = index.get(href)?;
+            Some((ecu, href, format!("{} {}", entry.group, entry.name)))
+        })
+        .collect();
+    let named: Vec<(&str, &str)> = defined
+        .iter()
+        .map(|(ecu, _, name)| (ecu.address.as_str(), name.as_str()))
+        .collect();
+    let mut taking: Vec<Participant> = defined
+        .iter()
+        .zip(roles(system, &named))
+        .map(|(&(found, href, _), role)| Participant {
+            found,
+            href,
+            role,
+            approximate: match found.definition {
+                Some((_, Match::Closest)) => true,
+                Some((_, Match::Tested { answered, reads })) => answered < reads,
+                _ => false,
+            },
+        })
+        .collect();
+    taking.sort_by_key(|p| {
+        p.role
+            .and_then(|role| system.ecus.iter().position(|r| r == role))
+            .unwrap_or(usize::MAX)
+    });
+    taking
+}
+
 /// The role each of the car's ECUs takes, one ECU per role: the ECU at one of
 /// the role's addresses, else the first whose definition's group and name
 /// (`ecus` gives each ECU's address and them) contain one of the role's names.
-pub fn roles<'a>(system: &'a System, ecus: &[(&str, &str)]) -> Vec<Option<&'a Role>> {
+fn roles<'a>(system: &'a System, ecus: &[(&str, &str)]) -> Vec<Option<&'a Role>> {
     let mut taken = vec![None; ecus.len()];
     for role in &system.ecus {
         let at = ecus
@@ -218,6 +274,7 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
+    use diag::db::Protocol;
     use diag::elm::{CanBitRate, KLineInit};
 
     use super::*;
@@ -363,6 +420,66 @@ mod tests {
         assert!(other.values.is_empty() && other.vin.is_some() && other.faults.is_some());
         let again = read(&mut session, file, &system, part(None), Some(other.clone())).unwrap();
         assert_eq!(again, other);
+    }
+
+    #[test]
+    fn ecus_picked_by_hand_take_part() {
+        let system = System::parse(SYSTEM).unwrap();
+        let entry = |name: &str, address: &str| EcuEntry {
+            name: name.into(),
+            group: String::new(),
+            protocol: Protocol::Can,
+            address: address.into(),
+            projects: Vec::new(),
+            autoidents: Vec::new(),
+        };
+        let index = BTreeMap::from([
+            ("CLIM.json".to_owned(), entry("CLIM", "29")),
+            ("UCH.json".to_owned(), entry("UCH", "26")),
+        ]);
+        let ecu = |address: &str, definition: Option<(&str, Match)>| Found {
+            address: address.into(),
+            bus: Protocol::Can,
+            ident: Default::default(),
+            definition: definition.map(|(href, how)| (href.into(), how)),
+        };
+        let found = [
+            ecu("26", Some(("UCH.json", Match::Closest))),
+            // Not identified, and nothing picked: there is nothing to read it with.
+            ecu("7A", None),
+            // Not identified, its definition picked by hand.
+            ecu("29", Some(("CLIM.json", Match::Chosen))),
+        ];
+        let taking = participants(&system, &index, &found);
+        let summary: Vec<_> = taking
+            .iter()
+            .map(|p| {
+                (
+                    p.found.address.as_str(),
+                    p.href,
+                    p.role.map(|r| r.role.as_str()),
+                    p.approximate,
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                ("29", "CLIM.json", Some("hvac"), false),
+                ("26", "UCH.json", None, true)
+            ]
+        );
+        // It is read and checked like any other.
+        let (mut session, _) = car();
+        let file = EcuFile::from_json(ECU.as_bytes()).unwrap();
+        let part = Part {
+            ecu: "Climate unit".into(),
+            role: taking[0].role,
+            approximate: false,
+        };
+        let reading = read(&mut session, file, &system, part, None).unwrap();
+        let report = crate::evaluate(&system, &[reading]);
+        assert_eq!(report.checks[0].state, crate::State::Ok);
     }
 
     #[test]

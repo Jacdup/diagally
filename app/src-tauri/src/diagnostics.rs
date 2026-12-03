@@ -9,13 +9,12 @@
 use std::fs;
 use std::path::PathBuf;
 
-use diag::db::{Match, Protocol};
-use diag::session::Found;
+use diag::db::Protocol;
 use serde::Serialize;
-use systems::{Part, Reading, Report, Role, System};
+use systems::{Part, Reading, Report, System};
 use tauri::{AppHandle, Manager};
 
-use crate::{Result, State, card, on_session, text, work};
+use crate::{Result, card, on_session, text, work};
 
 /// The systems to choose from, and where more can be added.
 #[derive(Debug, Serialize)]
@@ -78,25 +77,19 @@ pub fn list_systems(app: AppHandle) -> Systems {
     }
 }
 
-/// The ECUs taking part in `system`: those with a role first, in the system's
-/// order, then the rest of the ECUs with a definition.
+/// The ECUs taking part in `system`, those with a role first: every ECU with a
+/// definition, including those picked by hand.
 #[tauri::command]
 pub async fn system_ecus(app: AppHandle, system: System) -> Result<Vec<Taking>> {
     work(app, move |state, _| {
         let db = state.db.as_ref().ok_or("Not connected")?;
-        let mut taking = taking_part(state, &system)?;
-        taking.sort_by_key(|(_, role)| {
-            role.map_or(usize::MAX, |role| {
-                system.ecus.iter().position(|r| r == role).unwrap_or(0)
-            })
-        });
-        Ok(taking
+        Ok(systems::participants(&system, &db.ecus, &state.found)
             .into_iter()
-            .map(|(found, role)| Taking {
-                address: found.address.clone(),
-                bus: found.bus,
-                name: card(db, found).name,
-                role: role.map(|role| role.name.clone()),
+            .map(|participant| Taking {
+                address: participant.found.address.clone(),
+                bus: participant.found.bus,
+                name: card(db, participant.found).name,
+                role: participant.role.map(|role| role.name.clone()),
             })
             .collect())
     })
@@ -114,30 +107,27 @@ pub async fn read_system_ecu(
     previous: Option<Reading>,
 ) -> Result<Reading> {
     work(app, move |state, app| {
-        let (found, role) = taking_part(state, &system)?
+        let db = state.db.as_ref().ok_or("Not connected")?;
+        let participant = systems::participants(&system, &db.ecus, &state.found)
             .into_iter()
-            .find(|(found, _)| found.address == address && found.bus == bus)
-            .map(|(found, role)| (found.clone(), role.cloned()))
+            .find(|p| p.found.address == address && p.found.bus == bus)
             .ok_or("Scan again: that ECU is gone")?;
-        let (href, matched) = found
-            .definition
-            .clone()
-            .ok_or("No definition for this ECU")?;
-        let db = state.db.as_mut().ok_or("Not connected")?;
-        let name = card(db, &found).name;
+        let name = card(db, participant.found).name;
+        let (href, role) = (participant.href.to_owned(), participant.role.cloned());
         let part = Part {
             ecu: match &role {
                 Some(role) => format!("{} ({name})", role.name),
                 None => name,
             },
             role: role.as_ref(),
-            approximate: match matched {
-                Match::Closest => true,
-                Match::Tested { answered, reads } => answered < reads,
-                Match::Exact | Match::Chosen => false,
-            },
+            approximate: participant.approximate,
         };
-        let file = db.ecu_file(&href).map_err(text)?;
+        let file = state
+            .db
+            .as_mut()
+            .ok_or("Not connected")?
+            .ecu_file(&href)
+            .map_err(text)?;
         on_session(state, app, true, |session| {
             systems::read(
                 session,
@@ -155,30 +145,4 @@ pub async fn read_system_ecu(
 #[tauri::command]
 pub fn evaluate_system(system: System, readings: Vec<Reading>) -> Report {
     systems::evaluate(&system, &readings)
-}
-
-/// The scanned ECUs with a definition, and the role each takes in `system`.
-fn taking_part<'a>(
-    state: &'a State,
-    system: &'a System,
-) -> Result<Vec<(&'a Found, Option<&'a Role>)>> {
-    let db = state.db.as_ref().ok_or("Not connected")?;
-    let defined: Vec<(&Found, String)> = state
-        .found
-        .iter()
-        .filter_map(|found| {
-            let entry = db.ecus.get(&found.definition.as_ref()?.0)?;
-            Some((found, format!("{} {}", entry.group, entry.name)))
-        })
-        .collect();
-    let named: Vec<(&str, &str)> = defined
-        .iter()
-        .map(|(found, name)| (found.address.as_str(), name.as_str()))
-        .collect();
-    let roles = systems::roles(system, &named);
-    Ok(defined
-        .into_iter()
-        .map(|(found, _)| found)
-        .zip(roles)
-        .collect())
 }
