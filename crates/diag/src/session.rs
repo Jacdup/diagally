@@ -25,6 +25,8 @@ use crate::transport::Transport;
 /// reads and clears, tester present. Everything else can change the ECU.
 const SAFE_SERVICES: [u8; 10] = [0x10, 0x12, 0x14, 0x17, 0x19, 0x1A, 0x21, 0x22, 0x23, 0x3E];
 const AFTER_SALES: [u8; 2] = [0x10, 0xC0];
+/// UDS default session, where UDS ECUs must take fault requests.
+const DEFAULT_SESSION: [u8; 2] = [0x10, 0x01];
 /// The only services definitions are tested with: reads, which change nothing.
 const READS: [u8; 2] = [0x21, 0x22];
 /// ddt4all waits this long before clearing faults.
@@ -728,7 +730,7 @@ impl<A: Adapter> Session<A> {
             .ok_or_else(|| Error::Missing("request to read faults".into()))?;
         let (name, bytes) = (request.name.clone(), file.build_request(request, &[])?);
         self.enter_session(Some(&AFTER_SALES))?;
-        let reply = self.send(&bytes)?;
+        let reply = self.send_for_faults(&bytes)?;
         let file = &self.open_ecu()?.file;
         let request = file.request(&name).expect("still there");
         file.decode_faults(request, &reply)
@@ -740,7 +742,20 @@ impl<A: Adapter> Session<A> {
         let request = self.open_ecu()?.file.fault_clear_request()?;
         self.enter_session(None)?;
         thread::sleep(CLEAR_DELAY);
-        self.send(&request).map(drop)
+        self.send_for_faults(&request).map(drop)
+    }
+
+    /// Sends a fault request. An ECU that refuses it in the current session
+    /// (codes 7E, 7F) gets it again in the default session: some UDS ECUs ignore
+    /// the after-sales session and keep their faults to the default one.
+    fn send_for_faults(&mut self, request: &[u8]) -> Result<Vec<u8>, Error> {
+        match self.send(request) {
+            Err(Error::Refused(negative)) if matches!(negative.code, 0x7E | 0x7F) => {
+                self.enter_session(Some(&DEFAULT_SESSION))?;
+                self.send(request)
+            }
+            result => result,
+        }
     }
 
     /// Enters `session`, or the screens' session, unless already in it. ISO 9141

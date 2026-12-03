@@ -7,11 +7,13 @@ use zip::write::SimpleFileOptions;
 use super::*;
 use crate::db::Layout;
 
-/// ECUs answering by connection and request; logs what it is asked.
+/// ECUs answering by connection and request; logs what it is asked. A request
+/// written "<session>:<request>" gets its reply only in that session.
 #[derive(Default)]
 struct Fake {
     replies: BTreeMap<(String, String), String>,
     target: String,
+    session: String,
     log: Vec<String>,
 }
 
@@ -45,10 +47,15 @@ impl Adapter for Fake {
     fn request(&mut self, payload: &[u8]) -> Result<Vec<u8>, elm::Error> {
         let request = hex::upper(payload);
         self.log.push(request.clone());
-        match self.replies.get(&(self.target.clone(), request)) {
-            Some(reply) => Ok(hex::parse(reply).unwrap()),
-            None => Err(elm::Error::Adapter("NO DATA".into())),
+        let in_session = format!("{}:{request}", self.session);
+        let reply = [in_session, request.clone()]
+            .into_iter()
+            .find_map(|key| self.replies.get(&(self.target.clone(), key)))
+            .ok_or_else(|| elm::Error::Adapter("NO DATA".into()))?;
+        if request.starts_with("10") {
+            self.session = request;
         }
+        Ok(hex::parse(reply).unwrap())
     }
 }
 
@@ -516,6 +523,29 @@ fn reads_faults_in_the_after_sales_session() {
     // Screens go back to their own session.
     session.read_screen(&Screen::default()).unwrap();
     assert_eq!(session.adapter.log[2..], ["10C0", "1902FF", "1003"]);
+}
+
+#[test]
+fn reads_faults_in_the_default_session_if_refused_in_the_current_one() {
+    // A UDS climate control unit: no after-sales session, faults only in default.
+    let hvac = Fake::default().answers(
+        "745",
+        &[
+            ("1003", "5003"),
+            ("1001", "5001"),
+            ("1003:1902FF", "7F197F"),
+            ("1001:1902FF", "5902FF90121609"),
+        ],
+    );
+    let mut session = Session::new(hvac);
+    session
+        .open(EcuFile::from_json(UCH.as_bytes()).unwrap())
+        .unwrap();
+    assert_eq!(session.read_faults().unwrap().len(), 1);
+    assert_eq!(
+        session.adapter.log[1..],
+        ["1003", "10C0", "1902FF", "1001", "1902FF"]
+    );
 }
 
 #[test]
