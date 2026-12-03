@@ -26,7 +26,7 @@ cargo test --workspace
 
 ## ECU database
 
-No ECU definitions ship with diagally. Supply your own `ecu.zip`, the same file ddt4all uses.
+No ECU definitions ship with diagally. Supply your own: ddt4all's `ecu.zip`, or DDT2000's data archive (a zip with an `ecus` folder of XML files), which diagally reads as ddt4all converts it.
 
 ## Licence
 

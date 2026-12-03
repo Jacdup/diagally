@@ -103,11 +103,13 @@ also understand.
   - Header fields (fault count, availability mask) aren't repeated in every fault.
   - A record length of 0 is reported instead of dividing by zero.
 - **Broken sizes:** data with a negative size loads as unusable instead of failing the whole ECU file.
+- **DDT2000 index:** built from the header of each ECU file, as ddt4all's converter builds `db.json`, not from `eculist.xml` as its XML mode does: `eculist.xml` leaves out files added later (909 of 3,083 in one archive). Each file is converted to the JSON `ecu.zip` holds exactly as ddt4all's converter does, when it is opened.
+- **Malformed DDT2000 files:** a value that won't read (a number that isn't one, a missing rectangle) reads as missing. ddt4all's converter stops with an error.
 
 ## ECU database omissions
 
 - **Other database sources:**
-  - the DDT2000 XML database (`eculist.xml`, `ecus/*.xml`; `core/ecu/ecu_file.py`, `ecu_database.py`)
+  - DDT2000 data as an unzipped folder: only its zip archive is read
   - user-made ECUs (`json/*.json.targets`)
   - converting `vehicles/projects.xml`
   - building `ecu.zip` with its graphics (`core/parameters/helpers.py`)

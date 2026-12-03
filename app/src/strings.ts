@@ -21,7 +21,7 @@ export const s = {
     address: "Address",
     demo: "A simulated vehicle answers from the ECU database. Nothing is sent to a car.",
     database: "ECU database",
-    databaseHint: "ecu.zip, as used by ddt4all",
+    databaseHint: "ddt4all's ecu.zip, or DDT2000's data archive",
     browse: "Choose…",
     connect: "Connect",
     connecting: "Connecting…",

@@ -3,11 +3,20 @@
 //!     python -I tools/crosscheck_ddt4all.py <ddt4all> path/to/ecu.zip target/crosscheck.jsonl
 //!     DIAGALLY_ECU_ZIP=path/to/ecu.zip DIAGALLY_CROSSCHECK=target/crosscheck.jsonl \
 //!         cargo test --release -- --ignored
+//!
+//! and against DDT2000's XML data archive:
+//!
+//!     python -I tools/xml_crosscheck.py <ddt4all> path/to/DDT2000data.zip target/xml.jsonl
+//!     DIAGALLY_DDT2000_ZIP=path/to/DDT2000data.zip DIAGALLY_XML_CROSSCHECK=target/xml.jsonl \
+//!         cargo test --release -- --ignored ddt2000
 
 use std::collections::BTreeMap;
 use std::sync::atomic::AtomicBool;
 
-use diag::db::{Database, EcuFile, Match};
+use std::io::Read;
+use std::time::Instant;
+
+use diag::db::{Database, EcuFile, Match, xml};
 use diag::hex;
 use diag::session::{Session, Stage};
 use diag::sim::Simulator;
@@ -17,6 +26,109 @@ use serde_json::Value;
 fn database() -> Database {
     let path = std::env::var("DIAGALLY_ECU_ZIP").expect("set DIAGALLY_ECU_ZIP to an ecu.zip");
     Database::open(path).expect("database opens")
+}
+
+fn ddt2000() -> Database {
+    let path = std::env::var("DIAGALLY_DDT2000_ZIP").expect("set DIAGALLY_DDT2000_ZIP");
+    Database::open(path).expect("DDT2000 archive opens")
+}
+
+#[test]
+#[ignore = "needs DIAGALLY_DDT2000_ZIP"]
+fn ddt2000_loads_every_definition_and_layout() {
+    let started = Instant::now();
+    let mut db = ddt2000();
+    println!(
+        "indexed {} ECU files in {:?}",
+        db.ecus.len(),
+        started.elapsed()
+    );
+    assert!(db.ecus.len() > 1000, "the archive's ECU files are indexed");
+    let hrefs: Vec<String> = db.ecus.keys().cloned().collect();
+    let (mut failures, mut screens) = (Vec::new(), 0);
+    for href in &hrefs {
+        match db
+            .ecu_file(href)
+            .and_then(|file| Ok((file, db.layout(href)?)))
+        {
+            Ok((file, layout)) => {
+                screens += layout.map_or(0, |l| l.screens.len());
+                if let Some(read) = file.fault_read_request() {
+                    let _ = file.build_request(read, &[]);
+                }
+            }
+            Err(e) => failures.push(format!("{href}: {e}")),
+        }
+    }
+    println!(
+        "{} definitions, {screens} screens, in {:?}",
+        hrefs.len(),
+        started.elapsed()
+    );
+    assert_none_failed("DDT2000 files", hrefs.len(), &failures);
+}
+
+/// The first place two JSON values differ, as a path.
+fn difference(path: &str, ours: &Value, theirs: &Value) -> Option<String> {
+    match (ours, theirs) {
+        (Value::Object(a), Value::Object(b)) => {
+            a.keys()
+                .chain(b.keys())
+                .find_map(|key| match (a.get(key), b.get(key)) {
+                    (Some(x), Some(y)) => difference(&format!("{path}.{key}"), x, y),
+                    (x, y) => Some(format!("{path}.{key}: {x:?} vs ddt4all {y:?}")),
+                })
+        }
+        (Value::Array(a), Value::Array(b)) if a.len() == b.len() => a
+            .iter()
+            .zip(b)
+            .enumerate()
+            .find_map(|(i, (x, y))| difference(&format!("{path}[{i}]"), x, y)),
+        _ => (ours != theirs).then(|| format!("{path}: {ours} vs ddt4all {theirs}")),
+    }
+}
+
+#[test]
+#[ignore = "needs DIAGALLY_DDT2000_ZIP and DIAGALLY_XML_CROSSCHECK"]
+fn ddt2000_converts_like_ddt4all() {
+    let archive = std::env::var("DIAGALLY_DDT2000_ZIP").expect("set DIAGALLY_DDT2000_ZIP");
+    let cases = std::env::var("DIAGALLY_XML_CROSSCHECK").expect("set DIAGALLY_XML_CROSSCHECK");
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(archive).unwrap()).unwrap();
+    let db = ddt2000();
+    let (mut compared, mut failures) = (0, Vec::new());
+    for line in std::fs::read_to_string(cases).unwrap().lines() {
+        let case: Value = serde_json::from_str(line).unwrap();
+        let file = case["file"].as_str().unwrap();
+        if case.get("error").is_some() {
+            continue;
+        }
+        let mut bytes = Vec::new();
+        zip.by_name(&format!("ecus/{file}"))
+            .unwrap()
+            .read_to_end(&mut bytes)
+            .unwrap();
+        let text = xml::decode(&bytes);
+        let ecu = xml::ecu(&text).unwrap();
+        let layout = xml::layout(&text).unwrap().unwrap_or(Value::Null);
+        let entry = xml::entry(&xml::header(&bytes).expect("a header")).unwrap();
+        let checks = [
+            ("ecu", &ecu, &case["ecu"]),
+            ("layout", &layout, &case["layout"]),
+            ("index", &entry, &case["idents"]),
+        ];
+        for (what, ours, theirs) in checks {
+            if let Some(difference) = difference(what, ours, theirs) {
+                failures.push(format!("{file}: {difference}"));
+            }
+        }
+        if !db.ecus.contains_key(file) {
+            failures.push(format!("{file}: not indexed"));
+        }
+        compared += 1;
+    }
+    println!("compared {compared} files with ddt4all's conversion");
+    assert!(compared > 0, "the cross-check file has cases");
+    assert_none_failed("conversions", compared, &failures);
 }
 
 fn assert_none_failed(what: &str, total: usize, failures: &[String]) {
