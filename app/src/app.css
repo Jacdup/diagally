@@ -505,10 +505,13 @@ progress {
   border-radius: 4px;
 }
 
+/* Opaque, as in ddt4all: some layouts stack fields, and the later one hides the
+   earlier rather than mixing their text. */
 .display {
   display: flex;
   align-items: center;
   gap: 4px;
+  background: var(--surface);
 }
 
 .display .name {
