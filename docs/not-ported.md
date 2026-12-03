@@ -73,7 +73,7 @@ also understand.
 - **Speed probing:** speeds the user didn't pick get 1.5 s to answer. ddt4all gives 5 s for `ATZ` and 0.75 s for `ATI`.
 - **Connecting:** no bare carriage return is sent, because that repeats the adapter's last command.
 - **Manual flow control:** diagally stops asking for consecutive frames that never come. ddt4all loops forever.
-- **"Response pending":** every such notice is ignored when the real reply also came. ddt4all drops only the first.
+- **"Response pending":** every such notice is ignored when the real reply also came. ddt4all drops only the first. On CAN, when only the notice came, diagally keeps the adapter listening with tester presents that want no reply (`3E 80`) until the real reply comes, or the ECU stays silent for 5 s. ddt4all returns the notice, and the reply turns up unread during its next tester present.
 - **K-line replies:** adapter notes such as `BUS INIT: ...OK` aren't mixed into the reply bytes.
 
 **Session**

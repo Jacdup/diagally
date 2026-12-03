@@ -952,15 +952,6 @@ OK
 
 >
 
-#> case request auto 1 reply frames pending negative
-#> connected can 7E0 7E8 500
-#> request 1902AF = 7F1978
-> [13:13:52.584] Request: 031902AF
-< [0.282] Response: 031902AF
-037F1978AAAAAAAA
-
->
-
 #> case iso auto 1 reply frames
 #> connected kline
 #> request 3E00 = 7E00
@@ -1400,15 +1391,6 @@ OK
 > [10:48:10.346] Request: AT CRA 765
 < [0.01] Response: AT CRA 765
 OK
-
->
-
-#> case request manual 1 reply frames pending negative
-#> connected can 7E0 7E8 500 manual
-#> request 1902AF = 7F1978
-> [11:03:38.600] Request: 031902AF1
-< [0.082] Response: 031902AF1
-037F1978AAAAAAAA
 
 >
 

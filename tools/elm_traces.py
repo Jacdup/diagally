@@ -354,6 +354,8 @@ def main():
             expected = expected_reply(group, ecu_rows, ecu_times)
             if expected is None or has_vin(group, expected):
                 continue
+            if re.fullmatch(r"7F..78", expected):
+                continue  # ddt4all lost the reply after "response pending"; diagally waits for it
             if expected and not any(frames(raw) for _, _, raw, _ in group.exchanges):
                 continue  # matched another request's log line
 

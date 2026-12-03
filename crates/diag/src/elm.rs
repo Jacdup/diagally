@@ -23,6 +23,10 @@ const PROMPT_TIMEOUT: Duration = Duration::from_secs(5);
 const PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
 /// Silence after which the session request is resent on CAN, as in ddt4all.
 const KEEP_ALIVE: Duration = Duration::from_secs(4);
+/// Longest an ECU may stay silent after "response pending" (UDS P2* server).
+const PENDING_TIMEOUT: Duration = Duration::from_secs(5);
+/// Tester present that wants no reply: sent to keep the adapter listening.
+const LISTEN: &str = "023E80";
 /// Serial speeds to try after the user's choice, in ddt4all's order.
 const BAUD_RATES: [u32; 8] = [
     38400, 115_200, 230_400, 57600, 9600, 500_000, 1_000_000, 2_000_000,
@@ -348,7 +352,8 @@ impl<T: Transport> Elm<T> {
             Bus::KLine { .. } => self.kline_request(&payload),
             Bus::Can { .. } => self
                 .keep_session_alive()
-                .and_then(|()| self.can_request(&payload)),
+                .and_then(|()| self.can_request(&payload))
+                .and_then(|reply| self.await_pending(payload[0], reply)),
         };
         if let Some(log) = &mut self.log {
             let target = match &self.bus {
@@ -476,6 +481,34 @@ impl<T: Transport> Elm<T> {
             self.request_consecutive_frames(&first, &mut received)?;
         }
         received.reassemble(payload[0])
+    }
+
+    /// After "response pending" (7F xx 78) the adapter stops listening, and the
+    /// real reply comes later: an ECM's fault list a second or two after. ELM327s
+    /// from v2.1 wait by themselves; clones don't, and ddt4all loses the reply.
+    /// This keeps the adapter listening with tester presents that want no reply,
+    /// until the reply comes or the ECU stays silent for `PENDING_TIMEOUT`.
+    fn await_pending(&mut self, service: u8, mut reply: Vec<u8>) -> Result<Vec<u8>, Error> {
+        let mut deadline = Instant::now() + PENDING_TIMEOUT;
+        while is_pending(&reply) && Instant::now() < deadline {
+            if !self.responses_on {
+                self.raw("AT R1")?;
+                self.responses_on = true;
+            }
+            let mut heard = self.exchange(LISTEN)?;
+            heard.frames.retain(|frame| !answers_tester_present(frame));
+            if heard.frames.is_empty() {
+                continue;
+            }
+            if self.manual_flow_control
+                && let Some(first) = heard.frames.iter().find(|f| f[0] >> 4 == 1).cloned()
+            {
+                self.request_consecutive_frames(&first, &mut heard)?;
+            }
+            reply = heard.reassemble(service)?;
+            deadline = Instant::now() + PENDING_TIMEOUT;
+        }
+        Ok(reply)
     }
 
     /// Sends flow control for the rest of a multi-frame reply, 7 frames at a time.
@@ -629,6 +662,16 @@ fn hex_argument(text: &str) -> Result<String, Error> {
     } else {
         Err(Error::Invalid(format!("{text:?} is not a hex address")))
     }
+}
+
+fn is_pending(reply: &[u8]) -> bool {
+    NegativeResponse::parse(reply).is_some_and(|negative| negative.is_pending())
+}
+
+/// A single frame answering a tester present: 7E, or 7F 3E from ECUs that don't
+/// take "no reply wanted".
+fn answers_tester_present(frame: &[u8]) -> bool {
+    frame[0] >> 4 == 0 && matches!(frame.get(1..3), Some([0x7E, _] | [0x7F, 0x3E]))
 }
 
 /// Like ddt4all without STN extensions, reads faults with status mask AF: at
@@ -854,6 +897,43 @@ mod tests {
             requests.contains(";745;21A0; ;the adapter reported NO DATA\n"),
             "{requests}"
         );
+    }
+
+    #[test]
+    fn waits_for_the_reply_after_response_pending() {
+        let script = vec![
+            says("031902AF", &["037F1978AAAAAAAA"]),
+            says("023E80", &["NO DATA"]),
+            // An ECU that doesn't take "no reply wanted" says so; that isn't the reply.
+            says("023E80", &["037F3E12"]),
+            says("023E80", &["037F1978AAAAAAAA"]),
+            says(
+                "023E80",
+                &["100F5902FFC10187", "212F026324680701", "2208AA0000000000"],
+            ),
+        ];
+        let mut elm = elm(script, can());
+        assert_eq!(
+            elm.request(&[0x19, 0x02, 0xAF]).unwrap(),
+            bytes("5902FFC101872F02632468070108AA")
+        );
+        elm.transport.assert_finished();
+    }
+
+    #[test]
+    fn waits_for_a_multi_frame_reply_with_manual_flow_control() {
+        let script = vec![
+            says("031902AF1", &["037F1978AAAAAAAA"]),
+            says("023E80", &["100F5902FFC10187"]),
+            says("3002002", &["212F026324680701", "2208AA0000000000"]),
+        ];
+        let mut elm = elm(script, can());
+        elm.manual_flow_control = true;
+        assert_eq!(
+            elm.request(&[0x19, 0x02, 0xAF]).unwrap(),
+            bytes("5902FFC101872F02632468070108AA")
+        );
+        elm.transport.assert_finished();
     }
 
     #[test]
