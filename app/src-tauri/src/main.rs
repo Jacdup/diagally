@@ -13,7 +13,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use diag::db::{Addressing, AutoIdent, Database, EcuFile, Fault, Layout, Match, Protocol};
-use diag::elm::{Elm, SessionLog};
+use diag::elm::{self, Elm, SessionLog};
 use diag::session::{Adapter, Error, Found, RequestValues, Session, Stage};
 use diag::sim::Simulator;
 use diag::transport::{self, SerialPortType, Transport};
@@ -26,6 +26,7 @@ const SIMULATOR: &str = "Simulator";
 const BAUD_RATE: u32 = 38400;
 
 type Result<T> = std::result::Result<T, String>;
+type DiagSession = Session<Box<dyn Adapter + Send>>;
 
 /// Remembered between runs. Expert mode isn't: it starts off every time.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -43,7 +44,9 @@ struct Settings {
 struct State {
     /// Allows requests that can change the ECU; off at every start.
     expert: bool,
-    session: Option<Session<Box<dyn Adapter + Send>>>,
+    /// What `session` was opened on, to open it again.
+    adapter: String,
+    session: Option<DiagSession>,
     db: Option<Database>,
     found: Vec<Found>,
     layout: Option<Layout>,
@@ -163,7 +166,64 @@ fn logged<T: Transport>(mut elm: Elm<T>, app: &AppHandle) -> Elm<T> {
     elm
 }
 
-fn session(state: &mut State) -> Result<&mut Session<Box<dyn Adapter + Send>>> {
+/// Opens `adapter` (a serial port, "<ip>:<port>", or the simulator of `database`),
+/// returning it and its identity.
+fn open_adapter(
+    adapter: &str,
+    database: &str,
+    app: &AppHandle,
+) -> Result<(Box<dyn Adapter + Send>, String)> {
+    if adapter == SIMULATOR {
+        let simulated = Database::open(database).map_err(text)?;
+        return Ok((Box::new(Simulator::new(simulated)), SIMULATOR.to_owned()));
+    }
+    if adapter.contains(':') {
+        let elm = logged(Elm::open_tcp(adapter).map_err(text)?, app);
+        let identity = elm.identity().to_owned();
+        Ok((Box::new(elm), identity))
+    } else {
+        let elm = logged(Elm::open_serial(adapter, BAUD_RATE).map_err(text)?, app);
+        let identity = elm.identity().to_owned();
+        Ok((Box::new(elm), identity))
+    }
+}
+
+/// After the adapter's connection failed (unplugged, say), opens it again in
+/// case it is back. The message to show for `error`.
+fn recover(state: &mut State, app: &AppHandle, error: Error) -> String {
+    let Error::Adapter(elm::Error::Io(lost)) = &error else {
+        return text(error);
+    };
+    let reopened = open_adapter(&state.adapter, "", app)
+        .and_then(|(link, _)| session(state)?.replace_adapter(link).map_err(text));
+    match reopened {
+        Ok(()) => "The adapter was connected again. Try once more.".to_owned(),
+        Err(_) => format!("Lost the adapter ({lost}). Plug it back in, then try again."),
+    }
+}
+
+/// Runs `job` on the session. If the adapter's connection failed, opens it
+/// again and, when `job` only reads, runs it again; writes are left to the user.
+fn on_session<T>(
+    state: &mut State,
+    app: &AppHandle,
+    reads_only: bool,
+    job: impl Fn(&mut DiagSession) -> std::result::Result<T, Error>,
+) -> Result<T> {
+    match job(session(state)?) {
+        Err(error @ Error::Adapter(elm::Error::Io(_))) => {
+            let message = recover(state, app, error);
+            if reads_only && message.starts_with("The adapter was connected again") {
+                job(session(state)?).map_err(text)
+            } else {
+                Err(message)
+            }
+        }
+        result => result.map_err(text),
+    }
+}
+
+fn session(state: &mut State) -> Result<&mut DiagSession> {
     state
         .session
         .as_mut()
@@ -264,18 +324,8 @@ async fn connect(app: AppHandle, adapter: String, database: String) -> Result<Co
             ..State::default()
         };
         let db = Database::open(&database).map_err(text)?;
-        let (link, identity): (Box<dyn Adapter + Send>, String) = if adapter == SIMULATOR {
-            let simulated = Database::open(&database).map_err(text)?;
-            (Box::new(Simulator::new(simulated)), SIMULATOR.to_owned())
-        } else if adapter.contains(':') {
-            let elm = logged(Elm::open_tcp(&adapter).map_err(text)?, app);
-            let identity = elm.identity().to_owned();
-            (Box::new(elm), identity)
-        } else {
-            let elm = logged(Elm::open_serial(&adapter, BAUD_RATE).map_err(text)?, app);
-            let identity = elm.identity().to_owned();
-            (Box::new(elm), identity)
-        };
+        let (link, identity) = open_adapter(&adapter, &database, app)?;
+        state.adapter = adapter.clone();
         let mut settings = load_settings(app);
         settings.adapter = adapter;
         settings.database = database;
@@ -321,22 +371,24 @@ async fn scan(app: AppHandle, vehicle: String) -> Result<Vec<Card>> {
             return Err("Not connected".into());
         };
         let project = (!vehicle.is_empty()).then_some(vehicle.as_str());
-        *found = session
-            .scan(db, project, |done, total, ecu| {
-                let ecu = ecu.map(|ecu| card(db, ecu));
-                let unit = "addresses";
-                let _ = app.emit(
-                    "scan-progress",
-                    Progress {
-                        done,
-                        total,
-                        unit,
-                        ecu,
-                    },
-                );
-            })
-            .map_err(text)?;
-        Ok(found.iter().map(|ecu| card(db, ecu)).collect())
+        let scanned = session.scan(db, project, |done, total, ecu| {
+            let ecu = ecu.map(|ecu| card(db, ecu));
+            let unit = "addresses";
+            let progress = Progress {
+                done,
+                total,
+                unit,
+                ecu,
+            };
+            let _ = app.emit("scan-progress", progress);
+        });
+        match scanned {
+            Ok(scanned) => {
+                *found = scanned;
+                Ok(found.iter().map(|ecu| card(db, ecu)).collect())
+            }
+            Err(e) => Err(recover(state, app, e)),
+        }
     })
     .await
 }
@@ -372,7 +424,7 @@ async fn find_closest(app: AppHandle) -> Result<Vec<Card>> {
         });
         match searched {
             Ok(()) | Err(Error::Cancelled) => Ok(found.iter().map(|ecu| card(db, ecu)).collect()),
-            Err(e) => Err(text(e)),
+            Err(e) => Err(recover(state, app, e)),
         }
     })
     .await
@@ -386,7 +438,7 @@ fn cancel_search(cancel: tauri::State<Cancel>) {
 
 #[tauri::command]
 async fn open_ecu(app: AppHandle, address: String, bus: Protocol) -> Result<EcuView> {
-    work(app, move |state, _| {
+    work(app, move |state, app| {
         let found = state
             .found
             .iter()
@@ -403,7 +455,7 @@ async fn open_ecu(app: AppHandle, address: String, bus: Protocol) -> Result<EcuV
         let card = card(db, &found);
         let (units, choices) = field_details(&file, layout.as_ref());
         let protocol = file.obd.protocol;
-        session(state)?.open(file).map_err(text)?;
+        on_session(state, app, true, |session| session.open(file.clone()))?;
         state.layout = layout.clone();
         Ok(EcuView {
             card,
@@ -452,18 +504,18 @@ fn screen_of(state: &State, name: &str) -> Result<diag::db::Screen> {
 
 #[tauri::command]
 async fn open_screen(app: AppHandle, screen: String) -> Result<()> {
-    work(app, move |state, _| {
+    work(app, move |state, app| {
         let screen = screen_of(state, &screen)?;
-        session(state)?.open_screen(&screen).map_err(text)
+        on_session(state, app, true, |session| session.open_screen(&screen))
     })
     .await
 }
 
 #[tauri::command]
 async fn read_screen(app: AppHandle, screen: String) -> Result<BTreeMap<String, RequestValues>> {
-    work(app, move |state, _| {
+    work(app, move |state, app| {
         let screen = screen_of(state, &screen)?;
-        session(state)?.read_screen(&screen).map_err(text)
+        on_session(state, app, true, |session| session.read_screen(&screen))
     })
     .await
 }
@@ -475,28 +527,36 @@ async fn press_button(
     button: usize,
     inputs: BTreeMap<String, String>,
 ) -> Result<BTreeMap<String, RequestValues>> {
-    work(app, move |state, _| {
+    work(app, move |state, app| {
         let screen = screen_of(state, &screen)?;
         let button = screen.buttons.get(button).ok_or("No such button")?;
-        session(state)?.press_button(button, &inputs).map_err(text)
+        on_session(state, app, false, |session| {
+            session.press_button(button, &inputs)
+        })
     })
     .await
 }
 
 #[tauri::command]
 async fn read_faults(app: AppHandle) -> Result<Vec<Fault>> {
-    work(app, |state, _| session(state)?.read_faults().map_err(text)).await
+    work(app, |state, app| {
+        on_session(state, app, true, Session::read_faults)
+    })
+    .await
 }
 
 #[tauri::command]
 async fn clear_faults(app: AppHandle) -> Result<()> {
-    work(app, |state, _| session(state)?.clear_faults().map_err(text)).await
+    work(app, |state, app| {
+        on_session(state, app, false, Session::clear_faults)
+    })
+    .await
 }
 
 #[tauri::command]
 async fn tester_present(app: AppHandle) -> Result<()> {
-    work(app, |state, _| {
-        session(state)?.tester_present().map_err(text)
+    work(app, |state, app| {
+        on_session(state, app, true, Session::tester_present)
     })
     .await
 }

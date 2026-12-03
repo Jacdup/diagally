@@ -276,6 +276,19 @@ impl<A: Adapter> Session<A> {
         }
     }
 
+    /// Carries on over `adapter`, such as the same one opened again after it was
+    /// unplugged: reconnects to the open ECU, whose session is entered again on
+    /// the next request.
+    pub fn replace_adapter(&mut self, adapter: A) -> Result<(), Error> {
+        self.adapter = adapter;
+        let Some(ecu) = &mut self.ecu else {
+            return Ok(());
+        };
+        ecu.active_session = None;
+        let obd = ecu.file.obd.clone();
+        self.connect(&obd)
+    }
+
     /// Looks for ECUs at every address in the database, or only those fitted to
     /// vehicle `project`: CAN first, then K-line. `progress` gets the number of
     /// addresses tried, their total, and the ECU found at the last one.

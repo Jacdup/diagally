@@ -19,22 +19,34 @@
 
   const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-  // Reads the open screen over and over while it is shown.
+  // Reads the open screen over and over while it is shown. After an error,
+  // such as the adapter unplugged, it says so once and keeps trying.
   $effect(() => {
     const screen = current;
     if (!screen) return;
     let shown = true;
     values = {};
     (async () => {
-      try {
-        await api.openScreen(screen);
-        while (shown) {
+      let failing = false;
+      const attempt = async (step: () => Promise<void>) => {
+        try {
+          await step();
+          failing = false;
+          return true;
+        } catch (error) {
+          if (shown && !failing) report(error);
+          failing = true;
+          await pause(1000);
+          return false;
+        }
+      };
+      while (shown && !(await attempt(() => api.openScreen(screen)))) {}
+      while (shown) {
+        await attempt(async () => {
           const read = await api.readScreen(screen);
           if (shown) values = read;
-          await pause(250);
-        }
-      } catch (error) {
-        if (shown) report(error);
+        });
+        await pause(250);
       }
     })();
     return () => {

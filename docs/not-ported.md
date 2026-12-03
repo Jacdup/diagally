@@ -55,7 +55,6 @@ also understand.
   - DoIP scanning (`scan_doip`)
   - `ATPC` at the end of a scan
   - ISO 9141 addresses, which ddt4all doesn't scan either
-- **Reconnecting:** ddt4all reconnects to the adapter when the connection drops (`param_widget.py` `sendElm`, `reconnect_elm`).
 - **Writing to the adapter:** the manual command line, and per-request ELM logging in the UI log.
 - **Recording:** recording values over time (`prepare_recording`, `export_record`) and the screen log (`screens.txt`).
 - **Simulation mode:** ddt4all's canned replies (`param_widget.py`, `ecu_scanner.py`).
@@ -86,6 +85,7 @@ also understand.
 - **ECU files with address 00:** these are CAN message lists, not ECUs, and are refused. ddt4all shows their screens without connecting.
 
 **App**
+- **Reconnecting:** when the adapter's connection fails (unplugged, say), the app opens it again and reconnects to the open ECU. Reads are retried at once; writes, routines and clears are left for the user to send again. ddt4all reconnects too (`reconnect_elm`).
 - **Button notices:** a button's notices can be cancelled. ddt4all only shows them.
 - **Text values:** control characters in text values show as `·`.
 - **Screens:** shown as a list by default, with ddt4all's fixed layout one click away. In the list, each value has its write box and Send button on its own row. The layout is scaled to fit the window.

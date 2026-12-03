@@ -556,6 +556,16 @@ fn clearing_faults_reports_a_refusal() {
 }
 
 #[test]
+fn carries_on_over_a_new_adapter() {
+    let mut session = opened();
+    let again = Fake::default().answers("745", &[("1003", "5003"), ("2101", "61015002")]);
+    session.replace_adapter(again).unwrap();
+    session.read_screen(&screen()).unwrap();
+    assert!(session.adapter.log[0].starts_with("can 745 "));
+    assert_eq!(session.adapter.log[1], "1003");
+}
+
+#[test]
 fn keeps_the_session_alive() {
     let mut session = opened();
     session.tester_present().unwrap();
