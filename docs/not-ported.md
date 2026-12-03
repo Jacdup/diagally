@@ -78,6 +78,8 @@ also understand.
 **Session**
 - **Scan results:** a scan also lists ECUs that answer but have no definition in the database. ddt4all only logs them.
 - **Closest matches:** ECUs a scan didn't identify exactly can be matched by testing. diagally tries every definition in the database for the ECU's address and bus, sending only its reads (21 and 22). It keeps the definition whose reads the ECU answers the largest share of, and stops at one it answers in full. The search can be cancelled: ECUs searched in full keep their match. ddt4all has no such search.
+- **CAN speed:** ECUs are reached at the speed the scan found them at (500 kbit/s), whatever their definition says. ddt4all uses the definition's (250 kbit/s for 250000 or 10400). A closest match from another model can name the wrong speed, and sending at it fills the car's bus with errors.
+- **Tester present:** if an ECU refuses its definition's tester present as an unsupported sub-function (3E 01 to a UDS ECU), diagally sends the standard 3E 00 from then on. ddt4all keeps sending the refused one, and the ECU's session can lapse.
 - **Opening screens:** a screen's opening requests ("presend") go out once, when the screen opens. ddt4all sends them on every manual refresh and never in continuous refresh.
 - **Buttons:** a button's requests stop at the first one the ECU refuses. ddt4all carries on.
 - **Faults refused in the session:** an ECU that refuses a fault read or clear because of its session (codes 7E, 7F) gets it again in the default session (`10 01`). Some UDS ECUs ignore the after-sales session (`10 C0`) and keep their faults to the default one. ddt4all shows the refusal.

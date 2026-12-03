@@ -25,10 +25,14 @@ use crate::transport::Transport;
 /// reads and clears, tester present. Everything else can change the ECU.
 const SAFE_SERVICES: [u8; 10] = [0x10, 0x12, 0x14, 0x17, 0x19, 0x1A, 0x21, 0x22, 0x23, 0x3E];
 const AFTER_SALES: [u8; 2] = [0x10, 0xC0];
+const UDS_TESTER_PRESENT: [u8; 2] = [0x3E, 0x00];
 /// UDS default session, where UDS ECUs must take fault requests.
 const DEFAULT_SESSION: [u8; 2] = [0x10, 0x01];
 /// The only services definitions are tested with: reads, which change nothing.
 const READS: [u8; 2] = [0x21, 0x22];
+/// The CAN speed scans look for ECUs at, as in ddt4all, and so the speed every
+/// ECU found is reached at.
+const SCAN_RATE: CanBitRate = CanBitRate::Kbps500;
 /// ddt4all waits this long before clearing faults.
 const CLEAR_DELAY: Duration = Duration::from_millis(500);
 
@@ -482,8 +486,7 @@ impl<A: Adapter> Session<A> {
         else {
             return Ok(None);
         };
-        // Like ddt4all, scans at 500 kbit/s.
-        match self.adapter.connect_can(tx, rx, CanBitRate::Kbps500) {
+        match self.adapter.connect_can(tx, rx, SCAN_RATE) {
             Err(elm::Error::Io(e)) => return Err(Error::Adapter(elm::Error::Io(e))),
             Err(_) => return Ok(None),
             Ok(()) => {}
@@ -618,12 +621,15 @@ impl<A: Adapter> Session<A> {
         }
         match obd.protocol {
             Protocol::Can => {
-                // ddt4all reads 250 kbit/s ECUs from these two values.
-                let rate = match obd.baudrate {
-                    250_000 | 10_400 => CanBitRate::Kbps250,
-                    _ => CanBitRate::Kbps500,
-                };
-                self.adapter.connect_can(&obd.send_id, &obd.recv_id, rate)?;
+                // Only ECUs a scan found are opened or tested, so they answer at the
+                // scan's speed. A definition's speed (250 kbit/s for 250000 or
+                // 10400) is that of the cars it was written for: a closest match
+                // from another model can name the wrong one, and sending at the wrong
+                // speed fills the bus with errors.
+                // shortcut: one speed for every ECU; keep each ECU's speed when scans
+                // also look at 250 kbit/s.
+                self.adapter
+                    .connect_can(&obd.send_id, &obd.recv_id, SCAN_RATE)?;
             }
             Protocol::Kwp2000 => {
                 let init = if obd.fastinit {
@@ -666,6 +672,14 @@ impl<A: Adapter> Session<A> {
         }
         let request = ecu.tester_present.clone();
         match self.send(&request) {
+            // A definition from another model can name a form this ECU refuses, such
+            // as 3E 01 to a UDS ECU: the standard one keeps its session open instead.
+            Err(Error::Refused(negative))
+                if negative.code == 0x12 && request != UDS_TESTER_PRESENT =>
+            {
+                self.open_ecu_mut()?.tester_present = UDS_TESTER_PRESENT.to_vec();
+                self.tester_present()
+            }
             Err(Error::Refused(_)) => Ok(()),
             result => result.map(drop),
         }

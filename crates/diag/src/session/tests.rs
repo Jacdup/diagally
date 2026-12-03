@@ -461,9 +461,10 @@ fn screen() -> Screen {
 }
 
 #[test]
-fn opens_in_the_extended_session_at_250k() {
+fn opens_in_the_extended_session_at_the_scans_speed() {
+    // The definition says 250 kbit/s, but the scan found the ECU at 500.
     let session = opened();
-    assert_eq!(session.adapter.log, ["can 745 765 Kbps250", "1003"]);
+    assert_eq!(session.adapter.log, ["can 745 765 Kbps500", "1003"]);
     let names: Vec<&str> = session
         .sessions()
         .iter()
@@ -570,6 +571,23 @@ fn keeps_the_session_alive() {
     let mut session = opened();
     session.tester_present().unwrap();
     assert_eq!(session.adapter.log.last().unwrap(), "3E00");
+}
+
+#[test]
+fn falls_back_to_the_standard_tester_present() {
+    // The definition sends 3E 01, which this UDS ECM refuses.
+    let ecm = Fake::default().answers(
+        "745",
+        &[("1003", "5003"), ("3E01", "7F3E12"), ("3E00", "7E00")],
+    );
+    let mut session = Session::new(ecm);
+    let file = UCH.replace(r#""sentbytes": "3E00""#, r#""sentbytes": "3E01""#);
+    session
+        .open(EcuFile::from_json(file.as_bytes()).unwrap())
+        .unwrap();
+    session.tester_present().unwrap();
+    session.tester_present().unwrap();
+    assert_eq!(session.adapter.log[2..], ["3E01", "3E00", "3E00"]);
 }
 
 #[test]
