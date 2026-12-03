@@ -36,6 +36,12 @@ Don't write values in Expert mode during this run.
 
 If the car has an ECU on K-line, scan, then do steps 3, 5 and 7 on that ECU. diagally's K-line connect sequence has never run on hardware, so its logs matter most, especially if it fails.
 
+### OBDLink and other STN adapters
+
+diagally drives these differently: the adapter's chip does the multi-frame work. With one, step 1 shows the device and chip, for example "OBDLink SX r4.2 (STN1110 v4.2.0)", and step 5 reads the full fault list rather than the filtered one. Do every step, and send the logs back even if all pass: nothing STN-specific has run on a real chip yet.
+
+With a plain ELM327, check that step 1 still works. diagally now asks every adapter whether it is STN-based, and a clone has to answer that it doesn't know the question.
+
 ## What to send back
 
 - The log folder for each adapter.

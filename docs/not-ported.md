@@ -5,21 +5,40 @@ everything it leaves out, and every place it deliberately behaves differently, s
 nothing is lost by accident. Function names refer to ddt4all's sources:
 `core/elm/elm.py` unless another file is named.
 
-## Adapter: STN extras (OBDLink, VLinker, VGate) — to add
+## Adapter: STN extras (OBDLink, VLinker, VGate)
 
-These need STN-based adapters, which are common and much faster than plain ELM327
-clones. diagally currently drives every adapter as a plain ELM327, which STN chips
-also understand.
+STN-based adapters, OBDLink first among them, are found when the adapter is
+opened (`elm/stn.rs`):
+
+- **Detection:** `STI` gives the chip and firmware (`STN1110 v4.2.0`), and `STDI` the
+  device (`OBDLink SX r4.2`), which the app shows. ddt4all asks `STI` only of adapter
+  types the user says can be STN, because some PIC clones misbehave on unknown
+  commands. diagally asks every adapter it opens, since it has no adapter types; a
+  plain ELM327 answers `?`.
+- **Chip-side ISO-TP** (ddt4all's `opt_caf`), from firmware 4.2 as ddt4all's STPX:
+  `AT CAF1`, `STCSEGR 1` and `STCSEGT 1` at CAN init, `STCFCPA <tx>, <rx>` after
+  addressing, and one `STPX D:<payload>,R:1` per request, or `STPX L:<length>,R:1`
+  then the data when the command exceeds the chip's UART buffer (STN1xxx 0x1FF,
+  STN2xxx 0x3FF). ddt4all uses this only on request; its default STN path frames
+  requests itself and paces them with STPX (`send_can_cfc`), which diagally doesn't
+  port. If the chip refuses any of these commands, diagally goes back to plain
+  ELM327 handling for good.
+- **Full fault lists:** with STPX, `19 02 <mask>` goes out unchanged, as in ddt4all.
+
+Differences from ddt4all:
+- After the protocol is set, diagally sends `AT CAF1` again in chip-side mode.
+  ddt4all sends `AT CAF0` there (for clones that reset formatting), which turns the
+  chip's ISO-TP off again.
+- "Response pending" while the chip does ISO-TP is waited out with
+  `STPX D:3E80,R:1`, as on plain ELMs.
+
+Not ported:
 
 | Feature | ddt4all | Where it goes in diagally |
 |---|---|---|
-| **STN detection.** `STI` gives the chip and firmware (`STN1110 v4.2.0`); `STP 53` tests basic STN support. ddt4all only probes on adapter types that can be STN, because some PIC clones misbehave on unknown commands. | `ELM.__init__` | `Elm::init` |
-| **UART buffer size**, from the chip: STN1xxx 0x1FF bytes, STN2xxx 0x3FF. Needed by the large-request path below. | `ELM.__init__` (`elm_uart_buffer_size`) | `Elm` field |
-| **STPX transmission.** With firmware ≥ 4.20, requests go out as `STPX D:<frames>,R:<n>`. The chip paces consecutive frames by the ECU's flow control, sending a whole block per command. Used instead of `send_can` whenever available. | `send_can_cfc` (`opt_stpx_full`) | an alternative to `Elm::can_request_auto` |
-| **Chip-side ISO-TP** (option `opt_caf`, recommended for wireless OBDLink): <br>• **CAN init:** `AT CAF1`, `STCSEGR 1`, `STCSEGT 1` instead of the second `AT CAF0`. <br>• **After addressing:** `STCFCPA <tx>, <rx>`. <br>• **Requests:** `STPX D:<payload>,R:1`. When the command exceeds the UART buffer, `STPX L:<len>,R:1` is sent first, then the data after `DATA>`. | `init_can`, `set_can_addr`, `send_can_cfc_caf` | `Elm::connect_can` (marked there), a third request path |
-| **Full fault lists.** With STPX, ddt4all sends `19 02 <mask>` unchanged. Without it, it rewrites the mask to AF because the full list overflows an ELM327 (seen in a real log: `BUFFER FULL` on a 195-byte list). | `send_cmd` | `Elm::mask_fault_reads` |
-| **Second CAN line.** For STN adapters rewired for another bus: `STP 53` (11-bit) or `STP 54` (29-bit), `STPBR 500000` or `STPBR 250000`. It probes with `0210C0` and falls back to `AT SP` on `CAN ERROR`. | `set_can_500`, `set_can_250` (`opt_can2`) | `Elm::connect_can` |
-| **UART speed switch.** `ST SBR <baud>` after connecting, then reopening the port at that speed. | `change_device_speed` | after `Elm::open_serial` |
+| **STN basic check.** `STP 53` tests basic STN protocol support (`opt_stn_basic`). ddt4all uses it only for the second CAN line. | `ELM.__init__` | with the second CAN line |
+| **Second CAN line.** For STN adapters rewired for another bus: `STP 53` (11-bit) or `STP 54` (29-bit), `STPBR 500000` or `STPBR 250000`. It probes with `0210C0` and falls back to `AT SP` on `CAN ERROR`. Off by default (`opt_can2`). | `set_can_500`, `set_can_250` | `Elm::connect_can` |
+| **UART speed switch.** `ST SBR <baud>` after connecting, then reopening the port at that speed. Off by default (`maxspeed`). | `change_device_speed` | after `Elm::open_serial` |
 
 ## Adapter: other omissions
 

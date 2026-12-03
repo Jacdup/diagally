@@ -1,8 +1,10 @@
 //! ELM327 adapter driver: AT commands over a `Transport`, carrying diagnostic
-//! requests over CAN (ISO-TP) or K-line. Port of ddt4all's `elm.py`.
+//! requests over CAN (ISO-TP) or K-line. Port of ddt4all's `elm.py`. STN-based
+//! adapters (OBDLink and others) are found when opened and do ISO-TP themselves
+//! (`stn`).
 //!
-//! Not ported yet, notably the STN extras (STPX, chip-side ISO-TP, second CAN line)
-//! and UART speed switching: see docs/not-ported.md.
+//! Not ported yet, notably the STN chip's second CAN line and UART speed
+//! switching: see docs/not-ported.md.
 
 use std::fmt;
 use std::io;
@@ -15,7 +17,9 @@ use crate::proto::isotp::{self, FlowControl};
 use crate::transport::{self, Link, SerialPort, Tcp, Transport};
 
 mod log;
+mod stn;
 pub use log::SessionLog;
+use stn::Stn;
 
 /// Longest wait for the adapter's prompt.
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -125,6 +129,8 @@ pub struct Elm<T> {
     /// Read faults with status mask AF (`with_fault_mask`). ddt4all turns this
     /// off on STN adapters with STPX, which carry the full list.
     mask_fault_reads: bool,
+    /// The STN chip of an OBDLink or other STN-based adapter.
+    stn: Option<Stn>,
     log: Option<SessionLog>,
 }
 
@@ -145,7 +151,11 @@ impl Elm<Link<Box<dyn SerialPort>>> {
             };
             match Self::init_within(link, timeout) {
                 Err(e @ Error::NotElm(_)) => last_error = Some(e),
-                result => return result,
+                Ok(mut elm) => {
+                    elm.detect_stn()?;
+                    return Ok(elm);
+                }
+                Err(e) => return Err(e),
             }
         }
         Err(last_error.expect("tried at least one speed"))
@@ -155,7 +165,9 @@ impl Elm<Link<Box<dyn SerialPort>>> {
 impl Elm<Link<Tcp>> {
     /// Opens a WiFi ELM327, usually at 192.168.0.10:35000.
     pub fn open_tcp(address: &str) -> Result<Self, Error> {
-        Self::init(transport::open_tcp(address)?)
+        let mut elm = Self::init(transport::open_tcp(address)?)?;
+        elm.detect_stn()?;
+        Ok(elm)
     }
 }
 
@@ -201,6 +213,7 @@ impl<T: Transport> Elm<T> {
             keep_alive: KEEP_ALIVE,
             response_time: Duration::ZERO,
             mask_fault_reads: true,
+            stn: None,
             log: None,
         }
     }
@@ -251,20 +264,26 @@ impl<T: Transport> Elm<T> {
             (CanBitRate::Kbps250, false) => "AT SP 8",
             (CanBitRate::Kbps250, true) => "AT SP 9",
         };
+        // An STN chip does ISO-TP itself: it adds and strips the frame headers
+        // (CAF1), splits and joins messages (STCSEGT, STCSEGR) and answers the
+        // ECU's first frames (STCFCPA). Plain ELMs get CAF0 again, as in ddt4all.
+        let isotp = self.stn_isotp();
+        let formatting = if isotp {
+            ["AT CAF1", "STCSEGR 1", "STCSEGT 1"].as_slice()
+        } else {
+            ["AT CAF0"].as_slice()
+        };
         let setup = [
-            "AT WS",
-            "AT E1",
-            "AT S0",
-            "AT H0",
-            "AT L0",
-            "AT AL",
-            "AT CAF0",
-            // ddt4all's STN branch sends AT CAF1, STCSEGR 1 and STCSEGT 1 here
-            // instead (docs/not-ported.md); plain ELMs get CAF0 again.
-            "AT CAF0",
-            flow_control,
-        ];
-        let commands = setup.map(String::from).into_iter().chain(header).chain([
+            "AT WS", "AT E1", "AT S0", "AT H0", "AT L0", "AT AL", "AT CAF0",
+        ]
+        .into_iter()
+        .chain(formatting.iter().copied())
+        .chain([flow_control])
+        .map(String::from);
+        // Some clones reset formatting when the protocol changes. ddt4all sends CAF0
+        // here even to an STN chip doing ISO-TP, which turns that off again.
+        let formatting_again = if isotp { "AT CAF1" } else { "AT CAF0" };
+        let commands = setup.chain(header).chain([
             // The adapter's flow control frames: "continue, no block limit, no gap".
             format!("AT FC SH {tx}"),
             "AT FC SD 30 00 00".into(),
@@ -272,15 +291,25 @@ impl<T: Transport> Elm<T> {
             "AT ST FF".into(),
             "AT AT 0".into(),
             protocol.into(),
-            // Some clones reset these when the protocol changes.
-            "AT CAF0".into(),
+            formatting_again.into(),
             "AT S0".into(),
             "AT AL".into(),
             "AT AT 1".into(),
             format!("AT CRA {rx}"),
         ]);
-        for command in commands {
-            self.raw(&command)?;
+        let pairing = isotp.then(|| format!("STCFCPA {tx}, {rx}"));
+        let mut refused = false;
+        for command in commands.chain(pairing) {
+            let reply = self.raw(&command)?;
+            refused |= command.starts_with("ST") && !reply.contains("OK");
+        }
+        if refused {
+            // The chip can't do ISO-TP after all: connect as to a plain ELM327.
+            if let Some(stn) = &mut self.stn {
+                stn.isotp = false;
+            }
+            self.mask_fault_reads = true;
+            return self.connect_can(&tx, &rx, rate);
         }
         self.responses_on = true;
         self.session = None;
@@ -387,6 +416,12 @@ impl<T: Transport> Elm<T> {
     }
 
     fn can_request(&mut self, payload: &[u8]) -> Result<Vec<u8>, Error> {
+        if self.stn_isotp() {
+            match self.stn_request(payload) {
+                Err(Error::Adapter(message)) if message == "?" => self.stop_stn_isotp()?,
+                result => return result,
+            }
+        }
         if !self.manual_flow_control {
             match self.can_request_auto(payload) {
                 Err(Error::Frames(isotp::Error::BadReply(_))) => {}
@@ -491,24 +526,40 @@ impl<T: Transport> Elm<T> {
     fn await_pending(&mut self, service: u8, mut reply: Vec<u8>) -> Result<Vec<u8>, Error> {
         let mut deadline = Instant::now() + PENDING_TIMEOUT;
         while is_pending(&reply) && Instant::now() < deadline {
-            if !self.responses_on {
-                self.raw("AT R1")?;
-                self.responses_on = true;
+            if let Some(heard) = self.listen(service)? {
+                reply = heard;
+                deadline = Instant::now() + PENDING_TIMEOUT;
             }
-            let mut heard = self.exchange(LISTEN)?;
-            heard.frames.retain(|frame| !answers_tester_present(frame));
-            if heard.frames.is_empty() {
-                continue;
-            }
-            if self.manual_flow_control
-                && let Some(first) = heard.frames.iter().find(|f| f[0] >> 4 == 1).cloned()
-            {
-                self.request_consecutive_frames(&first, &mut heard)?;
-            }
-            reply = heard.reassemble(service)?;
-            deadline = Instant::now() + PENDING_TIMEOUT;
         }
         Ok(reply)
+    }
+
+    /// The reply to `service` that comes while a tester present that wants no
+    /// reply goes out; `None` if nothing came.
+    fn listen(&mut self, service: u8) -> Result<Option<Vec<u8>>, Error> {
+        if self.stn_isotp() {
+            return match self.stn_request(&[0x3E, 0x80]) {
+                Ok(reply) if matches!(reply[..], [0x7E, ..] | [0x7F, 0x3E, ..]) => Ok(None),
+                Ok(reply) => Ok(Some(reply)),
+                Err(Error::Io(e)) => Err(Error::Io(e)),
+                Err(_) => Ok(None),
+            };
+        }
+        if !self.responses_on {
+            self.raw("AT R1")?;
+            self.responses_on = true;
+        }
+        let mut heard = self.exchange(LISTEN)?;
+        heard.frames.retain(|frame| !answers_tester_present(frame));
+        if heard.frames.is_empty() {
+            return Ok(None);
+        }
+        if self.manual_flow_control
+            && let Some(first) = heard.frames.iter().find(|f| f[0] >> 4 == 1).cloned()
+        {
+            self.request_consecutive_frames(&first, &mut heard)?;
+        }
+        heard.reassemble(service).map(Some)
     }
 
     /// Sends flow control for the rest of a multi-frame reply, 7 frames at a time.
@@ -936,6 +987,227 @@ mod tests {
         elm.transport.assert_finished();
     }
 
+    fn obdlink(script: Script, bus: Bus) -> Elm<ScriptedTransport> {
+        let mut elm = elm(script, bus);
+        elm.stn = Stn::parse("STN1110 v4.2.0");
+        elm.mask_fault_reads = false;
+        elm
+    }
+
+    #[test]
+    fn detects_an_obdlink() {
+        let script = vec![
+            says("STI", &["STN1110 v4.2.0"]),
+            says("STDI", &["OBDLink SX r4.2"]),
+        ];
+        let mut elm = elm(script, Bus::None);
+        elm.identity = "ELM327 v1.4b".into();
+        elm.detect_stn().unwrap();
+        assert_eq!(elm.identity(), "OBDLink SX r4.2 (STN1110 v4.2.0)");
+        assert!(elm.stn_isotp());
+        // The full fault list comes through.
+        assert!(!elm.mask_fault_reads);
+        elm.transport.assert_finished();
+    }
+
+    #[test]
+    fn leaves_plain_elms_and_old_stn_firmware_as_they_are() {
+        let mut clone = elm(vec![says("STI", &["?"])], Bus::None);
+        clone.identity = "ELM327 v1.5".into();
+        clone.detect_stn().unwrap();
+        assert_eq!(
+            (clone.identity(), clone.stn.is_none()),
+            ("ELM327 v1.5", true)
+        );
+        assert!(clone.mask_fault_reads);
+
+        let script = vec![says("STI", &["STN1110 v3.3.1"]), says("STDI", &["?"])];
+        let mut old = elm(script, Bus::None);
+        old.identity = "ELM327 v1.3a".into();
+        old.detect_stn().unwrap();
+        assert_eq!(old.identity(), "ELM327 v1.3a (STN1110 v3.3.1)");
+        assert!(!old.stn_isotp());
+        assert!(old.mask_fault_reads);
+    }
+
+    #[test]
+    fn reads_stn_chips() {
+        let stn2 = Stn::parse("STN2255 v5.10.3").unwrap();
+        assert_eq!(stn2, Stn::parse("  STN2255 v5.10.3  ").unwrap());
+        assert!(stn2.isotp);
+        assert!(Stn::parse("ELM327 v1.5").is_none());
+        assert!(Stn::parse("STN1110").is_none());
+    }
+
+    fn stn_can_setup() -> Script {
+        oks(&[
+            "AT WS",
+            "AT E1",
+            "AT S0",
+            "AT H0",
+            "AT L0",
+            "AT AL",
+            "AT CAF0",
+            "AT CAF1",
+            "STCSEGR 1",
+            "STCSEGT 1",
+            "AT CFC1",
+            "AT SH 745",
+            "AT FC SH 745",
+            "AT FC SD 30 00 00",
+            "AT FC SM 1",
+            "AT ST FF",
+            "AT AT 0",
+            "AT SP 6",
+            "AT CAF1",
+            "AT S0",
+            "AT AL",
+            "AT AT 1",
+            "AT CRA 765",
+            "STCFCPA 745, 765",
+        ])
+    }
+
+    #[test]
+    fn connects_an_obdlink_doing_iso_tp_itself() {
+        let mut elm = obdlink(stn_can_setup(), Bus::None);
+        elm.connect_can("745", "765", CanBitRate::Kbps500).unwrap();
+        assert!(elm.stn_isotp());
+        elm.transport.assert_finished();
+    }
+
+    /// The plain ELM327 CAN setup after the chip refused `refused`.
+    fn plain_after(refused: &str) -> Script {
+        let mut script = stn_can_setup();
+        let at = script
+            .iter()
+            .position(|(sent, _)| sent.trim() == refused)
+            .unwrap();
+        script.truncate(at);
+        script.push(says(refused, &["?"]));
+        script.extend(stn_can_setup().into_iter().skip(at + 1));
+        script.extend(oks(&[
+            "AT WS",
+            "AT E1",
+            "AT S0",
+            "AT H0",
+            "AT L0",
+            "AT AL",
+            "AT CAF0",
+            "AT CAF0",
+            "AT CFC1",
+            "AT SH 745",
+            "AT FC SH 745",
+            "AT FC SD 30 00 00",
+            "AT FC SM 1",
+            "AT ST FF",
+            "AT AT 0",
+            "AT SP 6",
+            "AT CAF0",
+            "AT S0",
+            "AT AL",
+            "AT AT 1",
+            "AT CRA 765",
+        ]));
+        script
+    }
+
+    #[test]
+    fn connects_as_a_plain_elm_when_the_chip_refuses_iso_tp() {
+        let mut elm = obdlink(plain_after("STCSEGR 1"), Bus::None);
+        elm.connect_can("745", "765", CanBitRate::Kbps500).unwrap();
+        assert!(!elm.stn_isotp());
+        assert!(elm.mask_fault_reads);
+        elm.transport.assert_finished();
+    }
+
+    #[test]
+    fn requests_through_the_stn_chip() {
+        let script = vec![
+            says("STPX D:22F1A0,R:1", &["62F1A0A5"]),
+            // A multi-frame reply comes joined, the full fault list unmasked.
+            says("STPX D:1902FF,R:1", &["5902FFC10187"]),
+            says("STPX D:2101,R:1", &["NO DATA"]),
+        ];
+        let mut elm = obdlink(script, can());
+        assert_eq!(
+            elm.request(&[0x22, 0xF1, 0xA0]).unwrap(),
+            [0x62, 0xF1, 0xA0, 0xA5]
+        );
+        assert_eq!(
+            elm.request(&[0x19, 0x02, 0xFF]).unwrap(),
+            bytes("5902FFC10187")
+        );
+        assert!(matches!(elm.request(&[0x21, 0x01]), Err(Error::Adapter(m)) if m == "NO DATA"));
+        elm.transport.assert_finished();
+    }
+
+    #[test]
+    fn sends_long_requests_by_length_to_the_stn_chip() {
+        let payload: Vec<u8> = [vec![0x2E, 0x01], vec![0xAB; 298]].concat();
+        let data = hex::upper(&payload);
+        let script = vec![
+            ("STPX L:300,R:1\r".into(), "STPX L:300,R:1\rDATA>".into()),
+            says(&data, &["6E01"]),
+        ];
+        let mut elm = obdlink(script, can());
+        assert_eq!(elm.request(&payload).unwrap(), [0x6E, 0x01]);
+        elm.transport.assert_finished();
+    }
+
+    #[test]
+    fn waits_for_the_reply_after_response_pending_on_an_stn_chip() {
+        let script = vec![
+            says("STPX D:1902FF,R:1", &["7F1978"]),
+            says("STPX D:3E80,R:1", &["NO DATA"]),
+            says("STPX D:3E80,R:1", &["7F3E12"]),
+            says("STPX D:3E80,R:1", &["5902FFC10187"]),
+        ];
+        let mut elm = obdlink(script, can());
+        assert_eq!(
+            elm.request(&[0x19, 0x02, 0xFF]).unwrap(),
+            bytes("5902FFC10187")
+        );
+        elm.transport.assert_finished();
+    }
+
+    #[test]
+    fn falls_back_to_plain_elm_requests_when_the_chip_refuses_stpx() {
+        let mut script = vec![says("STPX D:22F1A0,R:1", &["?"])];
+        // Reconnected without the chip's ISO-TP, the request goes again.
+        script.extend(oks(&[
+            "AT WS",
+            "AT E1",
+            "AT S0",
+            "AT H0",
+            "AT L0",
+            "AT AL",
+            "AT CAF0",
+            "AT CAF0",
+            "AT CFC1",
+            "AT SH 745",
+            "AT FC SH 745",
+            "AT FC SD 30 00 00",
+            "AT FC SM 1",
+            "AT ST FF",
+            "AT AT 0",
+            "AT SP 6",
+            "AT CAF0",
+            "AT S0",
+            "AT AL",
+            "AT AT 1",
+            "AT CRA 765",
+        ]));
+        script.push(says("0322F1A0", &["0462F1A0A5"]));
+        let mut elm = obdlink(script, can());
+        assert_eq!(
+            elm.request(&[0x22, 0xF1, 0xA0]).unwrap(),
+            [0x62, 0xF1, 0xA0, 0xA5]
+        );
+        assert!(!elm.stn_isotp());
+        elm.transport.assert_finished();
+    }
+
     #[test]
     fn sends_multi_frame_request_over_can() {
         let script = vec![
@@ -1165,7 +1437,8 @@ mod tests {
         let address = listener.local_addr().unwrap().to_string();
         let adapter = thread::spawn(move || {
             let (mut connection, _) = listener.accept().unwrap();
-            for answer in ["\r\rELM327 v2.1\r\r>", "\rELM327 v2.1\r\r>"] {
+            // ATZ, ATI, then the STN probe a plain ELM327 doesn't know.
+            for answer in ["\r\rELM327 v2.1\r\r>", "\rELM327 v2.1\r\r>", "\r?\r\r>"] {
                 let mut command = Vec::new();
                 let mut byte = [0];
                 while connection.read(&mut byte).unwrap() == 1 && byte[0] != b'\r' {
