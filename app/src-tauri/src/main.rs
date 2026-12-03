@@ -5,6 +5,8 @@
 // No console window behind the app in release builds on Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod diagnostics;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 use std::fs;
@@ -809,6 +811,10 @@ fn main() {
             clear_faults,
             tester_present,
             set_expert,
+            diagnostics::list_systems,
+            diagnostics::system_ecus,
+            diagnostics::read_system_ecu,
+            diagnostics::evaluate_system,
         ])
         .run(tauri::generate_context!())
         .expect("the window opens");

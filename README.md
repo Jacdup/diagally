@@ -24,6 +24,10 @@ cargo test --workspace
 
 `crates/diag/tests/real_database.rs` explains the extra checks against a real `ecu.zip` and ddt4all's session logs, which aren't in the repository. [docs/hardware-validation.md](docs/hardware-validation.md) is the checklist for trying diagally on a car.
 
+## System diagnostics
+
+**Diagnostics** checks a whole system, such as air conditioning, across the car's ECUs and names the first step that fails. Systems are JSON files, so adding one needs no code: see [docs/systems.md](docs/systems.md).
+
 ## ECU database
 
 No ECU definitions ship with diagally. Supply your own: ddt4all's `ecu.zip`, or DDT2000's data archive (a zip with an `ecus` folder of XML files), which diagally reads as ddt4all converts it.
