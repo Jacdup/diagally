@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { onMount } from "svelte";
+  import { ask } from "@tauri-apps/plugin-dialog";
   import { api, type Card, type Progress } from "./api";
   import { explain } from "./glossary";
   import { notice, report } from "./notice.svelte";
@@ -19,7 +21,11 @@
     onopen: (card: Card) => void;
   } = $props();
 
-  let busy = $state<"scan" | "search" | null>(null);
+  let busy = $state<"scan" | "search" | "load" | null>(null);
+  /** Names of the saved cars. */
+  let cars = $state<string[]>([]);
+  /** The name being typed while saving the car, else null. */
+  let naming = $state<string | null>(null);
   let cancelled = $state(false);
   let scanned = $state(false);
   let progress = $state<Omit<Progress, "ecu">>({ done: 0, total: 0, unit: "addresses" });
@@ -72,6 +78,47 @@
     cancelled = true;
     api.cancelSearch().catch(report);
   }
+
+  onMount(() => {
+    api.cars().then((names) => (cars = names), report);
+  });
+
+  /** Opens a saved car: its ECUs, without scanning. */
+  async function load(event: Event & { currentTarget: HTMLSelectElement }) {
+    const name = event.currentTarget.value;
+    event.currentTarget.value = "";
+    busy = "load";
+    try {
+      const car = await api.loadCar(name);
+      vehicle = car.vehicle;
+      cards = car.cards;
+      scanned = true;
+      // A car saved after a closest-match search needn't be searched again.
+      searched = cards.some((card) => card.reads);
+    } catch (error) {
+      report(error);
+    } finally {
+      busy = null;
+    }
+  }
+
+  async function save(event: SubmitEvent) {
+    event.preventDefault();
+    const name = naming?.trim();
+    if (!name) return;
+    if (cars.includes(name) && !(await ask(s.vehicle.replace(name), { title: s.vehicle.save, kind: "warning" }))) {
+      return;
+    }
+    try {
+      cars = await api.saveCar(name);
+      naming = null;
+      notice.message = s.vehicle.saved(name);
+    } catch (error) {
+      report(error);
+    }
+  }
+
+  const focus = (node: HTMLElement) => node.focus();
 </script>
 
 <section class="panel">
@@ -91,9 +138,35 @@
     {#if !busy && unidentified && !searched}
       <button onclick={findClosest}>{s.vehicle.findClosest}</button>
     {/if}
+    {#if !busy && cards.length}
+      {#if naming === null}
+        <button onclick={() => (naming = vehicles.find(([code]) => code === vehicle)?.[1] ?? "")}>
+          {s.vehicle.save}
+        </button>
+      {:else}
+        <form class="row" onsubmit={save}>
+          <input
+            bind:value={naming}
+            aria-label={s.vehicle.saveName}
+            placeholder={s.vehicle.saveName}
+            onkeydown={(event) => event.key === "Escape" && (naming = null)}
+            use:focus
+          />
+          <button class="primary" disabled={!naming.trim()}>{s.vehicle.save}</button>
+        </form>
+      {/if}
+    {/if}
+    {#if cars.length}
+      <select class="push" aria-label={s.vehicle.savedCars} onchange={load} disabled={!!busy}>
+        <option value="" selected disabled>{s.vehicle.openSaved}</option>
+        {#each cars as car (car)}
+          <option value={car}>{car}</option>
+        {/each}
+      </select>
+    {/if}
   </div>
 
-  {#if busy}
+  {#if busy === "scan" || busy === "search"}
     <div class="progress">
       <progress max={progress.total || 1} value={progress.done}></progress>
       <span class="muted">{counting[progress.unit](progress.done, progress.total)}</span>

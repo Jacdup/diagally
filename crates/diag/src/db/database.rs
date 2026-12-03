@@ -84,7 +84,7 @@ impl AutoIdent {
 }
 
 /// How an ECU's definition was found.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Match {
     Exact,
     /// Same supplier and software, nearest version.

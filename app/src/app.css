@@ -260,6 +260,11 @@ select {
   flex-wrap: wrap;
 }
 
+/* Pushed to the toolbar's far end. */
+.toolbar .push {
+  margin-left: auto;
+}
+
 .progress {
   display: flex;
   align-items: center;

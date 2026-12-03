@@ -583,6 +583,27 @@ fn iso9141_ecus_have_no_session() {
 }
 
 #[test]
+fn found_ecus_read_back_as_saved() {
+    let found = Found {
+        address: "7A".into(),
+        bus: Protocol::Kwp2000,
+        ident: AutoIdent {
+            supplier_code: "SGM".into(),
+            ..AutoIdent::default()
+        },
+        definition: Some((
+            "INJ.json".into(),
+            Match::Tested {
+                answered: 9,
+                reads: 10,
+            },
+        )),
+    };
+    let saved = serde_json::to_string(&found).unwrap();
+    assert_eq!(serde_json::from_str::<Found>(&saved).unwrap(), found);
+}
+
+#[test]
 fn needs_an_open_ecu() {
     let mut session = Session::new(Fake::default());
     assert!(matches!(session.read_faults(), Err(Error::NoEcuOpen)));

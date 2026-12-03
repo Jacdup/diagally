@@ -40,6 +40,22 @@ struct Settings {
     vehicle: String,
 }
 
+/// A car's ECUs, saved to open them again without scanning.
+#[derive(Debug, Serialize, Deserialize)]
+struct SavedCar {
+    name: String,
+    /// Vehicle project code; empty for all.
+    vehicle: String,
+    ecus: Vec<Found>,
+}
+
+/// A saved car, opened.
+#[derive(Debug, Serialize)]
+struct Loaded {
+    vehicle: String,
+    cards: Vec<Card>,
+}
+
 #[derive(Default)]
 struct State {
     /// Allows requests that can change the ECU; off at every start.
@@ -151,6 +167,28 @@ fn save_settings(app: &AppHandle, settings: &Settings) {
     {
         let _ = fs::write(path, json);
     }
+}
+
+fn cars_path(app: &AppHandle) -> Result<PathBuf> {
+    Ok(app.path().app_data_dir().map_err(text)?.join("cars.json"))
+}
+
+/// Saved cars, by name. None if there is no file yet.
+fn load_cars(app: &AppHandle) -> Result<Vec<SavedCar>> {
+    match fs::read(cars_path(app)?) {
+        Ok(json) => serde_json::from_slice(&json).map_err(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(text(e)),
+    }
+}
+
+fn save_cars(app: &AppHandle, cars: &[SavedCar]) -> Result<()> {
+    let path = cars_path(app)?;
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(text)?;
+    }
+    let json = serde_json::to_vec_pretty(cars).map_err(text)?;
+    fs::write(path, json).map_err(text)
 }
 
 /// Where adapter sessions are logged, in ddt4all's formats.
@@ -436,6 +474,61 @@ fn cancel_search(cancel: tauri::State<Cancel>) {
     cancel.0.store(true, Ordering::Relaxed);
 }
 
+/// Names of the saved cars.
+#[tauri::command]
+fn cars(app: AppHandle) -> Result<Vec<String>> {
+    Ok(load_cars(&app)?.into_iter().map(|car| car.name).collect())
+}
+
+/// Saves the ECUs of the last scan as `name`, replacing a car of that name.
+/// Returns the saved cars' names.
+#[tauri::command]
+async fn save_car(app: AppHandle, name: String) -> Result<Vec<String>> {
+    work(app, move |state, app| {
+        let name = name.trim().to_owned();
+        if name.is_empty() {
+            return Err("Give the car a name".into());
+        }
+        if state.found.is_empty() {
+            return Err("No ECUs to save: scan the car first".into());
+        }
+        let mut cars = load_cars(app)?;
+        cars.retain(|car| car.name != name);
+        cars.push(SavedCar {
+            name,
+            vehicle: load_settings(app).vehicle,
+            ecus: state.found.clone(),
+        });
+        cars.sort_by(|a, b| a.name.cmp(&b.name));
+        save_cars(app, &cars)?;
+        Ok(cars.into_iter().map(|car| car.name).collect())
+    })
+    .await
+}
+
+/// Opens the saved car `name`: its ECUs, as if just scanned.
+#[tauri::command]
+async fn load_car(app: AppHandle, name: String) -> Result<Loaded> {
+    work(app, move |state, app| {
+        let car = load_cars(app)?
+            .into_iter()
+            .find(|car| car.name == name)
+            .ok_or("That car is no longer saved")?;
+        let db = state.db.as_ref().ok_or("Not connected")?;
+        let cards = car.ecus.iter().map(|ecu| card(db, ecu)).collect();
+        state.found = car.ecus;
+        // A closest-match search goes by the car's vehicle, as after its scan.
+        let mut settings = load_settings(app);
+        settings.vehicle = car.vehicle.clone();
+        save_settings(app, &settings);
+        Ok(Loaded {
+            vehicle: car.vehicle,
+            cards,
+        })
+    })
+    .await
+}
+
 #[tauri::command]
 async fn open_ecu(app: AppHandle, address: String, bus: Protocol) -> Result<EcuView> {
     work(app, move |state, app| {
@@ -587,6 +680,9 @@ fn main() {
             scan,
             find_closest,
             cancel_search,
+            cars,
+            save_car,
+            load_car,
             open_ecu,
             open_screen,
             read_screen,

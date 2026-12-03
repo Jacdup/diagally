@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::db::{
     Addressing, AutoIdent, Button, Database, EcuEntry, EcuFile, EncodeError, Fault, Match, Obd,
@@ -146,8 +146,8 @@ impl From<EncodeError> for Error {
     }
 }
 
-/// An ECU that answered a scan.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// An ECU that answered a scan. Saved with a car, to open it again unscanned.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Found {
     /// Diagnostic address, hex.
     pub address: String,

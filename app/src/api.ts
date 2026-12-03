@@ -72,6 +72,11 @@ export const api = {
     listen<Progress>("scan-progress", (event) => handle(event.payload)),
   /** Reports progress like a scan. Cancelled, it returns what it found so far. */
   findClosest: () => invoke<Card[]>("find_closest"),
+  /** Names of the saved cars. */
+  cars: () => invoke<string[]>("cars"),
+  /** Saves the last scan's ECUs as `name`; returns the saved cars' names. */
+  saveCar: (name: string) => invoke<string[]>("save_car", { name }),
+  loadCar: (name: string) => invoke<{ vehicle: string; cards: Card[] }>("load_car", { name }),
   cancelSearch: () => invoke<void>("cancel_search"),
   openEcu: (card: Card) => invoke<EcuView>("open_ecu", { address: card.address, bus: card.bus }),
   openScreen: (screen: string) => invoke<void>("open_screen", { screen }),

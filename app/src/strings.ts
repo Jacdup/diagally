@@ -51,6 +51,12 @@ export const s = {
       `Closest match: ${answered} of ${total} reads`,
     unknown: "Not in the database",
     kline: "K-line",
+    savedCars: "Saved cars",
+    openSaved: "Open a saved car",
+    save: "Save car",
+    saveName: "Name for this car",
+    saved: (name: string) => `Saved as "${name}".`,
+    replace: (name: string) => `A car named "${name}" is already saved. Replace it?`,
   },
   ecu: { live: "Live", faults: "Faults", info: "Info" },
   live: {
