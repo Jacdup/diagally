@@ -591,12 +591,14 @@ fn open_found(state: &mut State, app: &AppHandle, found: &Found) -> Result<EcuVi
 
 /// The definitions to choose an ECU from. For the scanned ECU at `address` on
 /// `bus`: those at its address and on its bus, likeliest first. Otherwise those
-/// fitted to the vehicle chosen for scanning (every one if none is), by group.
+/// fitted to the vehicle chosen for scanning, by group; with `every`, all of
+/// them, the vehicle's first.
 #[tauri::command]
 async fn definitions(
     app: AppHandle,
     address: Option<String>,
     bus: Option<Protocol>,
+    every: bool,
 ) -> Result<Vec<Definition>> {
     work(app, move |state, app| {
         let db = state.db.as_ref().ok_or("Not connected")?;
@@ -612,13 +614,14 @@ async fn definitions(
                 session::candidates(db, scanned, project)
             }
             _ => {
-                let mut fitted: Vec<(&String, &diag::db::EcuEntry)> = db
+                let fits = |entry: &diag::db::EcuEntry| project.is_none_or(|p| entry.is_for(p));
+                let mut listed: Vec<(&String, &diag::db::EcuEntry)> = db
                     .ecus
                     .iter()
-                    .filter(|(_, entry)| project.is_none_or(|project| entry.is_for(project)))
+                    .filter(|(_, entry)| every || fits(entry))
                     .collect();
-                fitted.sort_by(|a, b| (&a.1.group, &a.1.name).cmp(&(&b.1.group, &b.1.name)));
-                fitted.into_iter().map(|(href, _)| href.clone()).collect()
+                listed.sort_by_key(|(_, entry)| (!fits(entry), &entry.group, &entry.name));
+                listed.into_iter().map(|(href, _)| href.clone()).collect()
             }
         };
         Ok(hrefs

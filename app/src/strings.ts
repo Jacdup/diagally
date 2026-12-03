@@ -93,6 +93,8 @@ export const s = {
     title: "Choose an ECU",
     titleFor: (card: Card) => `Choose a definition for ${card.group || "the ECU"} at ${card.address}`,
     hint: "The vehicle's ECUs in the database. Open one to read it.",
+    hintEvery: "Every ECU in the database, the vehicle's first. Open one to read it.",
+    every: "All vehicles",
     hintFor: "Likeliest first. Open one to see whether its values read.",
     reports: (identity: string) => `This ECU reports ${identity}.`,
     search: "Search by name, group or address",

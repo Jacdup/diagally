@@ -91,9 +91,12 @@ export const api = {
   loadCar: (name: string) => invoke<{ vehicle: string; cards: Card[] }>("load_car", { name }),
   cancelSearch: () => invoke<void>("cancel_search"),
   openEcu: (card: Card) => invoke<EcuView>("open_ecu", { address: card.address, bus: card.bus }),
-  /** The definitions a scanned ECU could be, likeliest first; else the vehicle's. */
-  definitions: (card: Card | null) =>
-    invoke<Definition[]>("definitions", { address: card?.address ?? null, bus: card?.bus ?? null }),
+  /**
+   * The definitions a scanned ECU could be, likeliest first; else the vehicle's,
+   * or with `every` the whole database's, the vehicle's first.
+   */
+  definitions: (card: Card | null, every = false) =>
+    invoke<Definition[]>("definitions", { address: card?.address ?? null, bus: card?.bus ?? null, every }),
   /** Opens a definition on its ECU; returns it and the cards, with the ECU's own. */
   chooseDefinition: (href: string) => invoke<{ ecu: EcuView; cards: Card[] }>("choose_definition", { href }),
   openScreen: (screen: string) => invoke<void>("open_screen", { screen }),

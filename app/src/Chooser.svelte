@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { onMount } from "svelte";
   import { api, type Card, type Definition } from "./api";
   import { explain } from "./glossary";
   import { report } from "./notice.svelte";
@@ -21,17 +20,28 @@
 
   let definitions = $state<Definition[] | null>(null);
   let search = $state("");
+  /** Lists every vehicle's definitions, not only the chosen vehicle's. */
+  let every = $state(false);
 
-  onMount(() => {
-    api.definitions(card).then((list) => (definitions = list), report);
+  $effect(() => {
+    const all = every;
+    definitions = null;
+    api.definitions(card, all).then((list) => {
+      if (all === every) definitions = list;
+    }, report);
   });
+
+  // What a search looks in, worked out once: the whole database has thousands.
+  const searchable = $derived(
+    (definitions ?? []).map((d) => ({
+      definition: d,
+      text: `${d.name} ${d.group} ${explain(`${d.group} ${d.name}`)} ${d.address}`.toLowerCase(),
+    })),
+  );
 
   const matching = $derived.by(() => {
     const words = search.toLowerCase().split(/\s+/).filter(Boolean);
-    return (definitions ?? []).filter((d) => {
-      const text = `${d.name} ${d.group} ${explain(`${d.group} ${d.name}`)} ${d.address}`.toLowerCase();
-      return words.every((word) => text.includes(word));
-    });
+    return searchable.filter(({ text }) => words.every((word) => text.includes(word))).map((d) => d.definition);
   });
 
   const identity = (ident: Card["ident"]) =>
@@ -44,11 +54,17 @@
 <div class="backdrop" role="presentation" onclick={onclose}></div>
 <div class="dialog wide" role="dialog" aria-modal="true" aria-labelledby="chooser-title">
   <h2 id="chooser-title">{card ? s.chooser.titleFor(card) : s.chooser.title}</h2>
-  <p class="muted small">{card ? s.chooser.hintFor : s.chooser.hint}</p>
+  <p class="muted small">{card ? s.chooser.hintFor : every ? s.chooser.hintEvery : s.chooser.hint}</p>
   {#if card && identity(card.ident)}
     <p class="small">{s.chooser.reports(identity(card.ident))}</p>
   {/if}
   <input bind:value={search} placeholder={s.chooser.search} aria-label={s.chooser.search} use:focus />
+  {#if !card}
+    <label class="check small">
+      <input type="checkbox" bind:checked={every} />
+      {s.chooser.every}
+    </label>
+  {/if}
   <div class="choices">
     {#if definitions === null}
       <p class="muted">{s.chooser.loading}</p>
@@ -64,7 +80,7 @@
           {definition.group} · {definition.address}{definition.bus === "KWP2000" ? ` · ${s.vehicle.kline}` : ""}
           {#if definition.ident && identity(definition.ident)}· {identity(definition.ident)}{/if}
         </span>
-        {#if card && definition.fitted}<span class="tag exact">{s.chooser.fitted}</span>{/if}
+        {#if (card || every) && definition.fitted}<span class="tag exact">{s.chooser.fitted}</span>{/if}
       </button>
     {/each}
     {#if matching.length > SHOWN}
