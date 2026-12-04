@@ -38,8 +38,10 @@ const CLEAR_DELAY: Duration = Duration::from_millis(500);
 /// Requests that reprogram an ECU, which commands typed by the user may not start:
 /// the programming sessions (UDS 10 02, KWP2000 10 85), and the data transfers
 /// (34 to 37).
-const PROGRAMMING_SESSIONS: [u8; 2] = [0x02, 0x85];
-const TRANSFERS: [u8; 4] = [0x34, 0x35, 0x36, 0x37];
+/// Sessions and services diagally never sends, even in Expert mode: it doesn't
+/// reprogram ECUs.
+pub(crate) const PROGRAMMING_SESSIONS: [u8; 2] = [0x02, 0x85];
+pub(crate) const TRANSFERS: [u8; 4] = [0x34, 0x35, 0x36, 0x37];
 
 /// What a session needs from an adapter: `Elm` provides it; tests and a
 /// simulator can stand in.
@@ -53,6 +55,13 @@ pub trait Adapter {
     fn connect_kline(&mut self, address: &str, init: KLineInit) -> Result<(), elm::Error>;
     fn start_session(&mut self, request: &[u8]) -> Result<Vec<u8>, elm::Error>;
     fn request(&mut self, payload: &[u8]) -> Result<Vec<u8>, elm::Error>;
+    /// Sends a line to the adapter itself, such as an AT command, and returns
+    /// its reply. Command macros do this; adapters without commands refuse.
+    fn command(&mut self, line: &str) -> Result<String, elm::Error> {
+        Err(elm::Error::Invalid(format!(
+            "this adapter takes no commands ({line})"
+        )))
+    }
 }
 
 impl<T: Transport> Adapter for Elm<T> {
@@ -75,6 +84,10 @@ impl<T: Transport> Adapter for Elm<T> {
 
     fn request(&mut self, payload: &[u8]) -> Result<Vec<u8>, elm::Error> {
         Elm::request(self, payload)
+    }
+
+    fn command(&mut self, line: &str) -> Result<String, elm::Error> {
+        Elm::command(self, line)
     }
 }
 
@@ -99,6 +112,10 @@ impl<A: Adapter + ?Sized> Adapter for Box<A> {
 
     fn request(&mut self, payload: &[u8]) -> Result<Vec<u8>, elm::Error> {
         (**self).request(payload)
+    }
+
+    fn command(&mut self, line: &str) -> Result<String, elm::Error> {
+        (**self).command(line)
     }
 }
 
@@ -296,6 +313,20 @@ impl<A: Adapter> Session<A> {
         ecu.active_session = None;
         let obd = ecu.file.obd.clone();
         self.connect(&obd)
+    }
+
+    /// Runs `job` on the adapter itself, as command macros do. A macro talks to
+    /// other ECUs and changes the adapter's settings, so afterwards the open ECU,
+    /// if any, is connected again, and its session entered again on the next
+    /// request.
+    pub fn run_on_adapter<T>(&mut self, job: impl FnOnce(&mut A) -> T) -> Result<T, Error> {
+        let result = job(&mut self.adapter);
+        if let Some(ecu) = &mut self.ecu {
+            ecu.active_session = None;
+            let obd = ecu.file.obd.clone();
+            self.connect(&obd)?;
+        }
+        Ok(result)
     }
 
     /// Looks for ECUs at every address in the database, or only those fitted to

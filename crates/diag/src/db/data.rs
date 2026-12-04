@@ -279,7 +279,7 @@ impl EcuData {
 /// `x` as Python's `str(float)` writes it, which ddt4all users know: shortest
 /// round-trip digits, in exponent form below 1e-4 ("1.5e-07"). Python also uses
 /// exponents from 1e16 up, but those values are whole and never reach here.
-fn python_float(x: f64) -> String {
+pub(crate) fn python_float(x: f64) -> String {
     if x == 0.0 || x.abs() >= 1e-4 {
         return x.to_string();
     }

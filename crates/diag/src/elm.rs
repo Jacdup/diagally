@@ -131,6 +131,9 @@ pub struct Elm<T> {
     mask_fault_reads: bool,
     /// The STN chip of an OBDLink or other STN-based adapter.
     stn: Option<Stn>,
+    /// A command line may have changed the adapter's settings: the next
+    /// connection sets everything again, even to the same ECU.
+    changed: bool,
     log: Option<SessionLog>,
 }
 
@@ -214,6 +217,7 @@ impl<T: Transport> Elm<T> {
             response_time: Duration::ZERO,
             mask_fault_reads: true,
             stn: None,
+            changed: false,
             log: None,
         }
     }
@@ -221,6 +225,15 @@ impl<T: Transport> Elm<T> {
     /// Records the session from here on, in ddt4all's log formats.
     pub fn log_to(&mut self, log: SessionLog) {
         self.log = Some(log);
+    }
+
+    /// Sends a line to the adapter as typed, such as "AT SH 69F", and returns
+    /// its reply's lines. As it may change any setting, the next connection sets
+    /// everything again.
+    pub fn command(&mut self, line: &str) -> Result<String, Error> {
+        let reply = self.raw(line)?;
+        self.changed = true;
+        Ok(reply_lines(&reply, line).collect::<Vec<_>>().join("\n"))
     }
 
     /// The adapter's own description, e.g. "ELM327 v1.5".
@@ -241,10 +254,11 @@ impl<T: Transport> Elm<T> {
             response_id: rx.clone(),
             rate,
         };
-        if self.bus == bus {
+        if self.bus == bus && !self.changed {
             return Ok(());
         }
         self.bus = Bus::None;
+        self.changed = false;
         self.mark("Init CAN");
         let extended = tx.len() > 3;
         let flow_control = if self.manual_flow_control {
@@ -324,10 +338,11 @@ impl<T: Transport> Elm<T> {
             address: address.clone(),
             init,
         };
-        if self.bus == bus {
+        if self.bus == bus && !self.changed {
             return Ok(());
         }
         self.bus = Bus::None;
+        self.changed = false;
         self.mark("Init ISO");
         for command in ["AT WS", "AT E1", "AT S1", "AT L1", "AT D1"] {
             self.raw(command)?;
@@ -927,6 +942,41 @@ mod tests {
         let mut elm = elm(script, Bus::None);
         elm.connect_can("18da26f1", "18DAF126", CanBitRate::Kbps250)
             .unwrap();
+        elm.transport.assert_finished();
+    }
+
+    #[test]
+    fn sets_everything_again_after_a_command_line() {
+        let setup = [
+            "AT WS",
+            "AT E1",
+            "AT S0",
+            "AT H0",
+            "AT L0",
+            "AT AL",
+            "AT CAF0",
+            "AT CAF0",
+            "AT CFC1",
+            "AT SH 745",
+            "AT FC SH 745",
+            "AT FC SD 30 00 00",
+            "AT FC SM 1",
+            "AT ST FF",
+            "AT AT 0",
+            "AT SP 6",
+            "AT CAF0",
+            "AT S0",
+            "AT AL",
+            "AT AT 1",
+            "AT CRA 765",
+        ];
+        let mut script = vec![says("AT SH 69F", &["OK"])];
+        script.extend(oks(&setup));
+        let mut elm = elm(script, can());
+        assert_eq!(elm.command("AT SH 69F").unwrap(), "OK");
+        // The same ECU again: the header may have changed, so all of it is set.
+        elm.connect_can("745", "765", CanBitRate::Kbps500).unwrap();
+        elm.connect_can("745", "765", CanBitRate::Kbps500).unwrap();
         elm.transport.assert_finished();
     }
 

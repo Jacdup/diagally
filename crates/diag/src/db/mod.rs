@@ -10,6 +10,7 @@ mod layout;
 pub mod xml;
 
 pub use addressing::Addressing;
+pub(crate) use data::python_float;
 pub use data::{DataItem, EcuData, EncodeError, Endian};
 pub use database::{AutoIdent, Database, DbError, EcuEntry, Match};
 pub use ecu_file::{Device, EcuFile, Obd, Protocol, Request};

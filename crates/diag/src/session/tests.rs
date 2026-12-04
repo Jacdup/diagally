@@ -612,6 +612,20 @@ fn sends_commands_typed_by_the_user() {
 }
 
 #[test]
+fn reconnects_the_open_ecu_after_working_on_the_adapter() {
+    let mut session = opened();
+    session
+        .run_on_adapter(|adapter| adapter.connect_can("7E0", "7E8", CanBitRate::Kbps500))
+        .unwrap()
+        .unwrap();
+    session.read_screen(&screen()).unwrap();
+    let log = &session.adapter.log;
+    let macro_at = log.iter().position(|l| l.starts_with("can 7E0")).unwrap();
+    assert!(log[macro_at + 1].starts_with("can 745 "), "{log:?}");
+    assert_eq!(log[macro_at + 2], "1003", "the session is entered again");
+}
+
+#[test]
 fn keeps_the_session_alive() {
     let mut session = opened();
     session.tester_present().unwrap();
