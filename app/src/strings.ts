@@ -78,6 +78,11 @@ export const s = {
     list: "List",
     expertOnly: "Turn on Expert mode in Settings to change values.",
     noValue: "—",
+    record: "Record",
+    stopRecording: (readings: number) => `Stop recording · ${readings}`,
+    saveRecording: "Save the recording as",
+    recorded: (readings: number, path: string) =>
+      `Recorded ${readings === 1 ? "1 reading" : `${readings} readings`} to ${path}.`,
   },
   faults: {
     reading: "Reading faults…",

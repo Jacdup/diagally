@@ -12,6 +12,8 @@
     units,
     choices,
     expert,
+    recording,
+    onrecord,
     onpressed,
   }: {
     name: string;
@@ -21,6 +23,9 @@
     units: Record<string, string>;
     choices: Record<string, string[]>;
     expert: boolean;
+    /** Readings recorded so far, or null when not recording. */
+    recording: number | null;
+    onrecord: () => void;
     onpressed: (replies: Record<string, RequestValues>) => void;
   } = $props();
 
@@ -132,9 +137,16 @@
       <h2>{name}</h2>
       {#if caption}<p class="muted small">{caption}</p>{/if}
     </div>
-    <div class="segmented" role="group">
-      <button class:active={mode === "list"} onclick={() => (mode = "list")}>{s.live.list}</button>
-      <button class:active={mode === "layout"} onclick={() => (mode = "layout")}>{s.live.layout}</button>
+    <div class="row">
+      {#if screen.displays.length}
+        <button class="secondary" class:recording={recording !== null} onclick={onrecord}>
+          {recording === null ? s.live.record : s.live.stopRecording(recording)}
+        </button>
+      {/if}
+      <div class="segmented" role="group">
+        <button class:active={mode === "list"} onclick={() => (mode = "list")}>{s.live.list}</button>
+        <button class:active={mode === "layout"} onclick={() => (mode = "layout")}>{s.live.layout}</button>
+      </div>
     </div>
   </div>
   {#if !expert && (screen.inputs.length || screen.buttons.length)}

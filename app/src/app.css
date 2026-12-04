@@ -147,6 +147,13 @@ summary:focus-visible {
   border-color: var(--border);
 }
 
+/* A recording in progress: a red dot before the button's text. */
+.recording::before {
+  content: "●";
+  color: var(--danger);
+  margin-right: 0.4rem;
+}
+
 .danger {
   background: none;
   border-color: var(--danger);

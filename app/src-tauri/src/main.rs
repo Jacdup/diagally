@@ -6,10 +6,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod diagnostics;
+mod recording;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
-use std::fs;
+use std::fs::{self, File};
+use std::io::BufWriter;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -90,6 +92,8 @@ struct State {
     db: Option<Database>,
     found: Vec<Found>,
     layout: Option<Layout>,
+    /// The Live screen being recorded to a CSV file.
+    recording: Option<recording::Recording<BufWriter<File>>>,
 }
 
 /// Stops a closest-match search. Kept apart from `State`, which the search holds.
@@ -582,6 +586,7 @@ fn open_found(state: &mut State, app: &AppHandle, found: &Found) -> Result<EcuVi
     let protocol = file.obd.protocol;
     on_session(state, app, true, |session| session.open(file.clone()))?;
     state.layout = layout.clone();
+    state.recording = None;
     Ok(EcuView {
         card,
         protocol,
@@ -725,8 +730,42 @@ async fn open_screen(app: AppHandle, screen: String) -> Result<()> {
 #[tauri::command]
 async fn read_screen(app: AppHandle, screen: String) -> Result<BTreeMap<String, RequestValues>> {
     work(app, move |state, app| {
-        let screen = screen_of(state, &screen)?;
-        on_session(state, app, true, |session| session.read_screen(&screen))
+        let layout = screen_of(state, &screen)?;
+        let values = on_session(state, app, true, |session| session.read_screen(&layout))?;
+        if let Some(recording) = state.recording.as_mut().filter(|r| r.screen == screen)
+            && let Err(e) = recording.add(&values)
+        {
+            state.recording = None;
+            return Err(format!("Recording stopped: {e}"));
+        }
+        Ok(values)
+    })
+    .await
+}
+
+/// Records each reading of `screen` from now on to the CSV file at `path`, in
+/// ddt4all's format.
+#[tauri::command]
+async fn start_recording(app: AppHandle, screen: String, path: String) -> Result<()> {
+    work(app, move |state, _| {
+        let layout = screen_of(state, &screen)?;
+        let file = session(state)?.ecu().ok_or("No ECU open")?;
+        let out = BufWriter::new(File::create(&path).map_err(text)?);
+        let recording = recording::Recording::start(out, &screen, &layout, file).map_err(text)?;
+        state.recording = Some(recording);
+        Ok(())
+    })
+    .await
+}
+
+/// Ends the recording; returns its number of readings.
+#[tauri::command]
+async fn stop_recording(app: AppHandle) -> Result<usize> {
+    work(app, |state, _| {
+        state
+            .recording
+            .take()
+            .map_or(Ok(0), |recording| recording.finish().map_err(text))
     })
     .await
 }
@@ -820,6 +859,8 @@ fn main() {
             open_ecu,
             open_screen,
             read_screen,
+            start_recording,
+            stop_recording,
             press_button,
             read_faults,
             clear_faults,

@@ -147,6 +147,10 @@ export const api = {
   /** Opens a definition on its ECU; returns it and the cards, with the ECU's own. */
   chooseDefinition: (href: string) => invoke<{ ecu: EcuView; cards: Card[] }>("choose_definition", { href }),
   openScreen: (screen: string) => invoke<void>("open_screen", { screen }),
+  /** Records each reading of `screen` to the CSV file at `path`. */
+  startRecording: (screen: string, path: string) => invoke<void>("start_recording", { screen, path }),
+  /** Ends the recording; returns its number of readings. */
+  stopRecording: () => invoke<number>("stop_recording"),
   readScreen: (screen: string) =>
     invoke<Record<string, RequestValues>>("read_screen", { screen }),
   pressButton: (screen: string, button: number, inputs: Record<string, string>) =>
