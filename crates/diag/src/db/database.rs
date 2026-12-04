@@ -1,0 +1,567 @@
+//! The ECU database, in either of the archives ddt4all reads:
+//! - `ecu.zip`: an index (`db.json`) plus, per ECU, a definition (`<href>`) and
+//!   an optional screen layout (`<href>.layout`), in JSON;
+//! - DDT2000's data archive: one XML file per ECU in `ecus/`, holding its
+//!   definition and screens, converted on reading to the same JSON (see `xml`).
+//!
+//! Port of the zip path of ddt4all's `ecu_database.py` and `ecu_ident.py`, and of
+//! the identification step of `ecu_scanner.py`.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::fs::File;
+use std::io::{self, BufReader, Read, Seek};
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use zip::ZipArchive;
+use zip::result::ZipError;
+
+use super::xml;
+
+/// Where DDT2000's data archive keeps one XML file per ECU.
+const DDT2000_ECUS: &str = "ecus/";
+
+use super::{EcuFile, Layout, Protocol};
+
+/// One ECU definition in the index.
+#[derive(Debug, Clone, Deserialize)]
+pub struct EcuEntry {
+    #[serde(rename = "ecuname")]
+    pub name: String,
+    pub group: String,
+    pub protocol: Protocol,
+    /// Diagnostic address in hex.
+    pub address: String,
+    /// Vehicle project codes, e.g. "X84".
+    pub projects: Vec<String>,
+    /// The ECU versions this definition is for; empty if it can't be identified.
+    pub autoidents: Vec<AutoIdent>,
+}
+
+impl EcuEntry {
+    /// Fitted to vehicle `project`, ignoring case.
+    pub fn is_for(&self, project: &str) -> bool {
+        self.projects
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(project))
+    }
+}
+
+/// What an ECU reports about itself, used to pick its definition.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct AutoIdent {
+    pub diagnostic_version: String,
+    pub supplier_code: String,
+    pub soft_version: String,
+    pub version: String,
+}
+
+impl AutoIdent {
+    /// Same diagnostic version, and the reported supplier, software and version
+    /// start with this one's.
+    pub fn matches(&self, reported: &AutoIdent) -> bool {
+        let starts_with = |reported: &str, known: &str| reported.trim().starts_with(known.trim());
+        hex_number(&self.diagnostic_version).is_some()
+            && hex_number(&self.diagnostic_version) == hex_number(&reported.diagnostic_version)
+            && starts_with(&reported.supplier_code, &self.supplier_code)
+            && starts_with(&reported.soft_version, &self.soft_version)
+            && starts_with(&reported.version, &self.version)
+    }
+
+    /// Same supplier and software, any version.
+    pub fn matches_approximately(&self, reported: &AutoIdent) -> bool {
+        !self.diagnostic_version.is_empty()
+            && self.supplier_code.trim() == reported.supplier_code.trim()
+            && self.soft_version.trim() == reported.soft_version.trim()
+    }
+
+    /// How many of supplier, software and diagnostic version the reported
+    /// identity starts with this one's.
+    pub fn shared(&self, reported: &AutoIdent) -> usize {
+        [
+            (&reported.supplier_code, &self.supplier_code),
+            (&reported.soft_version, &self.soft_version),
+            (&reported.diagnostic_version, &self.diagnostic_version),
+        ]
+        .into_iter()
+        .filter(|(reported, known)| {
+            !known.trim().is_empty() && reported.trim().starts_with(known.trim())
+        })
+        .count()
+    }
+}
+
+/// How an ECU's definition was found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Match {
+    Exact,
+    /// Same supplier and software, nearest version.
+    Closest,
+    /// By testing: the ECU answered `answered` of the definition's `reads`.
+    Tested {
+        answered: usize,
+        reads: usize,
+    },
+    /// Picked by the user.
+    Chosen,
+}
+
+#[derive(Debug)]
+pub enum DbError {
+    Io(io::Error),
+    Zip(ZipError),
+    /// A file the index refers to is not in the archive.
+    Missing(String),
+    /// Neither ddt4all's ecu.zip nor DDT2000's data archive.
+    Unrecognised,
+    Json {
+        file: String,
+        source: serde_json::Error,
+    },
+    Xml {
+        file: String,
+        source: roxmltree::Error,
+    },
+}
+
+impl fmt::Display for DbError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(e) => write!(f, "cannot read ECU database: {e}"),
+            Self::Zip(e) => write!(f, "invalid ECU database archive: {e}"),
+            Self::Missing(file) => write!(f, "{file} is missing from the ECU database"),
+            Self::Unrecognised => f.write_str(
+                "not an ECU database: ddt4all's ecu.zip has a db.json, DDT2000's data archive an ecus folder",
+            ),
+            Self::Json { file, source } => {
+                write!(f, "{file} in the ECU database is invalid: {source}")
+            }
+            Self::Xml { file, source } => {
+                write!(f, "{file} in the ECU database is invalid: {source}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for DbError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(e) => Some(e),
+            Self::Zip(e) => Some(e),
+            Self::Missing(_) | Self::Unrecognised => None,
+            Self::Json { source, .. } => Some(source),
+            Self::Xml { source, .. } => Some(source),
+        }
+    }
+}
+
+impl From<io::Error> for DbError {
+    fn from(e: io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+
+impl From<ZipError> for DbError {
+    fn from(e: ZipError) -> Self {
+        Self::Zip(e)
+    }
+}
+
+pub struct Database<R = BufReader<File>> {
+    zip: ZipArchive<R>,
+    /// DDT2000's XML rather than ddt4all's JSON.
+    ddt2000: bool,
+    /// Index entries by href: the archive path of the ECU's definition, or for
+    /// DDT2000 its file name in `ecus/`.
+    pub ecus: BTreeMap<String, EcuEntry>,
+}
+
+impl Database {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, DbError> {
+        Self::from_reader(BufReader::new(File::open(path)?))
+    }
+}
+
+impl<R: Read + Seek> Database<R> {
+    pub fn from_reader(reader: R) -> Result<Self, DbError> {
+        let mut zip = ZipArchive::new(reader)?;
+        if let Some(index) = read(&mut zip, "db.json")? {
+            let ecus = serde_json::from_slice(&index).map_err(|source| DbError::Json {
+                file: "db.json".into(),
+                source,
+            })?;
+            return Ok(Self {
+                zip,
+                ddt2000: false,
+                ecus,
+            });
+        }
+        let ecus = ddt2000_index(&mut zip)?;
+        if ecus.is_empty() {
+            return Err(DbError::Unrecognised);
+        }
+        Ok(Self {
+            zip,
+            ddt2000: true,
+            ecus,
+        })
+    }
+
+    pub fn ecu_file(&mut self, href: &str) -> Result<EcuFile, DbError> {
+        if self.ddt2000 {
+            let (file, text) = self.ddt2000_file(href)?;
+            let json = xml::ecu(&text).map_err(|source| DbError::Xml {
+                file: file.clone(),
+                source,
+            })?;
+            return serde_json::from_value(json).map_err(|source| DbError::Json { file, source });
+        }
+        let json = read(&mut self.zip, href)?.ok_or_else(|| DbError::Missing(href.into()))?;
+        EcuFile::from_json(&json).map_err(|source| DbError::Json {
+            file: href.into(),
+            source,
+        })
+    }
+
+    /// The ECU's screens, if it has any.
+    pub fn layout(&mut self, href: &str) -> Result<Option<Layout>, DbError> {
+        if self.ddt2000 {
+            let (file, text) = self.ddt2000_file(href)?;
+            let json = xml::layout(&text).map_err(|source| DbError::Xml {
+                file: file.clone(),
+                source,
+            })?;
+            return json
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(|source| DbError::Json { file, source });
+        }
+        let file = format!("{href}.layout");
+        let Some(json) = read(&mut self.zip, &file)? else {
+            return Ok(None);
+        };
+        Layout::from_json(&json)
+            .map(Some)
+            .map_err(|source| DbError::Json { file, source })
+    }
+}
+
+impl<R: Read + Seek> Database<R> {
+    /// The path and text of DDT2000's XML file for `href`.
+    fn ddt2000_file(&mut self, href: &str) -> Result<(String, String), DbError> {
+        let file = format!("{DDT2000_ECUS}{href}");
+        let bytes = read(&mut self.zip, &file)?.ok_or_else(|| DbError::Missing(file.clone()))?;
+        Ok((file, xml::decode(&bytes)))
+    }
+}
+
+/// DDT2000's ECU files, indexed from the header each starts with, as ddt4all's
+/// converter builds db.json from them. eculist.xml would be quicker but leaves
+/// out files added after it. Files without a header are left out, as ddt4all's
+/// converter skips them.
+fn ddt2000_index<R: Read + Seek>(
+    zip: &mut ZipArchive<R>,
+) -> Result<BTreeMap<String, EcuEntry>, DbError> {
+    // Names that don't read as text aren't DDT2000's.
+    let names: Vec<String> = zip
+        .file_names()
+        .filter_map(Result::ok)
+        .map(|name| name.into_owned())
+        .filter(|name| {
+            name.strip_prefix(DDT2000_ECUS).is_some_and(|file| {
+                let lower = file.to_ascii_lowercase();
+                !file.contains('/') && lower.ends_with(".xml") && !lower.starts_with("eculist")
+            })
+        })
+        .collect();
+    let mut ecus = BTreeMap::new();
+    for name in names {
+        let Some(header) = ddt2000_header(zip, &name)? else {
+            continue;
+        };
+        let entry = xml::entry(&header)
+            .ok()
+            .and_then(|entry| serde_json::from_value(entry).ok());
+        if let Some(entry) = entry {
+            ecus.insert(name[DDT2000_ECUS.len()..].to_owned(), entry);
+        }
+    }
+    Ok(ecus)
+}
+
+/// The header of an ECU file, read only as far as it goes.
+fn ddt2000_header<R: Read + Seek>(
+    zip: &mut ZipArchive<R>,
+    name: &str,
+) -> Result<Option<String>, DbError> {
+    let mut file = zip.by_name(name)?;
+    let (mut start, mut chunk) = (Vec::new(), [0; 16 * 1024]);
+    loop {
+        let read = file.read(&mut chunk)?;
+        if read == 0 {
+            return Ok(None);
+        }
+        start.extend_from_slice(&chunk[..read]);
+        if let Some(header) = xml::header(&start) {
+            return Ok(Some(header));
+        }
+    }
+}
+
+impl<R> Database<R> {
+    /// Distinct protocol and address of the ECUs fitted to vehicle `project`.
+    pub fn addresses_for_project(&self, project: &str) -> BTreeSet<(Protocol, &str)> {
+        self.ecus
+            .values()
+            .filter(|ecu| ecu.is_for(project))
+            .map(|ecu| (ecu.protocol, ecu.address.as_str()))
+            .collect()
+    }
+
+    /// The href of the definition for an ECU that reported `ident` on `bus`
+    /// (`Can`, or `Kwp2000` for K-line): an exact match, else the same supplier and
+    /// software with the nearest version. As in ddt4all, the address is not used.
+    pub fn identify(&self, bus: Protocol, ident: &AutoIdent) -> Option<(&str, Match)> {
+        let known = || {
+            self.ecus.iter().flat_map(|(href, ecu)| {
+                ecu.autoidents
+                    .iter()
+                    .map(move |known| (href.as_str(), ecu.protocol, known))
+            })
+        };
+        let exact = known().find(|&(_, protocol, known)| {
+            let on_bus = match protocol {
+                Protocol::Can | Protocol::Kwp2000 => protocol == bus,
+                Protocol::Iso8 | Protocol::Other => true,
+            };
+            on_bus && known.matches(ident)
+        });
+        if let Some((href, ..)) = exact {
+            return Some((href, Match::Exact));
+        }
+        let version = hex_number(&ident.version)?;
+        known()
+            .filter(|&(_, protocol, known)| {
+                let protocol_bus = match protocol {
+                    Protocol::Kwp2000 | Protocol::Iso8 => Protocol::Kwp2000,
+                    Protocol::Can | Protocol::Other => Protocol::Can,
+                };
+                protocol_bus == bus && known.matches_approximately(ident)
+            })
+            .filter_map(|(href, _, known)| {
+                Some((href, hex_number(&known.version)?.abs_diff(version)))
+            })
+            .min_by_key(|&(_, distance)| distance)
+            .map(|(href, _)| (href, Match::Closest))
+    }
+}
+
+fn read<R: Read + Seek>(zip: &mut ZipArchive<R>, name: &str) -> Result<Option<Vec<u8>>, DbError> {
+    let mut file = match zip.by_name(name) {
+        Ok(file) => file,
+        Err(ZipError::FileNotFound) => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(Some(bytes))
+}
+
+fn hex_number(text: &str) -> Option<u64> {
+    u64::from_str_radix(text.trim(), 16).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Cursor, Write};
+
+    use zip::ZipWriter;
+    use zip::write::SimpleFileOptions;
+
+    use super::*;
+
+    const INDEX: &str = r#"{
+        "UCH_X84.json": {"ecuname": "UCH X84", "group": "UCH", "protocol": "CAN", "address": "26",
+            "projects": ["X84", "x95"], "autoidents": [
+                {"diagnostic_version": "0C", "supplier_code": "SUPPLIER A", "soft_version": "0812", "version": "0102"}]},
+        "UCH_X84_V2.json": {"ecuname": "UCH X84 V2", "group": "UCH", "protocol": "CAN", "address": "26",
+            "projects": ["X84"], "autoidents": [
+                {"diagnostic_version": "0C", "supplier_code": "SUPPLIER A", "soft_version": "0812", "version": "0105"}]},
+        "INJ.json": {"ecuname": "Injection", "group": "Injection", "protocol": "KWP2000", "address": "7A",
+            "projects": ["X84"], "autoidents": [
+                {"diagnostic_version": "01", "supplier_code": "SAGEM", "soft_version": "4000", "version": "0001"}]},
+        "NOIDENT.json": {"ecuname": "Airbag", "group": "Airbag", "protocol": "CAN", "address": "2C",
+            "projects": [], "autoidents": []}
+    }"#;
+
+    fn zip(files: &[(&str, &str)]) -> Cursor<Vec<u8>> {
+        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, content) in files {
+            writer
+                .start_file(*name, SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(content.as_bytes()).unwrap();
+        }
+        let mut archive = writer.finish().unwrap();
+        archive.set_position(0);
+        archive
+    }
+
+    fn database() -> Database<Cursor<Vec<u8>>> {
+        Database::from_reader(zip(&[
+            ("db.json", INDEX),
+            (
+                "UCH_X84.json",
+                r#"{"ecuname": "UCH X84", "devices": [], "requests": [], "data": {}}"#,
+            ),
+            (
+                "UCH_X84.json.layout",
+                r#"{"categories": {"Main": ["Doors"]}, "screens": {"Doors": {}}}"#,
+            ),
+            (
+                "INJ.json",
+                r#"{"ecuname": "Injection", "devices": [], "requests": []}"#,
+            ),
+        ]))
+        .unwrap()
+    }
+
+    fn ident(diag: &str, supplier: &str, soft: &str, version: &str) -> AutoIdent {
+        AutoIdent {
+            diagnostic_version: diag.into(),
+            supplier_code: supplier.into(),
+            soft_version: soft.into(),
+            version: version.into(),
+        }
+    }
+
+    #[test]
+    fn loads_definitions_and_layouts() {
+        let mut db = database();
+        assert_eq!(db.ecus["INJ.json"].protocol, Protocol::Kwp2000);
+        assert_eq!(db.ecu_file("UCH_X84.json").unwrap().name, "UCH X84");
+        assert_eq!(
+            db.layout("UCH_X84.json").unwrap().unwrap().categories["Main"],
+            ["Doors"]
+        );
+        assert!(db.layout("INJ.json").unwrap().is_none());
+        assert!(matches!(
+            db.ecu_file("NOIDENT.json"),
+            Err(DbError::Missing(_))
+        ));
+        assert!(matches!(db.ecu_file("INJ.json"), Err(DbError::Json { .. })));
+    }
+
+    #[test]
+    fn reads_ddt2000_archives() {
+        let ecu = crate::db::xml::tests::ECU;
+        let mut db = Database::from_reader(zip(&[
+            ("ecus/eculist.xml", "<ecus/>"),
+            ("ecus/test.xml", ecu),
+            ("ecus/no_target.xml", "<xml><Datas/></xml>"),
+            ("graphics/test.xml", ecu),
+        ]))
+        .unwrap();
+        assert_eq!(db.ecus.keys().collect::<Vec<_>>(), ["test.xml"]);
+        let entry = &db.ecus["test.xml"];
+        assert_eq!(
+            (entry.address.as_str(), entry.protocol),
+            ("26", Protocol::Can)
+        );
+        assert!(entry.is_for("X84"));
+        assert_eq!(db.ecu_file("test.xml").unwrap().obd.send_id, "745");
+        let layout = db.layout("test.xml").unwrap().unwrap();
+        assert_eq!(layout.categories["Main"], ["Speed"]);
+        assert!(matches!(db.ecu_file("other.xml"), Err(DbError::Missing(_))));
+    }
+
+    #[test]
+    fn rejects_archives_without_index() {
+        assert!(matches!(
+            Database::from_reader(zip(&[("other.json", "{}")])),
+            Err(DbError::Unrecognised)
+        ));
+        assert!(matches!(
+            Database::from_reader(Cursor::new(b"not a zip".to_vec())),
+            Err(DbError::Zip(_))
+        ));
+    }
+
+    /// Ported from ddt4all's tests/unit/core/ecu/test_ecu_database.py.
+    #[test]
+    fn keeps_full_project_codes() {
+        let index = r#"{"test.json": {"group": "UCH", "protocol": "CAN", "projects": ["X95PH2"],
+            "address": "26", "ecuname": "Test ECU", "autoidents": []}}"#;
+        let db = Database::from_reader(zip(&[("db.json", index)])).unwrap();
+        assert_eq!(
+            db.addresses_for_project("X95PH2"),
+            BTreeSet::from([(Protocol::Can, "26")])
+        );
+        assert!(db.addresses_for_project("X95").is_empty());
+    }
+
+    #[test]
+    fn lists_addresses_per_project_ignoring_case() {
+        let db = database();
+        assert_eq!(
+            db.addresses_for_project("x84"),
+            BTreeSet::from([(Protocol::Can, "26"), (Protocol::Kwp2000, "7A")])
+        );
+        assert_eq!(
+            db.addresses_for_project("X95"),
+            BTreeSet::from([(Protocol::Can, "26")])
+        );
+    }
+
+    #[test]
+    fn identifies_exact_match_by_prefix() {
+        let db = database();
+        let reported = ident("0c", " SUPPLIER A  ", "0812AB", "0105");
+        assert_eq!(
+            db.identify(Protocol::Can, &reported),
+            Some(("UCH_X84_V2.json", Match::Exact))
+        );
+        let injection = ident("01", "SAGEM", "4000", "0001");
+        assert_eq!(
+            db.identify(Protocol::Kwp2000, &injection),
+            Some(("INJ.json", Match::Exact))
+        );
+    }
+
+    #[test]
+    fn falls_back_to_nearest_version() {
+        let db = database();
+        let closest =
+            |version| db.identify(Protocol::Can, &ident("0C", "SUPPLIER A", "0812", version));
+        assert_eq!(closest("0104"), Some(("UCH_X84_V2.json", Match::Closest)));
+        assert_eq!(closest("0103"), Some(("UCH_X84.json", Match::Closest)));
+        assert_eq!(closest("XYZ"), None);
+        // An exact match needs the diagnostic version too; the fallback ignores it.
+        let other_diag = ident("0D", "SUPPLIER A", "0812", "0102");
+        assert_eq!(
+            db.identify(Protocol::Can, &other_diag),
+            Some(("UCH_X84.json", Match::Closest))
+        );
+    }
+
+    #[test]
+    fn only_matches_definitions_for_the_bus() {
+        let db = database();
+        assert_eq!(
+            db.identify(
+                Protocol::Kwp2000,
+                &ident("0C", "SUPPLIER A", "0812", "0102")
+            ),
+            None
+        );
+        assert_eq!(
+            db.identify(Protocol::Can, &ident("01", "SAGEM", "4000", "0001")),
+            None
+        );
+        assert_eq!(
+            db.identify(Protocol::Can, &ident("0C", "OTHER", "0812", "0102")),
+            None
+        );
+    }
+}

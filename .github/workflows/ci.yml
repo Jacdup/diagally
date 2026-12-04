@@ -13,6 +13,19 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
+      # The app's webview and dialogs, per Tauri's Linux prerequisites.
+      - if: runner.os == 'Linux'
+        run: >-
+          sudo apt-get update && sudo apt-get install -y
+          libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+      - uses: actions/setup-node@v5
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      # The app crate embeds the built frontend, so it comes first.
+      - run: npm ci && npm run check && npm test && npm run build
+        working-directory: app
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy

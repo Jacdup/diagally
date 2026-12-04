@@ -1,0 +1,1550 @@
+//! ELM327 adapter driver: AT commands over a `Transport`, carrying diagnostic
+//! requests over CAN (ISO-TP) or K-line. Port of ddt4all's `elm.py`. STN-based
+//! adapters (OBDLink and others) are found when opened and do ISO-TP themselves
+//! (`stn`).
+//!
+//! Not ported yet, notably the STN chip's second CAN line and UART speed
+//! switching: see docs/not-ported.md.
+
+use std::fmt;
+use std::io;
+use std::thread;
+use std::time::{Duration, Instant, SystemTime};
+
+use crate::hex;
+use crate::proto::NegativeResponse;
+use crate::proto::isotp::{self, FlowControl};
+use crate::transport::{self, Link, SerialPort, Tcp, Transport};
+
+mod log;
+mod stn;
+pub use log::SessionLog;
+use stn::Stn;
+
+/// Longest wait for the adapter's prompt.
+const PROMPT_TIMEOUT: Duration = Duration::from_secs(5);
+/// Prompt wait when probing a serial port at speeds the user didn't choose.
+const PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
+/// Silence after which the session request is resent on CAN, as in ddt4all.
+const KEEP_ALIVE: Duration = Duration::from_secs(4);
+/// Longest an ECU may stay silent after "response pending" (UDS P2* server).
+const PENDING_TIMEOUT: Duration = Duration::from_secs(5);
+/// Tester present that wants no reply: sent to keep the adapter listening.
+const LISTEN: &str = "023E80";
+/// Serial speeds to try after the user's choice, in ddt4all's order.
+const BAUD_RATES: [u32; 8] = [
+    38400, 115_200, 230_400, 57600, 9600, 500_000, 1_000_000, 2_000_000,
+];
+
+#[derive(Debug)]
+pub enum Error {
+    Io(io::Error),
+    /// Something answered, but not an ELM327.
+    NotElm(String),
+    /// No prompt after this command.
+    Timeout(String),
+    /// The adapter reported a problem instead of a reply, e.g. "NO DATA".
+    Adapter(String),
+    /// The ECU's reply frames don't add up.
+    Frames(isotp::Error),
+    /// An argument the adapter can't take, e.g. a CAN ID that isn't hex.
+    Invalid(String),
+    NotConnected,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(e) => write!(f, "adapter connection failed: {e}"),
+            Self::NotElm(said) => write!(f, "not an ELM327 adapter (it said {said:?})"),
+            Self::Timeout(command) => write!(f, "the adapter did not answer {command}"),
+            Self::Adapter(message) => write!(f, "the adapter reported {message}"),
+            Self::Frames(e) => e.fmt(f),
+            Self::Invalid(reason) => f.write_str(reason),
+            Self::NotConnected => f.write_str("no ECU connected"),
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(e) => Some(e),
+            Self::Frames(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+impl From<io::Error> for Error {
+    fn from(e: io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CanBitRate {
+    Kbps500,
+    Kbps250,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KLineInit {
+    /// KWP2000 fast init.
+    Fast,
+    /// KWP2000 5-baud init, falling back to fast init.
+    Slow,
+    /// ISO 9141-2, 5-baud init.
+    Iso9141,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Bus {
+    None,
+    Can {
+        request_id: String,
+        response_id: String,
+        rate: CanBitRate,
+    },
+    KLine {
+        address: String,
+        init: KLineInit,
+    },
+}
+
+pub struct Elm<T> {
+    transport: T,
+    identity: String,
+    bus: Bus,
+    /// The adapter sends no flow control (AT CFC0): set for good after frame errors.
+    manual_flow_control: bool,
+    /// AT R1: the adapter waits for and shows replies.
+    responses_on: bool,
+    /// Resent after `keep_alive` of silence to keep the ECU's session open.
+    session: Option<Vec<u8>>,
+    last_command: Instant,
+    keep_alive: Duration,
+    /// Running average of data round trips, for manual flow control timing.
+    response_time: Duration,
+    /// Read faults with status mask AF (`with_fault_mask`). ddt4all turns this
+    /// off on STN adapters with STPX, which carry the full list.
+    mask_fault_reads: bool,
+    /// The STN chip of an OBDLink or other STN-based adapter.
+    stn: Option<Stn>,
+    log: Option<SessionLog>,
+}
+
+impl Elm<Link<Box<dyn SerialPort>>> {
+    /// Opens an ELM327 on a serial port (USB, or a Bluetooth adapter's serial
+    /// port), trying `baud_rate` first and then the usual adapter speeds.
+    pub fn open_serial(path: &str, baud_rate: u32) -> Result<Self, Error> {
+        let rates =
+            std::iter::once(baud_rate).chain(BAUD_RATES.into_iter().filter(|&r| r != baud_rate));
+        let mut last_error = None;
+        for (attempt, rate) in rates.enumerate() {
+            // A port that won't open fails at every speed.
+            let link = transport::open_serial(path, rate)?;
+            let timeout = if attempt == 0 {
+                PROMPT_TIMEOUT
+            } else {
+                PROBE_TIMEOUT
+            };
+            match Self::init_within(link, timeout) {
+                Err(e @ Error::NotElm(_)) => last_error = Some(e),
+                Ok(mut elm) => {
+                    elm.detect_stn()?;
+                    return Ok(elm);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Err(last_error.expect("tried at least one speed"))
+    }
+}
+
+impl Elm<Link<Tcp>> {
+    /// Opens a WiFi ELM327, usually at 192.168.0.10:35000.
+    pub fn open_tcp(address: &str) -> Result<Self, Error> {
+        let mut elm = Self::init(transport::open_tcp(address)?)?;
+        elm.detect_stn()?;
+        Ok(elm)
+    }
+}
+
+impl<T: Transport> Elm<T> {
+    /// Resets and identifies the adapter.
+    pub fn init(transport: T) -> Result<Self, Error> {
+        Self::init_within(transport, PROMPT_TIMEOUT)
+    }
+
+    fn init_within(transport: T, timeout: Duration) -> Result<Self, Error> {
+        let mut elm = Self::new(transport);
+        // Collect whatever an earlier session left unread; the next write drops it.
+        elm.transport.read_until(b'>', Duration::from_millis(500))?;
+        let reset = elm.raw_within("ATZ", timeout)?;
+        let version = elm.raw_within("ATI", timeout)?;
+        let identity = match elm_line(&version, "ATI").or_else(|| elm_line(&reset, "ATZ")) {
+            Some(identity) => identity,
+            // Some clones only name themselves here.
+            None => {
+                let description = elm.raw_within("AT@1", timeout)?;
+                elm_line(&description, "AT@1").ok_or_else(|| {
+                    let said = [(&reset, "ATZ"), (&version, "ATI"), (&description, "AT@1")]
+                        .into_iter()
+                        .flat_map(|(reply, command)| reply_lines(reply, command))
+                        .collect::<Vec<_>>();
+                    Error::NotElm(said.join(" | "))
+                })?
+            }
+        };
+        elm.identity = identity;
+        Ok(elm)
+    }
+
+    fn new(transport: T) -> Self {
+        Self {
+            transport,
+            identity: String::new(),
+            bus: Bus::None,
+            manual_flow_control: false,
+            responses_on: true,
+            session: None,
+            last_command: Instant::now(),
+            keep_alive: KEEP_ALIVE,
+            response_time: Duration::ZERO,
+            mask_fault_reads: true,
+            stn: None,
+            log: None,
+        }
+    }
+
+    /// Records the session from here on, in ddt4all's log formats.
+    pub fn log_to(&mut self, log: SessionLog) {
+        self.log = Some(log);
+    }
+
+    /// The adapter's own description, e.g. "ELM327 v1.5".
+    pub fn identity(&self) -> &str {
+        &self.identity
+    }
+
+    /// Talks to the ECU with these CAN IDs (hex, 11- or 29-bit) from now on.
+    pub fn connect_can(
+        &mut self,
+        request_id: &str,
+        response_id: &str,
+        rate: CanBitRate,
+    ) -> Result<(), Error> {
+        let (tx, rx) = (hex_argument(request_id)?, hex_argument(response_id)?);
+        let bus = Bus::Can {
+            request_id: tx.clone(),
+            response_id: rx.clone(),
+            rate,
+        };
+        if self.bus == bus {
+            return Ok(());
+        }
+        self.bus = Bus::None;
+        self.mark("Init CAN");
+        let extended = tx.len() > 3;
+        let flow_control = if self.manual_flow_control {
+            "AT CFC0"
+        } else {
+            "AT CFC1"
+        };
+        let header = match tx.split_at_checked(2) {
+            Some((priority, rest)) if extended => {
+                vec![format!("AT CP {priority}"), format!("AT SH {rest}")]
+            }
+            _ => vec![format!("AT SH {tx}")],
+        };
+        let protocol = match (rate, extended) {
+            (CanBitRate::Kbps500, false) => "AT SP 6",
+            (CanBitRate::Kbps500, true) => "AT SP 7",
+            (CanBitRate::Kbps250, false) => "AT SP 8",
+            (CanBitRate::Kbps250, true) => "AT SP 9",
+        };
+        // An STN chip does ISO-TP itself: it adds and strips the frame headers
+        // (CAF1), splits and joins messages (STCSEGT, STCSEGR) and answers the
+        // ECU's first frames (STCFCPA). Plain ELMs get CAF0 again, as in ddt4all.
+        let isotp = self.stn_isotp();
+        let formatting = if isotp {
+            ["AT CAF1", "STCSEGR 1", "STCSEGT 1"].as_slice()
+        } else {
+            ["AT CAF0"].as_slice()
+        };
+        let setup = [
+            "AT WS", "AT E1", "AT S0", "AT H0", "AT L0", "AT AL", "AT CAF0",
+        ]
+        .into_iter()
+        .chain(formatting.iter().copied())
+        .chain([flow_control])
+        .map(String::from);
+        // Some clones reset formatting when the protocol changes. ddt4all sends CAF0
+        // here even to an STN chip doing ISO-TP, which turns that off again.
+        let formatting_again = if isotp { "AT CAF1" } else { "AT CAF0" };
+        let commands = setup.chain(header).chain([
+            // The adapter's flow control frames: "continue, no block limit, no gap".
+            format!("AT FC SH {tx}"),
+            "AT FC SD 30 00 00".into(),
+            "AT FC SM 1".into(),
+            "AT ST FF".into(),
+            "AT AT 0".into(),
+            protocol.into(),
+            formatting_again.into(),
+            "AT S0".into(),
+            "AT AL".into(),
+            "AT AT 1".into(),
+            format!("AT CRA {rx}"),
+        ]);
+        let pairing = isotp.then(|| format!("STCFCPA {tx}, {rx}"));
+        let mut refused = false;
+        for command in commands.chain(pairing) {
+            let reply = self.raw(&command)?;
+            refused |= command.starts_with("ST") && !reply.contains("OK");
+        }
+        if refused {
+            // The chip can't do ISO-TP after all: connect as to a plain ELM327.
+            if let Some(stn) = &mut self.stn {
+                stn.isotp = false;
+            }
+            self.mask_fault_reads = true;
+            return self.connect_can(&tx, &rx, rate);
+        }
+        self.responses_on = true;
+        self.session = None;
+        self.bus = bus;
+        Ok(())
+    }
+
+    /// Talks to the ECU at this K-line address (hex, e.g. "7A") from now on.
+    pub fn connect_kline(&mut self, address: &str, init: KLineInit) -> Result<(), Error> {
+        let address = hex_argument(address)?;
+        let bus = Bus::KLine {
+            address: address.clone(),
+            init,
+        };
+        if self.bus == bus {
+            return Ok(());
+        }
+        self.bus = Bus::None;
+        self.mark("Init ISO");
+        for command in ["AT WS", "AT E1", "AT S1", "AT L1", "AT D1"] {
+            self.raw(command)?;
+        }
+        self.raw(&format!("AT SH 81 {address} F1"))?;
+        // Wake-up message every 3 s keeps the ECU's session open.
+        self.raw("AT SW 96")?;
+        self.raw(&format!("AT WM 81 {address} F1 3E"))?;
+        self.raw("AT IB10")?;
+        self.raw("AT ST FF")?;
+        if init == KLineInit::Iso9141 {
+            for command in ["AT SP 3", "AT AT 0", "AT SI", "AT AT 1"] {
+                self.raw(command)?;
+            }
+        } else {
+            self.raw("AT AT 0")?;
+            let slow_ok = init == KLineInit::Slow && {
+                self.raw("AT SP 4")?;
+                self.raw("AT SI")?.contains("OK")
+            };
+            if !slow_ok {
+                self.raw("AT SP 5")?;
+                self.raw("AT FI")?;
+            }
+            self.raw("AT AT 1")?;
+            // StartCommunication; ddt4all doesn't check the reply either.
+            self.raw("81")?;
+        }
+        self.session = None;
+        self.bus = bus;
+        Ok(())
+    }
+
+    /// Opens a diagnostic session with `request` (e.g. 10 C0) and, on CAN, resends
+    /// it after 4 s of silence to keep the session open.
+    pub fn start_session(&mut self, request: &[u8]) -> Result<Vec<u8>, Error> {
+        self.session = Some(request.to_vec());
+        self.request(request)
+    }
+
+    /// Sends a diagnostic request to the connected ECU and returns its reply,
+    /// which may be a negative response.
+    pub fn request(&mut self, payload: &[u8]) -> Result<Vec<u8>, Error> {
+        let payload = if self.mask_fault_reads {
+            with_fault_mask(payload)
+        } else {
+            payload.to_vec()
+        };
+        let outcome = match self.bus {
+            Bus::None => return Err(Error::NotConnected),
+            Bus::KLine { .. } => self
+                .kline_request(&payload)
+                .and_then(|reply| self.await_pending(payload[0], reply)),
+            Bus::Can { .. } => self
+                .keep_session_alive()
+                .and_then(|()| self.can_request(&payload))
+                .and_then(|reply| self.await_pending(payload[0], reply)),
+        };
+        if let Some(log) = &mut self.log {
+            let target = match &self.bus {
+                Bus::Can { request_id, .. } => request_id,
+                Bus::KLine { address, .. } => address,
+                Bus::None => "",
+            };
+            log.request(target, &payload, &outcome);
+        }
+        outcome
+    }
+
+    fn mark(&mut self, what: &str) {
+        if let Some(log) = &mut self.log {
+            log.mark(what);
+        }
+    }
+
+    fn keep_session_alive(&mut self) -> Result<(), Error> {
+        let Some(session) = self.session.clone() else {
+            return Ok(());
+        };
+        if self.last_command.elapsed() <= self.keep_alive {
+            return Ok(());
+        }
+        match self.can_request(&session) {
+            Err(Error::Io(e)) => Err(Error::Io(e)),
+            // Like ddt4all, a failed keep-alive doesn't stop the request.
+            _ => Ok(()),
+        }
+    }
+
+    fn can_request(&mut self, payload: &[u8]) -> Result<Vec<u8>, Error> {
+        if self.stn_isotp() {
+            match self.stn_request(payload) {
+                Err(Error::Adapter(message)) if message == "?" => self.stop_stn_isotp()?,
+                result => return result,
+            }
+        }
+        if !self.manual_flow_control {
+            match self.can_request_auto(payload) {
+                Err(Error::Frames(isotp::Error::BadReply(_))) => {}
+                Err(Error::Adapter(message)) if message.contains("BUFFER FULL") => {}
+                result => return result,
+            }
+            // Like ddt4all, fall back for good to handling flow control here.
+            self.manual_flow_control = true;
+            self.raw("AT CFC0")?;
+        }
+        self.can_request_manual(payload)
+    }
+
+    /// The adapter answers the ECU's first frame with flow control (AT CFC1).
+    fn can_request_auto(&mut self, payload: &[u8]) -> Result<Vec<u8>, Error> {
+        let mut reply = Reply::default();
+        for frame in isotp::frames(payload).map_err(Error::Frames)? {
+            reply.extend(self.exchange(&hex::upper(&frame))?);
+        }
+        if let Some(full) = reply.notes.iter().find(|note| note.contains("BUFFER FULL")) {
+            return Err(Error::Adapter(full.clone()));
+        }
+        reply.reassemble(payload[0])
+    }
+
+    /// ddt4all's `send_can_cfc0`: the adapter sends no flow control (AT CFC0), so
+    /// this paces the request's frames by the ECU's flow control and asks for the
+    /// rest of a multi-frame reply itself.
+    fn can_request_manual(&mut self, payload: &[u8]) -> Result<Vec<u8>, Error> {
+        let frames: Vec<String> = isotp::frames(payload)
+            .map_err(Error::Frames)?
+            .iter()
+            .map(|frame| hex::upper(frame))
+            .collect();
+        let count = frames.len();
+        if count > 1 || frames[0].len() > 15 {
+            self.raw(&format!("ATST{:02X}", self.sending_timeout(count)))?;
+            self.raw("ATAT1")?;
+        }
+        let mut received = Reply::default();
+        let (mut block_size, mut separation) = (1u8, Duration::ZERO);
+        let mut next = 0;
+        while next < count {
+            if !self.responses_on {
+                self.raw("AT R1")?;
+                self.responses_on = true;
+            }
+            let mut sent_at = Instant::now();
+            let last = next == count - 1;
+            if count > 1 && last {
+                self.raw("ATSTFF")?;
+                self.raw("ATAT1")?;
+            }
+            let frame = &frames[next];
+            next += 1;
+            // Ask for a single reply frame so the adapter answers at once; not after
+            // full 8-byte frames, which trip an ELM bug (ddt4all).
+            let command = if (next == 1 || last) && frame.len() < 16 {
+                format!("{frame}1")
+            } else {
+                frame.clone()
+            };
+            let reply = self.exchange(&command)?;
+            for data in reply.frames {
+                if let Some(flow) = FlowControl::parse(&data) {
+                    (block_size, separation) = (flow.block_size, flow.separation_time);
+                    break;
+                }
+                received.frames.push(data);
+            }
+            received.notes.extend(reply.notes);
+            // Frames to send without waiting; the block's last one waits for the next
+            // flow control, the request's last one for the reply.
+            let burst = usize::from(block_size)
+                .saturating_sub(1)
+                .min((count - next).saturating_sub(1));
+            if burst > 0 && self.responses_on {
+                self.raw("AT R0")?;
+                self.responses_on = false;
+            }
+            for _ in 0..burst {
+                let now = Instant::now();
+                if let Some(wait) = separation.checked_sub(now - sent_at) {
+                    thread::sleep(wait);
+                }
+                sent_at = now;
+                self.raw(&frames[next])?;
+                next += 1;
+            }
+        }
+        if let Some(first) = received.frames.iter().find(|f| f[0] >> 4 == 1).cloned() {
+            self.request_consecutive_frames(&first, &mut received)?;
+        }
+        received.reassemble(payload[0])
+    }
+
+    /// After "response pending" (7F xx 78) the adapter stops listening, and the
+    /// real reply comes later: an ECM's fault list a second or two after. ELM327s
+    /// from v2.1 wait by themselves; clones don't, and ddt4all loses the reply.
+    /// This keeps the adapter listening with tester presents that want no reply,
+    /// until the reply comes or the ECU stays silent for `PENDING_TIMEOUT`.
+    fn await_pending(&mut self, service: u8, mut reply: Vec<u8>) -> Result<Vec<u8>, Error> {
+        if is_pending(&reply) && matches!(self.bus, Bus::KLine { .. }) {
+            return Ok(self.monitor_kline()?.unwrap_or(reply));
+        }
+        let mut deadline = Instant::now() + PENDING_TIMEOUT;
+        while is_pending(&reply) && Instant::now() < deadline {
+            if let Some(heard) = self.listen(service)? {
+                reply = heard;
+                deadline = Instant::now() + PENDING_TIMEOUT;
+            }
+        }
+        Ok(reply)
+    }
+
+    /// The reply to `service` that comes while a tester present that wants no
+    /// reply goes out; `None` if nothing came.
+    fn listen(&mut self, service: u8) -> Result<Option<Vec<u8>>, Error> {
+        if self.stn_isotp() {
+            return match self.stn_request(&[0x3E, 0x80]) {
+                Ok(reply) if matches!(reply[..], [0x7E, ..] | [0x7F, 0x3E, ..]) => Ok(None),
+                Ok(reply) => Ok(Some(reply)),
+                Err(Error::Io(e)) => Err(Error::Io(e)),
+                Err(_) => Ok(None),
+            };
+        }
+        if !self.responses_on {
+            self.raw("AT R1")?;
+            self.responses_on = true;
+        }
+        let mut heard = self.exchange(LISTEN)?;
+        heard.frames.retain(|frame| !answers_tester_present(frame));
+        if heard.frames.is_empty() {
+            return Ok(None);
+        }
+        if self.manual_flow_control
+            && let Some(first) = heard.frames.iter().find(|f| f[0] >> 4 == 1).cloned()
+        {
+            self.request_consecutive_frames(&first, &mut heard)?;
+        }
+        heard.reassemble(service).map(Some)
+    }
+
+    /// The reply that follows "response pending" on K-line, heard by monitoring
+    /// (AT MA). Unlike on CAN, nothing may be sent meanwhile: on the single wire it
+    /// could collide with the ECU's reply. ELM327s from v2.1 wait by themselves on
+    /// KWP2000; clones and ddt4all don't. Gives up after `PENDING_TIMEOUT` of
+    /// silence, counted again from each further "response pending".
+    fn monitor_kline(&mut self) -> Result<Option<Vec<u8>>, Error> {
+        let (sent_at, started) = (SystemTime::now(), Instant::now());
+        self.transport.write(b"AT MA\r")?;
+        let (mut text, mut heard, mut last_heard) = (String::new(), None, Instant::now());
+        while let Some(wait) = PENDING_TIMEOUT.checked_sub(last_heard.elapsed()) {
+            let line = self.transport.read_until(b'\r', wait)?;
+            text.push_str(&String::from_utf8_lossy(&line));
+            // Each message is a line; a read that ends without one timed out.
+            let Some(message) = line.strip_suffix(b"\r") else {
+                break;
+            };
+            let Some(message) =
+                hex::parse(&String::from_utf8_lossy(message)).filter(|m| !m.is_empty())
+            else {
+                continue;
+            };
+            last_heard = Instant::now();
+            if !is_pending(&message) {
+                heard = Some(message);
+                break;
+            }
+        }
+        // Any character stops monitoring and is discarded; a carriage return would
+        // repeat AT MA if monitoring had already stopped.
+        self.transport.write(b" ")?;
+        text.push_str(&String::from_utf8_lossy(
+            &self.transport.read_until(b'>', PROMPT_TIMEOUT)?,
+        ));
+        self.last_command = Instant::now();
+        if let Some(log) = &mut self.log {
+            log.exchange(sent_at, "AT MA", started.elapsed(), &text);
+        }
+        Ok(heard)
+    }
+
+    /// Sends flow control for the rest of a multi-frame reply, 7 frames at a time.
+    fn request_consecutive_frames(
+        &mut self,
+        first: &[u8],
+        received: &mut Reply,
+    ) -> Result<(), Error> {
+        let len = first.get(1).map_or(0, |&low| {
+            usize::from(first[0] & 0x0F) << 8 | usize::from(low)
+        });
+        let total = len.saturating_sub(6).div_ceil(7);
+        let mut got = 0;
+        while got < total {
+            let ask = (total - got).min(7);
+            // Flow control "30 <block size> 00", then how many frames to wait for.
+            let reply = self.exchange(&format!("30{ask:02X}00{ask:X}"))?;
+            let before = received.frames.len();
+            received
+                .frames
+                .extend(reply.frames.into_iter().filter(|frame| frame[0] >> 4 == 2));
+            received.notes.extend(reply.notes);
+            let new = received.frames.len() - before;
+            // NO DATA, or nothing usable: ddt4all would loop forever on the latter.
+            if new == 0 {
+                break;
+            }
+            got += new;
+        }
+        Ok(())
+    }
+
+    /// ATST value (4 ms units) while sending a request of `frames` frames: the
+    /// least of 300 ms, twice the usual round trip, and a share of the ECU's 5 s
+    /// session timeout, but at least 4 ms.
+    fn sending_timeout(&self, frames: usize) -> u32 {
+        let share = (4700 / frames) as f64 - 16.0;
+        let round_trips = 2.0 * self.response_time.as_secs_f64() * 1000.0;
+        let ms = 300f64.min(round_trips).min(share).max(4.0);
+        (ms / 4.0) as u32
+    }
+
+    fn kline_request(&mut self, payload: &[u8]) -> Result<Vec<u8>, Error> {
+        let mut reply = self.exchange(&hex::upper(payload))?;
+        // Each line is one message; "response pending" ones don't count if more came.
+        let pending =
+            |message: &Vec<u8>| NegativeResponse::parse(message).is_some_and(|n| n.is_pending());
+        if reply.frames.iter().any(|message| !pending(message)) {
+            reply.frames.retain(|message| !pending(message));
+        }
+        if reply.frames.is_empty() {
+            return Err(reply.error());
+        }
+        Ok(reply.frames.concat())
+    }
+
+    /// Sends a line expecting data, failing if the prompt doesn't come.
+    fn exchange(&mut self, command: &str) -> Result<Reply, Error> {
+        let text = self.raw(command)?;
+        let reply = Reply::parse(&text, command);
+        // Like ddt4all, frames that came before a missing prompt still count.
+        if !text.contains('>') && reply.frames.is_empty() {
+            return Err(Error::Timeout(command.to_owned()));
+        }
+        Ok(reply)
+    }
+
+    /// Sends a line and returns the adapter's text up to its prompt, or what came
+    /// before the timeout. Settings' replies go unchecked, as in ddt4all.
+    fn raw(&mut self, command: &str) -> Result<String, Error> {
+        self.raw_within(command, PROMPT_TIMEOUT)
+    }
+
+    fn raw_within(&mut self, command: &str, timeout: Duration) -> Result<String, Error> {
+        let (sent_at, started) = (SystemTime::now(), Instant::now());
+        self.transport.write(format!("{command}\r").as_bytes())?;
+        let reply = self.transport.read_until(b'>', timeout)?;
+        self.last_command = Instant::now();
+        let roundtrip = started.elapsed();
+        if command.starts_with(|c: char| c.is_ascii_digit()) {
+            self.response_time = (self.response_time * 9 + roundtrip) / 10;
+        }
+        let reply = String::from_utf8_lossy(&reply).into_owned();
+        if let Some(log) = &mut self.log {
+            log.exchange(sent_at, command, roundtrip, &reply);
+        }
+        Ok(reply)
+    }
+}
+
+/// An adapter's reply: hex lines (CAN frames or K-line messages) and other notes.
+#[derive(Default)]
+struct Reply {
+    frames: Vec<Vec<u8>>,
+    notes: Vec<String>,
+}
+
+impl Reply {
+    fn parse(text: &str, command: &str) -> Self {
+        let mut reply = Self::default();
+        for line in reply_lines(text, command) {
+            match hex::parse(line).filter(|bytes| !bytes.is_empty()) {
+                Some(bytes) => reply.frames.push(bytes),
+                None => reply.notes.push(line.to_owned()),
+            }
+        }
+        reply
+    }
+
+    fn extend(&mut self, other: Reply) {
+        self.frames.extend(other.frames);
+        self.notes.extend(other.notes);
+    }
+
+    fn reassemble(self, service: u8) -> Result<Vec<u8>, Error> {
+        match isotp::reassemble(&self.frames, service) {
+            Err(isotp::Error::NoReply) if !self.notes.is_empty() => Err(self.error()),
+            result => result.map_err(Error::Frames),
+        }
+    }
+
+    fn error(self) -> Error {
+        if self.notes.is_empty() {
+            Error::Frames(isotp::Error::NoReply)
+        } else {
+            Error::Adapter(self.notes.join("; "))
+        }
+    }
+}
+
+/// A reply's lines without blanks, the prompt, and the echo of `command`.
+fn reply_lines<'a>(text: &'a str, command: &str) -> impl Iterator<Item = &'a str> + use<'a> {
+    let echo: String = command.split_whitespace().collect();
+    text.split(['\r', '\n'])
+        .map(|line| line.trim_matches(|c: char| c.is_whitespace() || c == '>'))
+        .filter(move |line| !line.is_empty() && line.split_whitespace().collect::<String>() != echo)
+}
+
+fn elm_line(reply: &str, command: &str) -> Option<String> {
+    reply_lines(reply, command)
+        .find(|line| {
+            let line = line.to_ascii_uppercase();
+            line.contains("ELM") || line.contains("OBDII")
+        })
+        .map(str::to_owned)
+}
+
+fn hex_argument(text: &str) -> Result<String, Error> {
+    if !text.is_empty() && text.chars().all(|c| c.is_ascii_hexdigit()) {
+        Ok(text.to_ascii_uppercase())
+    } else {
+        Err(Error::Invalid(format!("{text:?} is not a hex address")))
+    }
+}
+
+fn is_pending(reply: &[u8]) -> bool {
+    NegativeResponse::parse(reply).is_some_and(|negative| negative.is_pending())
+}
+
+/// A single frame answering a tester present: 7E, or 7F 3E from ECUs that don't
+/// take "no reply wanted".
+fn answers_tester_present(frame: &[u8]) -> bool {
+    frame[0] >> 4 == 0 && matches!(frame.get(1..3), Some([0x7E, _] | [0x7F, 0x3E]))
+}
+
+/// Like ddt4all without STN extensions, reads faults with status mask AF: at
+/// ELM serial speeds the full list doesn't come through (ddt4all `send_cmd`).
+fn with_fault_mask(payload: &[u8]) -> Vec<u8> {
+    match payload {
+        [0x19, 0x02, _] => vec![0x19, 0x02, 0xAF],
+        _ => payload.to_vec(),
+    }
+}
+
+#[cfg(test)]
+mod replay;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transport::ScriptedTransport;
+
+    type Script = Vec<(String, String)>;
+
+    /// The adapter echoes `command`, then answers `lines` and its prompt.
+    fn says(command: &str, lines: &[&str]) -> (String, String) {
+        let mut reply = format!("{command}\r");
+        for line in lines {
+            reply.push_str(line);
+            reply.push('\r');
+        }
+        reply.push_str("\r>");
+        (format!("{command}\r"), reply)
+    }
+
+    fn ok(command: &str) -> (String, String) {
+        says(command, &["OK"])
+    }
+
+    fn oks(commands: &[&str]) -> Script {
+        commands.iter().map(|command| ok(command)).collect()
+    }
+
+    fn elm(script: Script, bus: Bus) -> Elm<ScriptedTransport> {
+        let mut elm = Elm::new(ScriptedTransport::new(&script));
+        elm.bus = bus;
+        elm
+    }
+
+    fn can() -> Bus {
+        Bus::Can {
+            request_id: "745".into(),
+            response_id: "765".into(),
+            rate: CanBitRate::Kbps500,
+        }
+    }
+
+    fn kline() -> Bus {
+        Bus::KLine {
+            address: "7A".into(),
+            init: KLineInit::Fast,
+        }
+    }
+
+    fn bytes(text: &str) -> Vec<u8> {
+        hex::parse(text).unwrap()
+    }
+
+    #[test]
+    fn identifies_an_elm() {
+        let script = vec![
+            says("ATZ", &["", "ELM327 v1.5"]),
+            says("ATI", &["ELM327 v1.5"]),
+        ];
+        let elm = Elm::init(ScriptedTransport::new(&script)).unwrap();
+        assert_eq!(elm.identity(), "ELM327 v1.5");
+        elm.transport.assert_finished();
+    }
+
+    #[test]
+    fn identifies_a_clone_by_its_description() {
+        let script = vec![
+            says("ATZ", &[]),
+            says("ATI", &["v2.1"]),
+            says("AT@1", &["OBDII to RS232 Interpreter"]),
+        ];
+        let elm = Elm::init(ScriptedTransport::new(&script)).unwrap();
+        assert_eq!(elm.identity(), "OBDII to RS232 Interpreter");
+    }
+
+    #[test]
+    fn rejects_other_devices() {
+        let script = vec![
+            says("ATZ", &["?"]),
+            says("ATI", &["?"]),
+            says("AT@1", &["?"]),
+        ];
+        let error = Elm::init(ScriptedTransport::new(&script)).err().unwrap();
+        assert!(matches!(error, Error::NotElm(said) if said == "? | ? | ?"));
+    }
+
+    #[test]
+    fn connects_to_can_ecu_like_ddt4all() {
+        let script = oks(&[
+            "AT WS",
+            "AT E1",
+            "AT S0",
+            "AT H0",
+            "AT L0",
+            "AT AL",
+            "AT CAF0",
+            "AT CAF0",
+            "AT CFC1",
+            "AT SH 745",
+            "AT FC SH 745",
+            "AT FC SD 30 00 00",
+            "AT FC SM 1",
+            "AT ST FF",
+            "AT AT 0",
+            "AT SP 6",
+            "AT CAF0",
+            "AT S0",
+            "AT AL",
+            "AT AT 1",
+            "AT CRA 765",
+        ]);
+        let mut elm = elm(script, Bus::None);
+        elm.connect_can("745", "765", CanBitRate::Kbps500).unwrap();
+        // The same ECU again needs no setup.
+        elm.connect_can("745", "765", CanBitRate::Kbps500).unwrap();
+        elm.transport.assert_finished();
+    }
+
+    #[test]
+    fn connects_with_29_bit_ids_at_250k() {
+        let script = oks(&[
+            "AT WS",
+            "AT E1",
+            "AT S0",
+            "AT H0",
+            "AT L0",
+            "AT AL",
+            "AT CAF0",
+            "AT CAF0",
+            "AT CFC1",
+            "AT CP 18",
+            "AT SH DA26F1",
+            "AT FC SH 18DA26F1",
+            "AT FC SD 30 00 00",
+            "AT FC SM 1",
+            "AT ST FF",
+            "AT AT 0",
+            "AT SP 9",
+            "AT CAF0",
+            "AT S0",
+            "AT AL",
+            "AT AT 1",
+            "AT CRA 18DAF126",
+        ]);
+        let mut elm = elm(script, Bus::None);
+        elm.connect_can("18da26f1", "18DAF126", CanBitRate::Kbps250)
+            .unwrap();
+        elm.transport.assert_finished();
+    }
+
+    #[test]
+    fn rejects_ids_that_are_not_hex() {
+        let mut elm = elm(vec![], Bus::None);
+        assert!(matches!(
+            elm.connect_can("7E0;", "7E8", CanBitRate::Kbps500),
+            Err(Error::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn requests_over_can() {
+        let script = vec![
+            says(
+                "0322F190",
+                &["101462F190564631", "2152313233343536", "2237383930414243"],
+            ),
+            says("03222001", &["037F2231"]),
+            says("0221A0", &["NO DATA"]),
+        ];
+        let mut elm = elm(script, can());
+        assert_eq!(
+            elm.request(&[0x22, 0xF1, 0x90]).unwrap(),
+            bytes("62F1905646315231323334353637383930414243")
+        );
+        // A negative response is a reply like any other.
+        assert_eq!(
+            elm.request(&[0x22, 0x20, 0x01]).unwrap(),
+            [0x7F, 0x22, 0x31]
+        );
+        assert!(matches!(elm.request(&[0x21, 0xA0]), Err(Error::Adapter(m)) if m == "NO DATA"));
+        elm.transport.assert_finished();
+    }
+
+    #[test]
+    fn logs_the_session_like_ddt4all() {
+        let script = vec![
+            says("03222001", &["037F2231"]),
+            says("0221A0", &["NO DATA"]),
+        ];
+        let mut elm = elm(script, can());
+        let (exchanges, requests) = (
+            log::tests::Captured::default(),
+            log::tests::Captured::default(),
+        );
+        elm.log_to(SessionLog::new(exchanges.clone(), requests.clone()));
+        elm.request(&[0x22, 0x20, 0x01]).unwrap();
+        elm.request(&[0x21, 0xA0]).unwrap_err();
+
+        let exchanges = exchanges.text();
+        assert!(
+            exchanges.contains("] Request: 03222001\n< ["),
+            "{exchanges}"
+        );
+        assert!(
+            exchanges.contains("] Response: 03222001\n037F2231\n\n>\n"),
+            "{exchanges}"
+        );
+        let requests = requests.text();
+        assert!(requests.contains(";745;222001;7F 22 31 ;\n"), "{requests}");
+        assert!(
+            requests.contains(";745;21A0; ;the adapter reported NO DATA\n"),
+            "{requests}"
+        );
+    }
+
+    #[test]
+    fn waits_for_the_reply_after_response_pending() {
+        let script = vec![
+            says("031902AF", &["037F1978AAAAAAAA"]),
+            says("023E80", &["NO DATA"]),
+            // An ECU that doesn't take "no reply wanted" says so; that isn't the reply.
+            says("023E80", &["037F3E12"]),
+            says("023E80", &["037F1978AAAAAAAA"]),
+            says(
+                "023E80",
+                &["100F5902FFC10187", "212F026324680701", "2208AA0000000000"],
+            ),
+        ];
+        let mut elm = elm(script, can());
+        assert_eq!(
+            elm.request(&[0x19, 0x02, 0xAF]).unwrap(),
+            bytes("5902FFC101872F02632468070108AA")
+        );
+        elm.transport.assert_finished();
+    }
+
+    #[test]
+    fn waits_for_a_multi_frame_reply_with_manual_flow_control() {
+        let script = vec![
+            says("031902AF1", &["037F1978AAAAAAAA"]),
+            says("023E80", &["100F5902FFC10187"]),
+            says("3002002", &["212F026324680701", "2208AA0000000000"]),
+        ];
+        let mut elm = elm(script, can());
+        elm.manual_flow_control = true;
+        assert_eq!(
+            elm.request(&[0x19, 0x02, 0xAF]).unwrap(),
+            bytes("5902FFC101872F02632468070108AA")
+        );
+        elm.transport.assert_finished();
+    }
+
+    fn obdlink(script: Script, bus: Bus) -> Elm<ScriptedTransport> {
+        let mut elm = elm(script, bus);
+        elm.stn = Stn::parse("STN1110 v4.2.0");
+        elm.mask_fault_reads = false;
+        elm
+    }
+
+    #[test]
+    fn detects_an_obdlink() {
+        let script = vec![
+            says("STI", &["STN1110 v4.2.0"]),
+            says("STDI", &["OBDLink SX r4.2"]),
+        ];
+        let mut elm = elm(script, Bus::None);
+        elm.identity = "ELM327 v1.4b".into();
+        elm.detect_stn().unwrap();
+        assert_eq!(elm.identity(), "OBDLink SX r4.2 (STN1110 v4.2.0)");
+        assert!(elm.stn_isotp());
+        // The full fault list comes through.
+        assert!(!elm.mask_fault_reads);
+        elm.transport.assert_finished();
+    }
+
+    #[test]
+    fn leaves_plain_elms_and_old_stn_firmware_as_they_are() {
+        let mut clone = elm(vec![says("STI", &["?"])], Bus::None);
+        clone.identity = "ELM327 v1.5".into();
+        clone.detect_stn().unwrap();
+        assert_eq!(
+            (clone.identity(), clone.stn.is_none()),
+            ("ELM327 v1.5", true)
+        );
+        assert!(clone.mask_fault_reads);
+
+        let script = vec![says("STI", &["STN1110 v3.3.1"]), says("STDI", &["?"])];
+        let mut old = elm(script, Bus::None);
+        old.identity = "ELM327 v1.3a".into();
+        old.detect_stn().unwrap();
+        assert_eq!(old.identity(), "ELM327 v1.3a (STN1110 v3.3.1)");
+        assert!(!old.stn_isotp());
+        assert!(old.mask_fault_reads);
+    }
+
+    #[test]
+    fn reads_stn_chips() {
+        let stn2 = Stn::parse("STN2255 v5.10.3").unwrap();
+        assert_eq!(stn2, Stn::parse("  STN2255 v5.10.3  ").unwrap());
+        assert!(stn2.isotp);
+        assert!(Stn::parse("ELM327 v1.5").is_none());
+        assert!(Stn::parse("STN1110").is_none());
+    }
+
+    fn stn_can_setup() -> Script {
+        oks(&[
+            "AT WS",
+            "AT E1",
+            "AT S0",
+            "AT H0",
+            "AT L0",
+            "AT AL",
+            "AT CAF0",
+            "AT CAF1",
+            "STCSEGR 1",
+            "STCSEGT 1",
+            "AT CFC1",
+            "AT SH 745",
+            "AT FC SH 745",
+            "AT FC SD 30 00 00",
+            "AT FC SM 1",
+            "AT ST FF",
+            "AT AT 0",
+            "AT SP 6",
+            "AT CAF1",
+            "AT S0",
+            "AT AL",
+            "AT AT 1",
+            "AT CRA 765",
+            "STCFCPA 745, 765",
+        ])
+    }
+
+    #[test]
+    fn connects_an_obdlink_doing_iso_tp_itself() {
+        let mut elm = obdlink(stn_can_setup(), Bus::None);
+        elm.connect_can("745", "765", CanBitRate::Kbps500).unwrap();
+        assert!(elm.stn_isotp());
+        elm.transport.assert_finished();
+    }
+
+    /// The plain ELM327 CAN setup after the chip refused `refused`.
+    fn plain_after(refused: &str) -> Script {
+        let mut script = stn_can_setup();
+        let at = script
+            .iter()
+            .position(|(sent, _)| sent.trim() == refused)
+            .unwrap();
+        script.truncate(at);
+        script.push(says(refused, &["?"]));
+        script.extend(stn_can_setup().into_iter().skip(at + 1));
+        script.extend(oks(&[
+            "AT WS",
+            "AT E1",
+            "AT S0",
+            "AT H0",
+            "AT L0",
+            "AT AL",
+            "AT CAF0",
+            "AT CAF0",
+            "AT CFC1",
+            "AT SH 745",
+            "AT FC SH 745",
+            "AT FC SD 30 00 00",
+            "AT FC SM 1",
+            "AT ST FF",
+            "AT AT 0",
+            "AT SP 6",
+            "AT CAF0",
+            "AT S0",
+            "AT AL",
+            "AT AT 1",
+            "AT CRA 765",
+        ]));
+        script
+    }
+
+    #[test]
+    fn connects_as_a_plain_elm_when_the_chip_refuses_iso_tp() {
+        let mut elm = obdlink(plain_after("STCSEGR 1"), Bus::None);
+        elm.connect_can("745", "765", CanBitRate::Kbps500).unwrap();
+        assert!(!elm.stn_isotp());
+        assert!(elm.mask_fault_reads);
+        elm.transport.assert_finished();
+    }
+
+    #[test]
+    fn requests_through_the_stn_chip() {
+        let script = vec![
+            says("STPX D:22F1A0,R:1", &["62F1A0A5"]),
+            // A multi-frame reply comes joined, the full fault list unmasked.
+            says("STPX D:1902FF,R:1", &["5902FFC10187"]),
+            says("STPX D:2101,R:1", &["NO DATA"]),
+        ];
+        let mut elm = obdlink(script, can());
+        assert_eq!(
+            elm.request(&[0x22, 0xF1, 0xA0]).unwrap(),
+            [0x62, 0xF1, 0xA0, 0xA5]
+        );
+        assert_eq!(
+            elm.request(&[0x19, 0x02, 0xFF]).unwrap(),
+            bytes("5902FFC10187")
+        );
+        assert!(matches!(elm.request(&[0x21, 0x01]), Err(Error::Adapter(m)) if m == "NO DATA"));
+        elm.transport.assert_finished();
+    }
+
+    #[test]
+    fn sends_long_requests_by_length_to_the_stn_chip() {
+        let payload: Vec<u8> = [vec![0x2E, 0x01], vec![0xAB; 298]].concat();
+        let data = hex::upper(&payload);
+        let script = vec![
+            ("STPX L:300,R:1\r".into(), "STPX L:300,R:1\rDATA>".into()),
+            says(&data, &["6E01"]),
+        ];
+        let mut elm = obdlink(script, can());
+        assert_eq!(elm.request(&payload).unwrap(), [0x6E, 0x01]);
+        elm.transport.assert_finished();
+    }
+
+    #[test]
+    fn waits_for_the_reply_after_response_pending_on_an_stn_chip() {
+        let script = vec![
+            says("STPX D:1902FF,R:1", &["7F1978"]),
+            says("STPX D:3E80,R:1", &["NO DATA"]),
+            says("STPX D:3E80,R:1", &["7F3E12"]),
+            says("STPX D:3E80,R:1", &["5902FFC10187"]),
+        ];
+        let mut elm = obdlink(script, can());
+        assert_eq!(
+            elm.request(&[0x19, 0x02, 0xFF]).unwrap(),
+            bytes("5902FFC10187")
+        );
+        elm.transport.assert_finished();
+    }
+
+    #[test]
+    fn falls_back_to_plain_elm_requests_when_the_chip_refuses_stpx() {
+        let mut script = vec![says("STPX D:22F1A0,R:1", &["?"])];
+        // Reconnected without the chip's ISO-TP, the request goes again.
+        script.extend(oks(&[
+            "AT WS",
+            "AT E1",
+            "AT S0",
+            "AT H0",
+            "AT L0",
+            "AT AL",
+            "AT CAF0",
+            "AT CAF0",
+            "AT CFC1",
+            "AT SH 745",
+            "AT FC SH 745",
+            "AT FC SD 30 00 00",
+            "AT FC SM 1",
+            "AT ST FF",
+            "AT AT 0",
+            "AT SP 6",
+            "AT CAF0",
+            "AT S0",
+            "AT AL",
+            "AT AT 1",
+            "AT CRA 765",
+        ]));
+        script.push(says("0322F1A0", &["0462F1A0A5"]));
+        let mut elm = obdlink(script, can());
+        assert_eq!(
+            elm.request(&[0x22, 0xF1, 0xA0]).unwrap(),
+            [0x62, 0xF1, 0xA0, 0xA5]
+        );
+        assert!(!elm.stn_isotp());
+        elm.transport.assert_finished();
+    }
+
+    #[test]
+    fn waits_for_the_reply_after_response_pending_on_kline() {
+        let script = vec![
+            says("310100", &["7F 31 78"]),
+            // Listening only: the ECU's reply comes between further notices.
+            ("AT MA\r".into(), "AT MA\r7F 31 78\r71 01 00 2A\r".into()),
+            (" ".into(), "STOPPED\r\r>".into()),
+        ];
+        let mut elm = elm(script, kline());
+        assert_eq!(
+            elm.request(&[0x31, 0x01, 0x00]).unwrap(),
+            [0x71, 0x01, 0x00, 0x2A]
+        );
+        elm.transport.assert_finished();
+    }
+
+    #[test]
+    fn gives_up_on_a_silent_kline_ecu() {
+        let script = vec![
+            says("310100", &["7F 31 78"]),
+            ("AT MA\r".into(), "AT MA\r".into()),
+            (" ".into(), "\rSTOPPED\r\r>".into()),
+        ];
+        let mut elm = elm(script, kline());
+        assert_eq!(
+            elm.request(&[0x31, 0x01, 0x00]).unwrap(),
+            [0x7F, 0x31, 0x78]
+        );
+        elm.transport.assert_finished();
+    }
+
+    #[test]
+    fn sends_multi_frame_request_over_can() {
+        let script = vec![
+            says("100A2EF190414243", &["300000"]),
+            says("2144454647", &["036EF190"]),
+        ];
+        let mut elm = elm(script, can());
+        let write = bytes("2EF19041424344454647");
+        assert_eq!(elm.request(&write).unwrap(), [0x6E, 0xF1, 0x90]);
+        elm.transport.assert_finished();
+    }
+
+    fn long_reply_cfs() -> [&'static str; 4] {
+        [
+            "2105060708090A0B",
+            "220C0D0E0F101112",
+            "2313141516171819",
+            "241A1B1C1D1E1F20",
+        ]
+    }
+
+    fn long_reply() -> Vec<u8> {
+        [vec![0x61, 0xA0], (1..=30).collect()].concat()
+    }
+
+    #[test]
+    fn falls_back_to_manual_flow_control_on_frame_errors() {
+        let script = vec![
+            says(
+                "0221A0",
+                &["102061A001020304", "2105060708090A0B", "230C0D0E0F101112"],
+            ),
+            ok("AT CFC0"),
+            says("0221A01", &["102061A001020304"]),
+            says("3004004", &long_reply_cfs()),
+            // Manual flow control stays on.
+            says("0221A01", &["102061A001020304"]),
+            says("3004004", &long_reply_cfs()),
+        ];
+        let mut elm = elm(script, can());
+        assert_eq!(elm.request(&[0x21, 0xA0]).unwrap(), long_reply());
+        assert_eq!(elm.request(&[0x21, 0xA0]).unwrap(), long_reply());
+        elm.transport.assert_finished();
+    }
+
+    #[test]
+    fn falls_back_on_buffer_full() {
+        let script = vec![
+            says("0221A0", &["102061A001020304", "BUFFER FULL"]),
+            ok("AT CFC0"),
+            says("0221A01", &["102061A001020304"]),
+            says("3004004", &long_reply_cfs()[..2]),
+            says("3002002", &long_reply_cfs()[2..]),
+        ];
+        let mut elm = elm(script, can());
+        assert_eq!(elm.request(&[0x21, 0xA0]).unwrap(), long_reply());
+        elm.transport.assert_finished();
+    }
+
+    #[test]
+    fn manual_flow_control_paces_multi_frame_requests() {
+        // 18 bytes: a first frame and two consecutive frames.
+        let write = bytes("2E0101AABBCCDDEEFF00112233445566");
+        let frames = ["10102E0101AABBCC", "21DDEEFF00112233", "22445566"];
+        let script = vec![
+            // No round trips measured yet, so the shortest timeout.
+            ok("ATST01"),
+            ok("ATAT1"),
+            says(frames[0], &["300800"]),
+            // Block size 8: the next frame goes without waiting...
+            ok("AT R0"),
+            (format!("{}\r", frames[1]), format!("{}\r>", frames[1])),
+            // ...and the last waits for the reply.
+            ok("AT R1"),
+            ok("ATSTFF"),
+            ok("ATAT1"),
+            says(&format!("{}1", frames[2]), &["036E0101"]),
+        ];
+        let mut elm = elm(script, can());
+        elm.manual_flow_control = true;
+        assert_eq!(elm.request(&write).unwrap(), [0x6E, 0x01, 0x01]);
+        elm.transport.assert_finished();
+    }
+
+    #[test]
+    fn stops_asking_for_frames_that_never_come() {
+        let script = vec![
+            says("0221A01", &["102061A001020304"]),
+            says("3004004", &["CAN ERROR"]),
+        ];
+        let mut elm = elm(script, can());
+        elm.manual_flow_control = true;
+        assert!(matches!(elm.request(&[0x21, 0xA0]), Err(Error::Frames(_))));
+    }
+
+    #[test]
+    fn reads_faults_with_mask_af() {
+        let script = vec![says("031902AF", &["035902AF"])];
+        let mut elm = elm(script, can());
+        elm.request(&[0x19, 0x02, 0xFF]).unwrap();
+        elm.transport.assert_finished();
+    }
+
+    #[test]
+    fn keeps_the_session_alive() {
+        let script = vec![
+            says("0210C0", &["0250C0"]),
+            says("0210C0", &["0250C0"]),
+            says("022101", &["0461010203"]),
+        ];
+        let mut elm = elm(script, can());
+        assert_eq!(elm.start_session(&[0x10, 0xC0]).unwrap(), [0x50, 0xC0]);
+        elm.keep_alive = Duration::ZERO;
+        thread::sleep(Duration::from_millis(2));
+        assert_eq!(
+            elm.request(&[0x21, 0x01]).unwrap(),
+            [0x61, 0x01, 0x02, 0x03]
+        );
+        elm.transport.assert_finished();
+    }
+
+    #[test]
+    fn needs_a_connection_and_a_prompt() {
+        let mut idle = elm(vec![], Bus::None);
+        assert!(matches!(
+            idle.request(&[0x3E, 0x00]),
+            Err(Error::NotConnected)
+        ));
+        let script = vec![("023E00\r".to_owned(), "023E00\r".to_owned())];
+        let mut silent = elm(script, can());
+        assert!(matches!(
+            silent.request(&[0x3E, 0x00]),
+            Err(Error::Timeout(_))
+        ));
+    }
+
+    fn kline_setup() -> Script {
+        oks(&[
+            "AT WS",
+            "AT E1",
+            "AT S1",
+            "AT L1",
+            "AT D1",
+            "AT SH 81 7A F1",
+            "AT SW 96",
+            "AT WM 81 7A F1 3E",
+            "AT IB10",
+            "AT ST FF",
+        ])
+    }
+
+    #[test]
+    fn connects_to_kline_ecu_with_fast_init() {
+        let mut script = kline_setup();
+        script.extend(oks(&["AT AT 0", "AT SP 5"]));
+        script.extend([
+            says("AT FI", &["BUS INIT: OK"]),
+            ok("AT AT 1"),
+            says("81", &["C1 EF 8F"]),
+        ]);
+        let mut elm = elm(script, Bus::None);
+        elm.connect_kline("7a", KLineInit::Fast).unwrap();
+        elm.transport.assert_finished();
+    }
+
+    #[test]
+    fn slow_init_falls_back_to_fast_init() {
+        let mut ok_script = kline_setup();
+        ok_script.extend([
+            ok("AT AT 0"),
+            ok("AT SP 4"),
+            says("AT SI", &["BUS INIT: ...OK"]),
+        ]);
+        ok_script.extend([ok("AT AT 1"), says("81", &["C1 EF 8F"])]);
+        let mut slow = elm(ok_script, Bus::None);
+        slow.connect_kline("7A", KLineInit::Slow).unwrap();
+        slow.transport.assert_finished();
+
+        let mut fallback = kline_setup();
+        fallback.extend([
+            ok("AT AT 0"),
+            ok("AT SP 4"),
+            says("AT SI", &["BUS INIT: ...ERROR"]),
+        ]);
+        fallback.extend([
+            ok("AT SP 5"),
+            says("AT FI", &["BUS INIT: OK"]),
+            ok("AT AT 1"),
+        ]);
+        fallback.push(says("81", &["C1 EF 8F"]));
+        let mut slow = elm(fallback, Bus::None);
+        slow.connect_kline("7A", KLineInit::Slow).unwrap();
+        slow.transport.assert_finished();
+    }
+
+    #[test]
+    fn connects_to_iso9141_ecu() {
+        let mut script = kline_setup();
+        script.extend(oks(&["AT SP 3", "AT AT 0"]));
+        script.extend([says("AT SI", &["BUS INIT: ...OK"]), ok("AT AT 1")]);
+        let mut elm = elm(script, Bus::None);
+        elm.connect_kline("7A", KLineInit::Iso9141).unwrap();
+        elm.transport.assert_finished();
+    }
+
+    #[test]
+    fn requests_over_kline() {
+        let script = vec![
+            says("21A0", &["BUS INIT: ...OK", "61 A0 01 02"]),
+            says("3101", &["7F 31 78", "71 01 00"]),
+            says("21A1", &["NO DATA"]),
+        ];
+        let mut elm = elm(script, kline());
+        assert_eq!(
+            elm.request(&[0x21, 0xA0]).unwrap(),
+            [0x61, 0xA0, 0x01, 0x02]
+        );
+        assert_eq!(elm.request(&[0x31, 0x01]).unwrap(), [0x71, 0x01, 0x00]);
+        assert!(matches!(elm.request(&[0x21, 0xA1]), Err(Error::Adapter(m)) if m == "NO DATA"));
+        elm.transport.assert_finished();
+    }
+
+    #[test]
+    fn opens_a_wifi_adapter() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let adapter = thread::spawn(move || {
+            let (mut connection, _) = listener.accept().unwrap();
+            // ATZ, ATI, then the STN probe a plain ELM327 doesn't know.
+            for answer in ["\r\rELM327 v2.1\r\r>", "\rELM327 v2.1\r\r>", "\r?\r\r>"] {
+                let mut command = Vec::new();
+                let mut byte = [0];
+                while connection.read(&mut byte).unwrap() == 1 && byte[0] != b'\r' {
+                    command.push(byte[0]);
+                }
+                connection.write_all(&command).unwrap();
+                connection.write_all(answer.as_bytes()).unwrap();
+            }
+        });
+        let elm = Elm::open_tcp(&address).unwrap();
+        assert_eq!(elm.identity(), "ELM327 v2.1");
+        adapter.join().unwrap();
+    }
+
+    #[test]
+    fn missing_serial_port_fails_at_once() {
+        let started = Instant::now();
+        let result = Elm::open_serial("diagally-no-such-port", 38400);
+        assert!(matches!(result, Err(Error::Io(_))));
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn sending_timeout_follows_ddt4all() {
+        let mut elm = elm(vec![], can());
+        assert_eq!(elm.sending_timeout(3), 1, "no round trips yet: 4 ms");
+        elm.response_time = Duration::from_millis(50);
+        assert_eq!(elm.sending_timeout(3), 25, "twice 50 ms");
+        elm.response_time = Duration::from_secs(1);
+        assert_eq!(elm.sending_timeout(3), 75, "at most 300 ms");
+        assert_eq!(elm.sending_timeout(100), 7, "4700 / 100 - 16 = 31 ms");
+    }
+}

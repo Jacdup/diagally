@@ -1,0 +1,18 @@
+[package]
+name = "diagally"
+description = "diagally desktop app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+diag = { path = "../../crates/diag" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+systems = { path = "../../crates/systems" }
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"

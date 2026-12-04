@@ -2,22 +2,38 @@
 
 Diagnostics for Renault and Nissan vehicles through an ELM327-compatible adapter, with a deliberately minimal interface.
 
-**Status:** early development. Nothing is usable yet.
+**Status:** early development. Not yet tried on a car.
 
-## Build
+## Run
 
-Needs stable Rust (MSVC toolchain on Windows).
+Needs stable Rust (MSVC toolchain on Windows) and Node.js LTS.
+
+```sh
+cd app
+npm install
+npm run tauri dev
+```
+
+Choose **Demo** as the connection to try diagally without an adapter or a car: a simulated vehicle answers from your `ecu.zip`.
+
+## Test
 
 ```sh
 cargo test --workspace
 ```
 
+`crates/diag/tests/real_database.rs` explains the extra checks against a real `ecu.zip` and ddt4all's session logs, which aren't in the repository. [docs/hardware-validation.md](docs/hardware-validation.md) is the checklist for trying diagally on a car.
+
+## System diagnostics
+
+**Diagnostics** checks a whole system, such as air conditioning, across the car's ECUs and names the first step that fails. Systems are JSON files, so adding one needs no code: see [docs/systems.md](docs/systems.md).
+
 ## ECU database
 
-No ECU definitions ship with diagally. Supply your own `ecu.zip`, the same file ddt4all uses.
+No ECU definitions ship with diagally. Supply your own: ddt4all's `ecu.zip`, or DDT2000's data archive (a zip with an `ecus` folder of XML files), which diagally reads as ddt4all converts it.
 
 ## Licence
 
 GPL-3.0-or-later; see [LICENSE](LICENSE).
 
-diagally is a Rust rewrite of [ddt4all](https://github.com/cedricp/ddt4all) (GPL-3.0) and ports its protocol and database logic. Parts of ddt4all's ELM327 handling come from the pyren project.
+diagally is a Rust rewrite of [ddt4all](https://github.com/cedricp/ddt4all) (GPL-3.0) and ports its protocol and database logic. Parts of ddt4all's ELM327 handling come from the [pyren](https://gitlab.com/py_ren/pyren) project, which states no licence: as of December 2026 neither of its branches has a licence file or statement, and GitLab records none for it. Its terms for that code need settling before a release. What isn't ported yet, and where diagally deliberately differs, is listed in [docs/not-ported.md](docs/not-ported.md).

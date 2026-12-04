@@ -1,0 +1,1403 @@
+# Real ELM327 exchanges recorded by ddt4all, replayed by diagally's ELM driver
+# (src/elm/replay.rs). Built by tools/elm_traces.py; see its docstring for the format.
+
+#> case init identifies
+#> init = ELM327 v1.5
+> [07:42:06.290] Request: ATZ
+< [0.801] Response: ATZ
+
+
+ELM327 v1.5
+
+>
+> [07:42:07.092] Request: ATI
+< [0.011] Response: ATI
+ELM327 v1.5
+
+>
+
+#> case connect 11-bit 250k
+#> connect can 744 764 250
+> [08:13:06.316] Request: AT WS
+< [0.012] Response: AT WS
+
+
+ELM327 v1.5
+
+>
+> [08:13:06.329] Request: AT E1
+< [0.008] Response: AT E1
+OK
+
+>
+> [08:13:06.337] Request: AT S0
+< [0.009] Response: AT S0
+OK
+
+>
+> [08:13:06.346] Request: AT H0
+< [0.009] Response: AT H0
+OK
+
+>
+> [08:13:06.355] Request: AT L0
+< [0.009] Response: AT L0
+OK
+
+>
+> [08:13:06.364] Request: AT AL
+< [0.009] Response: AT AL
+OK
+
+>
+> [08:13:06.373] Request: AT CAF0
+< [0.009] Response: AT CAF0
+OK
+
+>
+> [08:13:06.383] Request: AT CAF0
+< [0.009] Response: AT CAF0
+OK
+
+>
+> [08:13:06.392] Request: AT CFC1
+< [0.009] Response: AT CFC1
+OK
+
+>
+> [08:13:06.401] Request: AT SH 744
+< [0.011] Response: AT SH 744
+OK
+
+>
+> [08:13:06.413] Request: AT FC SH 744
+< [0.011] Response: AT FC SH 744
+OK
+
+>
+> [08:13:06.424] Request: AT FC SD 30 00 00
+< [0.012] Response: AT FC SD 30 00 00
+OK
+
+>
+> [08:13:06.436] Request: AT FC SM 1
+< [0.011] Response: AT FC SM 1
+OK
+
+>
+> [08:13:06.447] Request: AT ST FF
+< [0.01] Response: AT ST FF
+OK
+
+>
+> [08:13:06.457] Request: AT AT 0
+< [0.009] Response: AT AT 0
+OK
+
+>
+> [08:13:06.466] Request: AT SP 8
+< [0.032] Response: AT SP 8
+OK
+
+>
+> [08:13:06.499] Request: AT CAF0
+< [0.009] Response: AT CAF0
+OK
+
+>
+> [08:13:06.508] Request: AT S0
+< [0.01] Response: AT S0
+OK
+
+>
+> [08:13:06.518] Request: AT AL
+< [0.009] Response: AT AL
+OK
+
+>
+> [08:13:06.527] Request: AT AT 1
+< [0.009] Response: AT AT 1
+OK
+
+>
+> [08:13:06.536] Request: AT CRA 764
+< [0.011] Response: AT CRA 764
+OK
+
+>
+
+#> case request auto 0 reply frames CAN ERROR
+#> connected can 744 764 250
+#> request 3E00 = error Adapter
+> [08:13:07.705] Request: 023E00
+< [0.02] Response: 023E00
+CAN ERROR
+
+>
+
+#> case request auto 1 reply frames negative
+#> connected can 744 764 250
+#> request 1003 = 7F1012
+> [08:18:12.501] Request: 021003
+< [1.053] Response: 021003
+037F101200000000
+
+>
+
+#> case request auto 4-7 reply frames
+#> connected can 744 764 250
+#> request 2180 = 6180373636315209303337373338345266240A90030602010088
+> [08:18:15.128] Request: 022180
+< [1.064] Response: 022180
+101A618037363631
+2152093033373733
+2238345266240A90
+2303060201008800
+
+>
+
+#> case request auto 0 reply frames NO DATA
+#> connected can 740 760 500
+#> request 3E00 = error Adapter
+> [08:18:20.685] Request: 023E00
+< [1.053] Response: 023E00
+NO DATA
+
+>
+
+#> case request auto 1 reply frames
+#> connected can 713 733 500
+#> request 22F1A0 = 62F1A0A5
+> [08:18:39.912] Request: 0322F1A0
+< [1.052] Response: 0322F1A0
+0462F1A0A5FFFFFF
+
+>
+
+#> case request auto 2-3 reply frames
+#> connected can 713 733 500
+#> request 22F194 = 62F19432383530343332323452
+> [08:18:42.018] Request: 0322F194
+< [0.073] Response: 0322F194
+100D62F194323835
+2130343332323452
+
+>
+
+#> case request auto 8+ reply frames
+#> connected can 18DA92F1 18DAF192 500
+#> request 22F18A = 62F18A436F6E74696E656E74616C5F31202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020
+> [08:18:55.329] Request: 0322F18A
+< [0.085] Response: 0322F18A
+104362F18A436F6E
+2174696E656E7461
+226C5F3120202020
+2320202020202020
+2420202020202020
+2520202020202020
+2620202020202020
+2720202020202020
+2820202020202020
+292020202020FFFF
+
+>
+
+#> case scan finds 21 80 record
+#> scan can 1E = ["11", "E359", "3034", "3030"]
+> [08:20:11.329] Request: AT WS
+< [0.012] Response: AT WS
+
+
+ELM327 v1.5
+
+>
+> [08:20:11.341] Request: AT E1
+< [0.008] Response: AT E1
+OK
+
+>
+> [08:20:11.349] Request: AT S0
+< [0.008] Response: AT S0
+OK
+
+>
+> [08:20:11.358] Request: AT H0
+< [0.009] Response: AT H0
+OK
+
+>
+> [08:20:11.367] Request: AT L0
+< [0.008] Response: AT L0
+OK
+
+>
+> [08:20:11.376] Request: AT AL
+< [0.009] Response: AT AL
+OK
+
+>
+> [08:20:11.385] Request: AT CAF0
+< [0.01] Response: AT CAF0
+OK
+
+>
+> [08:20:11.394] Request: AT CAF0
+< [0.01] Response: AT CAF0
+OK
+
+>
+> [08:20:11.404] Request: AT CFC1
+< [0.009] Response: AT CFC1
+OK
+
+>
+> [08:20:11.414] Request: AT SH 748
+< [0.01] Response: AT SH 748
+OK
+
+>
+> [08:20:11.424] Request: AT FC SH 748
+< [0.011] Response: AT FC SH 748
+OK
+
+>
+> [08:20:11.436] Request: AT FC SD 30 00 00
+< [0.012] Response: AT FC SD 30 00 00
+OK
+
+>
+> [08:20:11.448] Request: AT FC SM 1
+< [0.01] Response: AT FC SM 1
+OK
+
+>
+> [08:20:11.458] Request: AT ST FF
+< [0.01] Response: AT ST FF
+OK
+
+>
+> [08:20:11.467] Request: AT AT 0
+< [0.009] Response: AT AT 0
+OK
+
+>
+> [08:20:11.477] Request: AT SP 6
+< [0.01] Response: AT SP 6
+OK
+
+>
+> [08:20:11.487] Request: AT CAF0
+< [0.01] Response: AT CAF0
+OK
+
+>
+> [08:20:11.497] Request: AT S0
+< [0.01] Response: AT S0
+OK
+
+>
+> [08:20:11.507] Request: AT AL
+< [0.009] Response: AT AL
+OK
+
+>
+> [08:20:11.516] Request: AT AT 1
+< [0.009] Response: AT AT 1
+OK
+
+>
+> [08:20:11.525] Request: AT CRA 768
+< [0.01] Response: AT CRA 768
+OK
+
+>
+> [08:20:11.535] Request: 021003
+< [1.064] Response: 021003
+037F101200000000
+
+>
+> [08:20:12.599] Request: 0210C0
+< [1.069] Response: 0210C0
+0250C00000000000
+
+>
+> [08:20:13.669] Request: 022180
+< [0.129] Response: 022180
+101A618031393534
+21520B4533353938
+2231375230343030
+2330300101008800
+
+>
+> [08:20:13.840] Request: 021081
+< [0.089] Response: 021081
+0250810000000000
+
+>
+
+#> case connect 11-bit 500k
+#> connect can 745 765 500
+> [08:20:30.789] Request: AT WS
+< [0.012] Response: AT WS
+
+
+
+ELM327 v1.5
+
+>
+> [08:20:30.801] Request: AT E1
+< [0.008] Response: AT E1
+OK
+
+>
+> [08:20:30.809] Request: AT S0
+< [0.009] Response: AT S0
+OK
+
+>
+> [08:20:30.818] Request: AT H0
+< [0.009] Response: AT H0
+OK
+
+>
+> [08:20:30.827] Request: AT L0
+< [0.009] Response: AT L0
+OK
+
+>
+> [08:20:30.836] Request: AT AL
+< [0.009] Response: AT AL
+OK
+
+>
+> [08:20:30.845] Request: AT CAF0
+< [0.009] Response: AT CAF0
+OK
+
+>
+> [08:20:30.854] Request: AT CAF0
+< [0.009] Response: AT CAF0
+OK
+
+>
+> [08:20:30.863] Request: AT CFC1
+< [0.009] Response: AT CFC1
+OK
+
+>
+> [08:20:30.872] Request: AT SH 745
+< [0.01] Response: AT SH 745
+OK
+
+>
+> [08:20:30.882] Request: AT FC SH 745
+< [0.011] Response: AT FC SH 745
+OK
+
+>
+> [08:20:30.894] Request: AT FC SD 30 00 00
+< [0.012] Response: AT FC SD 30 00 00
+OK
+
+>
+> [08:20:30.906] Request: AT FC SM 1
+< [0.011] Response: AT FC SM 1
+OK
+
+>
+> [08:20:30.917] Request: AT ST FF
+< [0.009] Response: AT ST FF
+OK
+
+>
+> [08:20:30.926] Request: AT AT 0
+< [0.009] Response: AT AT 0
+OK
+
+>
+> [08:20:30.935] Request: AT SP 6
+< [0.01] Response: AT SP 6
+OK
+
+>
+> [08:20:30.945] Request: AT CAF0
+< [0.01] Response: AT CAF0
+OK
+
+>
+> [08:20:30.956] Request: AT S0
+< [0.009] Response: AT S0
+OK
+
+>
+> [08:20:30.965] Request: AT AL
+< [0.01] Response: AT AL
+OK
+
+>
+> [08:20:30.975] Request: AT AT 1
+< [0.009] Response: AT AT 1
+OK
+
+>
+> [08:20:30.984] Request: AT CRA 765
+< [0.011] Response: AT CRA 765
+OK
+
+>
+
+#> case request auto 0 reply frames timeout
+#> connected can 752 772 250
+#> request 3E00 = error Timeout
+> [08:26:08.322] Request: 023E00
+< [5.001] Response: 023E00
+TIMEOUT
+
+#> case init gets no answer
+#> init = error NotElm
+> [08:26:20.653] Request: ATZ
+< [5.001] Response: TIMEOUT
+> [08:26:25.655] Request: ATI
+< [2.001] Response: TIMEOUT
+> [08:26:27.656] Request: AT@1
+< [2.001] Response: TIMEOUT
+
+#> case scan finds nothing
+#> scan can E1 = none
+> [11:56:47.478] Request: AT WS
+< [0.012] Response: AT WS
+
+
+ELM327 v1.5
+
+>
+> [11:56:47.490] Request: AT E1
+< [0.008] Response: AT E1
+OK
+
+>
+> [11:56:47.499] Request: AT S0
+< [0.009] Response: AT S0
+OK
+
+>
+> [11:56:47.508] Request: AT H0
+< [0.009] Response: AT H0
+OK
+
+>
+> [11:56:47.516] Request: AT L0
+< [0.009] Response: AT L0
+OK
+
+>
+> [11:56:47.525] Request: AT AL
+< [0.01] Response: AT AL
+OK
+
+>
+> [11:56:47.535] Request: AT CAF0
+< [0.01] Response: AT CAF0
+OK
+
+>
+> [11:56:47.545] Request: AT CAF0
+< [0.009] Response: AT CAF0
+OK
+
+>
+> [11:56:47.554] Request: AT CFC1
+< [0.009] Response: AT CFC1
+OK
+
+>
+> [11:56:47.564] Request: AT SH 7E6
+< [0.01] Response: AT SH 7E6
+OK
+
+>
+> [11:56:47.574] Request: AT FC SH 7E6
+< [0.011] Response: AT FC SH 7E6
+OK
+
+>
+> [11:56:47.585] Request: AT FC SD 30 00 00
+< [0.013] Response: AT FC SD 30 00 00
+OK
+
+>
+> [11:56:47.598] Request: AT FC SM 1
+< [0.011] Response: AT FC SM 1
+OK
+
+>
+> [11:56:47.610] Request: AT ST FF
+< [0.011] Response: AT ST FF
+OK
+
+>
+> [11:56:47.620] Request: AT AT 0
+< [0.009] Response: AT AT 0
+OK
+
+>
+> [11:56:47.630] Request: AT SP 6
+< [0.032] Response: AT SP 6
+OK
+
+>
+> [11:56:47.662] Request: AT CAF0
+< [0.009] Response: AT CAF0
+OK
+
+>
+> [11:56:47.671] Request: AT S0
+< [0.009] Response: AT S0
+OK
+
+>
+> [11:56:47.681] Request: AT AL
+< [0.01] Response: AT AL
+OK
+
+>
+> [11:56:47.690] Request: AT AT 1
+< [0.01] Response: AT AT 1
+OK
+
+>
+> [11:56:47.700] Request: AT CRA 7EE
+< [0.01] Response: AT CRA 7EE
+OK
+
+>
+> [11:56:47.711] Request: 021003
+< [1.052] Response: 021003
+NO DATA
+
+>
+> [11:56:48.763] Request: 0210C0
+< [1.051] Response: 0210C0
+NO DATA
+
+>
+
+#> case scan finds UDS
+#> scan can 27 = ["12", "LEAR", "C40", "418 "]
+> [11:57:10.930] Request: AT WS
+< [0.013] Response: AT WS
+
+
+ELM327 v1.5
+
+>
+> [11:57:10.944] Request: AT E1
+< [0.009] Response: AT E1
+OK
+
+>
+> [11:57:10.953] Request: AT S0
+< [0.009] Response: AT S0
+OK
+
+>
+> [11:57:10.963] Request: AT H0
+< [0.01] Response: AT H0
+OK
+
+>
+> [11:57:10.973] Request: AT L0
+< [0.009] Response: AT L0
+OK
+
+>
+> [11:57:10.982] Request: AT AL
+< [0.009] Response: AT AL
+OK
+
+>
+> [11:57:10.991] Request: AT CAF0
+< [0.011] Response: AT CAF0
+OK
+
+>
+> [11:57:11.002] Request: AT CAF0
+< [0.01] Response: AT CAF0
+OK
+
+>
+> [11:57:11.011] Request: AT CFC1
+< [0.009] Response: AT CFC1
+OK
+
+>
+> [11:57:11.021] Request: AT SH 74D
+< [0.011] Response: AT SH 74D
+OK
+
+>
+> [11:57:11.032] Request: AT FC SH 74D
+< [0.01] Response: AT FC SH 74D
+OK
+
+>
+> [11:57:11.042] Request: AT FC SD 30 00 00
+< [0.012] Response: AT FC SD 30 00 00
+OK
+
+>
+> [11:57:11.054] Request: AT FC SM 1
+< [0.01] Response: AT FC SM 1
+OK
+
+>
+> [11:57:11.064] Request: AT ST FF
+< [0.01] Response: AT ST FF
+OK
+
+>
+> [11:57:11.074] Request: AT AT 0
+< [0.01] Response: AT AT 0
+OK
+
+>
+> [11:57:11.084] Request: AT SP 6
+< [0.032] Response: AT SP 6
+OK
+
+>
+> [11:57:11.116] Request: AT CAF0
+< [0.01] Response: AT CAF0
+OK
+
+>
+> [11:57:11.126] Request: AT S0
+< [0.009] Response: AT S0
+OK
+
+>
+> [11:57:11.136] Request: AT AL
+< [0.009] Response: AT AL
+OK
+
+>
+> [11:57:11.145] Request: AT AT 1
+< [0.009] Response: AT AT 1
+OK
+
+>
+> [11:57:11.155] Request: AT CRA 76D
+< [0.01] Response: AT CRA 76D
+OK
+
+>
+> [11:57:11.164] Request: 021003
+< [1.073] Response: 021003
+065003003201F400
+
+>
+> [11:57:12.237] Request: 0322F1A0
+< [1.069] Response: 0322F1A0
+0462F1A00C01F400
+
+>
+> [11:57:13.307] Request: 0322F18A
+< [1.068] Response: 0322F18A
+0762F18A4C454152
+
+>
+> [11:57:14.376] Request: 0322F194
+< [1.067] Response: 0322F194
+0762F19443343020
+
+>
+> [11:57:15.444] Request: 0322F195
+< [0.09] Response: 0322F195
+0762F19534313820
+
+>
+> [11:57:15.591] Request: 021001
+< [0.086] Response: 021001
+065001003201F420
+
+>
+
+#> case connect 29-bit 250k
+#> connect can 18DA15F1 18DAF115 250
+> [12:40:18.735] Request: AT WS
+< [0.012] Response: AT WS
+
+
+ELM327 v1.5
+
+>
+> [12:40:18.746] Request: AT E1
+< [0.008] Response: AT E1
+OK
+
+>
+> [12:40:18.755] Request: AT S0
+< [0.008] Response: AT S0
+OK
+
+>
+> [12:40:18.763] Request: AT H0
+< [0.009] Response: AT H0
+OK
+
+>
+> [12:40:18.772] Request: AT L0
+< [0.009] Response: AT L0
+OK
+
+>
+> [12:40:18.781] Request: AT AL
+< [0.008] Response: AT AL
+OK
+
+>
+> [12:40:18.790] Request: AT CAF0
+< [0.009] Response: AT CAF0
+OK
+
+>
+> [12:40:18.799] Request: AT CAF0
+< [0.01] Response: AT CAF0
+OK
+
+>
+> [12:40:18.809] Request: AT CFC1
+< [0.009] Response: AT CFC1
+OK
+
+>
+> [12:40:18.818] Request: AT CP 18
+< [0.009] Response: AT CP 18
+OK
+
+>
+> [12:40:18.827] Request: AT SH DA15F1
+< [0.01] Response: AT SH DA15F1
+OK
+
+>
+> [12:40:18.837] Request: AT FC SH 18DA15F1
+< [0.013] Response: AT FC SH 18DA15F1
+OK
+
+>
+> [12:40:18.851] Request: AT FC SD 30 00 00
+< [0.012] Response: AT FC SD 30 00 00
+OK
+
+>
+> [12:40:18.863] Request: AT FC SM 1
+< [0.01] Response: AT FC SM 1
+OK
+
+>
+> [12:40:18.873] Request: AT ST FF
+< [0.01] Response: AT ST FF
+OK
+
+>
+> [12:40:18.883] Request: AT AT 0
+< [0.01] Response: AT AT 0
+OK
+
+>
+> [12:40:18.892] Request: AT SP 9
+< [0.033] Response: AT SP 9
+OK
+
+>
+> [12:40:18.926] Request: AT CAF0
+< [0.009] Response: AT CAF0
+OK
+
+>
+> [12:40:18.935] Request: AT S0
+< [0.01] Response: AT S0
+OK
+
+>
+> [12:40:18.945] Request: AT AL
+< [0.008] Response: AT AL
+OK
+
+>
+> [12:40:18.954] Request: AT AT 1
+< [0.01] Response: AT AT 1
+OK
+
+>
+> [12:40:18.964] Request: AT CRA 18DAF115
+< [0.011] Response: AT CRA 18DAF115
+OK
+
+>
+
+#> case connect 29-bit 500k
+#> connect can 18DA15F1 18DAF115 500
+> [12:42:10.495] Request: AT WS
+< [0.012] Response: AT WS
+
+
+ELM327 v1.5
+
+>
+> [12:42:10.507] Request: AT E1
+< [0.008] Response: AT E1
+OK
+
+>
+> [12:42:10.515] Request: AT S0
+< [0.008] Response: AT S0
+OK
+
+>
+> [12:42:10.524] Request: AT H0
+< [0.009] Response: AT H0
+OK
+
+>
+> [12:42:10.533] Request: AT L0
+< [0.009] Response: AT L0
+OK
+
+>
+> [12:42:10.542] Request: AT AL
+< [0.009] Response: AT AL
+OK
+
+>
+> [12:42:10.551] Request: AT CAF0
+< [0.009] Response: AT CAF0
+OK
+
+>
+> [12:42:10.561] Request: AT CAF0
+< [0.009] Response: AT CAF0
+OK
+
+>
+> [12:42:10.570] Request: AT CFC1
+< [0.01] Response: AT CFC1
+OK
+
+>
+> [12:42:10.580] Request: AT CP 18
+< [0.009] Response: AT CP 18
+OK
+
+>
+> [12:42:10.589] Request: AT SH DA15F1
+< [0.011] Response: AT SH DA15F1
+OK
+
+>
+> [12:42:10.601] Request: AT FC SH 18DA15F1
+< [0.012] Response: AT FC SH 18DA15F1
+OK
+
+>
+> [12:42:10.613] Request: AT FC SD 30 00 00
+< [0.012] Response: AT FC SD 30 00 00
+OK
+
+>
+> [12:42:10.625] Request: AT FC SM 1
+< [0.01] Response: AT FC SM 1
+OK
+
+>
+> [12:42:10.635] Request: AT ST FF
+< [0.009] Response: AT ST FF
+OK
+
+>
+> [12:42:10.644] Request: AT AT 0
+< [0.009] Response: AT AT 0
+OK
+
+>
+> [12:42:10.653] Request: AT SP 7
+< [0.033] Response: AT SP 7
+OK
+
+>
+> [12:42:10.686] Request: AT CAF0
+< [0.01] Response: AT CAF0
+OK
+
+>
+> [12:42:10.697] Request: AT S0
+< [0.01] Response: AT S0
+OK
+
+>
+> [12:42:10.707] Request: AT AL
+< [0.009] Response: AT AL
+OK
+
+>
+> [12:42:10.716] Request: AT AT 1
+< [0.009] Response: AT AT 1
+OK
+
+>
+> [12:42:10.726] Request: AT CRA 18DAF115
+< [0.012] Response: AT CRA 18DAF115
+OK
+
+>
+
+#> case iso auto 1 reply frames
+#> connected kline
+#> request 3E00 = 7E00
+> [13:16:09.724] Request: 3E00
+< [0.219] Response: 3E00
+
+7E 00 
+
+
+
+>
+
+#> case request auto 8+ reply frames pending
+#> connected can 7B7 7BA 500
+#> request 22F18A = 62F18A424F5343482033202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020
+> [13:20:53.105] Request: 0322F18A
+< [1.117] Response: 0322F18A
+037F227800000000
+104362F18A424F53
+2143482033202020
+2220202020202020
+2320202020202020
+2420202020202020
+2520202020202020
+2620202020202020
+2720202020202020
+2820202020202020
+2920202020200000
+
+>
+
+#> case request auto 2-3 reply frames pending
+#> connected can 744 764 500
+#> request 2E420001 = 6E4200
+> [13:42:03.977] Request: 042E420001
+< [0.157] Response: 042E420001
+037F2E78FFFFFFFF
+036E4200FFFFFFFF
+
+>
+
+#> case iso auto 1 reply frames negative
+#> connected kline
+#> request 3E = 7F3E13
+> [10:30:29.089] Request: 3E
+< [0.222] Response: 3E
+
+7F 3E 13 
+
+
+
+>
+
+#> case request fallback 8+ reply frames BUFFER FULL
+#> connected can 745 765 500
+#> unmasked
+#> request 1902FF = 5902B9950414109510141095111410951214109513141095141410952012109520141095321528955012109550141095301828953118289562241095622310956024A895F031205A607B105A8268105A727A105A8054105A8055105A8368105A8468105A8568105A737A105A747A105A757A1095F108105A8655105A8696105A861C10923A9210923A96109266961092668110950501109571011095281810952819109529181095291910A0BD1210A0BD1410A0BD9610A0BE1110A0BE1510923A6710
+> [10:48:08.645] Request: 031902FF
+< [0.119] Response: 031902FF
+10C35902B9950414
+2110951014109511
+2214109512141095
+2313141095141410
+2495201210952014
+2510953215289550
+2612109550141095
+2730182895311828
+2895622410956223
+2910956024A895F0
+2A31205A607B105A
+2B8268105A727A10
+2C5A8054105A8055
+2D105A8368105A84
+2E68105A8568105A
+2F737A105A747A10
+205A757A1095F108
+21105A8655105A
+BUFFER FULL
+
+>
+> [10:48:08.764] Request: AT CFC0
+< [0.009] Response: AT CFC0
+OK
+
+>
+> [10:48:08.773] Request: 031902FF1
+< [0.043] Response: 031902FF1
+10C35902B9950414
+
+>
+> [10:48:08.816] Request: 3007007
+< [0.04] Response: 3007007
+2110951014109511
+2214109512141095
+2313141095141410
+2495201210952014
+2510953215289550
+2612109550141095
+2730182895311828
+
+>
+> [10:48:08.857] Request: 3007007
+< [0.04] Response: 3007007
+2895622410956223
+2910956024A895F0
+2A31205A607B105A
+2B8268105A727A10
+2C5A8054105A8055
+2D105A8368105A84
+2E68105A8568105A
+
+>
+> [10:48:08.898] Request: 3007007
+< [0.043] Response: 3007007
+2F737A105A747A10
+205A757A1095F108
+21105A8655105A86
+2296105A861C1092
+233A9210923A9610
+2492669610926681
+2510950501109571
+
+>
+> [10:48:08.940] Request: 3006006
+< [0.035] Response: 3006006
+2601109528181095
+2728191095291810
+2895291910A0BD12
+2910A0BD1410A0BD
+2A9610A0BE1110A0
+2BBE1510923A6710
+
+>
+
+#> case request manual 4-7 reply frames
+#> connected can 745 765 500 manual
+#> request 2101 = 6101044004400440008004400440038003800380008003BC00
+> [10:48:08.981] Request: 0221011
+< [0.036] Response: 0221011
+1019610104400440
+
+>
+> [10:48:09.017] Request: 3003003
+< [0.023] Response: 3003003
+2104400080044004
+2240038003800380
+23008003BC000380
+
+>
+
+#> case request manual 1 reply frames negative
+#> connected can 745 765 500 manual
+#> request 3E00 = 7F3E12
+> [10:48:09.040] Request: 023E001
+< [0.036] Response: 023E001
+037F3E12BC000380
+
+>
+
+#> case request manual 8+ reply frames
+#> connected can 745 765 500 manual
+#> request 2165 = 6165000A141E23282D323C6464645F5F5F5F3C3C000A141E23282D323C696969646464643C3C000A141E23282D323C6E6E6E696969693C3C000A141E23282D323C000000000000000000000A141E23282D323C0000000000000000000708083409600A8C0BB80DAC0FA0138817703A98
+> [10:48:09.077] Request: 0221651
+< [0.039] Response: 0221651
+10706165000A141E
+
+>
+> [10:48:09.116] Request: 3007007
+< [0.041] Response: 3007007
+2123282D323C6464
+22645F5F5F5F3C3C
+23000A141E23282D
+24323C6969696464
+2564643C3C000A14
+261E23282D323C6E
+276E6E696969693C
+
+>
+> [10:48:09.157] Request: 3007007
+< [0.041] Response: 3007007
+283C000A141E2328
+292D323C00000000
+2A0000000000000A
+2B141E23282D323C
+2C00000000000000
+2D00000708083409
+2E600A8C0BB80DAC
+
+>
+> [10:48:09.198] Request: 3002002
+< [0.017] Response: 3002002
+2F0FA0138817703A
+2098A0138817703A
+
+>
+
+#> case request manual 1 reply frames
+#> connected can 745 765 500 manual
+#> request 2163 = 616340
+> [10:48:09.454] Request: 0221631
+< [0.043] Response: 0221631
+03616340B873006E
+
+>
+
+#> case request manual 2-3 reply frames
+#> connected can 745 765 500 manual
+#> request 2114 = 61140000000000000000000000000000
+> [10:48:09.576] Request: 0221141
+< [0.04] Response: 0221141
+1010611400000000
+
+>
+> [10:48:09.616] Request: 3002002
+< [0.019] Response: 3002002
+2100000000000000
+2200000000000000
+
+>
+
+#> case connect 11-bit 250k after fallback
+#> manual
+#> connect can 743 763 250
+> [10:48:09.636] Request: AT WS
+< [0.013] Response: AT WS
+
+
+ELM327 v1.5
+
+>
+> [10:48:09.649] Request: AT E1
+< [0.009] Response: AT E1
+OK
+
+>
+> [10:48:09.658] Request: AT S0
+< [0.01] Response: AT S0
+OK
+
+>
+> [10:48:09.668] Request: AT H0
+< [0.009] Response: AT H0
+OK
+
+>
+> [10:48:09.677] Request: AT L0
+< [0.008] Response: AT L0
+OK
+
+>
+> [10:48:09.685] Request: AT AL
+< [0.009] Response: AT AL
+OK
+
+>
+> [10:48:09.694] Request: AT CAF0
+< [0.01] Response: AT CAF0
+OK
+
+>
+> [10:48:09.704] Request: AT CAF0
+< [0.01] Response: AT CAF0
+OK
+
+>
+> [10:48:09.713] Request: AT CFC0
+< [0.01] Response: AT CFC0
+OK
+
+>
+> [10:48:09.724] Request: AT SH 743
+< [0.01] Response: AT SH 743
+OK
+
+>
+> [10:48:09.734] Request: AT FC SH 743
+< [0.012] Response: AT FC SH 743
+OK
+
+>
+> [10:48:09.746] Request: AT FC SD 30 00 00
+< [0.012] Response: AT FC SD 30 00 00
+OK
+
+>
+> [10:48:09.758] Request: AT FC SM 1
+< [0.01] Response: AT FC SM 1
+OK
+
+>
+> [10:48:09.768] Request: AT ST FF
+< [0.01] Response: AT ST FF
+OK
+
+>
+> [10:48:09.778] Request: AT AT 0
+< [0.01] Response: AT AT 0
+OK
+
+>
+> [10:48:09.788] Request: AT SP 8
+< [0.033] Response: AT SP 8
+OK
+
+>
+> [10:48:09.821] Request: AT CAF0
+< [0.011] Response: AT CAF0
+OK
+
+>
+> [10:48:09.831] Request: AT S0
+< [0.009] Response: AT S0
+OK
+
+>
+> [10:48:09.841] Request: AT AL
+< [0.01] Response: AT AL
+OK
+
+>
+> [10:48:09.851] Request: AT AT 1
+< [0.01] Response: AT AT 1
+OK
+
+>
+> [10:48:09.861] Request: AT CRA 763
+< [0.01] Response: AT CRA 763
+OK
+
+>
+
+#> case connect 11-bit 500k after fallback
+#> manual
+#> connect can 745 765 500
+> [10:48:10.124] Request: AT WS
+< [0.014] Response: AT WS
+
+
+ELM327 v1.5
+
+>
+> [10:48:10.138] Request: AT E1
+< [0.01] Response: AT E1
+OK
+
+>
+> [10:48:10.147] Request: AT S0
+< [0.009] Response: AT S0
+OK
+
+>
+> [10:48:10.157] Request: AT H0
+< [0.009] Response: AT H0
+OK
+
+>
+> [10:48:10.166] Request: AT L0
+< [0.009] Response: AT L0
+OK
+
+>
+> [10:48:10.175] Request: AT AL
+< [0.01] Response: AT AL
+OK
+
+>
+> [10:48:10.185] Request: AT CAF0
+< [0.009] Response: AT CAF0
+OK
+
+>
+> [10:48:10.194] Request: AT CAF0
+< [0.009] Response: AT CAF0
+OK
+
+>
+> [10:48:10.203] Request: AT CFC0
+< [0.01] Response: AT CFC0
+OK
+
+>
+> [10:48:10.213] Request: AT SH 745
+< [0.01] Response: AT SH 745
+OK
+
+>
+> [10:48:10.223] Request: AT FC SH 745
+< [0.011] Response: AT FC SH 745
+OK
+
+>
+> [10:48:10.234] Request: AT FC SD 30 00 00
+< [0.012] Response: AT FC SD 30 00 00
+OK
+
+>
+> [10:48:10.246] Request: AT FC SM 1
+< [0.01] Response: AT FC SM 1
+OK
+
+>
+> [10:48:10.256] Request: AT ST FF
+< [0.009] Response: AT ST FF
+OK
+
+>
+> [10:48:10.266] Request: AT AT 0
+< [0.01] Response: AT AT 0
+OK
+
+>
+> [10:48:10.276] Request: AT SP 6
+< [0.033] Response: AT SP 6
+OK
+
+>
+> [10:48:10.309] Request: AT CAF0
+< [0.009] Response: AT CAF0
+OK
+
+>
+> [10:48:10.318] Request: AT S0
+< [0.01] Response: AT S0
+OK
+
+>
+> [10:48:10.328] Request: AT AL
+< [0.009] Response: AT AL
+OK
+
+>
+> [10:48:10.337] Request: AT AT 1
+< [0.009] Response: AT AT 1
+OK
+
+>
+> [10:48:10.346] Request: AT CRA 765
+< [0.01] Response: AT CRA 765
+OK
+
+>
+
+#> case request auto 1 reply frames timeout
+#> connected can 744 764 500
+#> request 22400A = 62400A0270
+> [16:57:49.496] Request: 0322400A
+< [5.002] Response: 0322400A
+0562400A0270FFFF
+TIMEOUT

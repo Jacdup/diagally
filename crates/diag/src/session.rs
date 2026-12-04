@@ -1,0 +1,1041 @@
+//! A diagnostic session: scanning the vehicle for ECUs, then working with one ECU's
+//! screens and faults. Port of ddt4all's `ecu_scanner.py` and of the request
+//! handling in `param_widget.py`.
+
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::io::{Read, Seek};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+use crate::db::{
+    Addressing, AutoIdent, Button, Database, EcuEntry, EcuFile, EncodeError, Fault, Match, Obd,
+    Protocol, Screen,
+};
+use crate::elm::{self, CanBitRate, Elm, KLineInit};
+use crate::hex;
+use crate::proto::NegativeResponse;
+use crate::transport::Transport;
+
+/// Services allowed outside Expert mode, as in ddt4all: sessions, reads, fault
+/// reads and clears, tester present. Everything else can change the ECU.
+const SAFE_SERVICES: [u8; 10] = [0x10, 0x12, 0x14, 0x17, 0x19, 0x1A, 0x21, 0x22, 0x23, 0x3E];
+const AFTER_SALES: [u8; 2] = [0x10, 0xC0];
+const UDS_TESTER_PRESENT: [u8; 2] = [0x3E, 0x00];
+/// UDS default session, where UDS ECUs must take fault requests.
+const DEFAULT_SESSION: [u8; 2] = [0x10, 0x01];
+/// The only services definitions are tested with: reads, which change nothing.
+const READS: [u8; 2] = [0x21, 0x22];
+/// The CAN speed scans look for ECUs at, as in ddt4all, and so the speed every
+/// ECU found is reached at.
+const SCAN_RATE: CanBitRate = CanBitRate::Kbps500;
+/// ddt4all waits this long before clearing faults.
+const CLEAR_DELAY: Duration = Duration::from_millis(500);
+/// Requests that reprogram an ECU, which commands typed by the user may not start:
+/// the programming sessions (UDS 10 02, KWP2000 10 85), and the data transfers
+/// (34 to 37).
+const PROGRAMMING_SESSIONS: [u8; 2] = [0x02, 0x85];
+const TRANSFERS: [u8; 4] = [0x34, 0x35, 0x36, 0x37];
+
+/// What a session needs from an adapter: `Elm` provides it; tests and a
+/// simulator can stand in.
+pub trait Adapter {
+    fn connect_can(
+        &mut self,
+        request_id: &str,
+        response_id: &str,
+        rate: CanBitRate,
+    ) -> Result<(), elm::Error>;
+    fn connect_kline(&mut self, address: &str, init: KLineInit) -> Result<(), elm::Error>;
+    fn start_session(&mut self, request: &[u8]) -> Result<Vec<u8>, elm::Error>;
+    fn request(&mut self, payload: &[u8]) -> Result<Vec<u8>, elm::Error>;
+}
+
+impl<T: Transport> Adapter for Elm<T> {
+    fn connect_can(
+        &mut self,
+        request_id: &str,
+        response_id: &str,
+        rate: CanBitRate,
+    ) -> Result<(), elm::Error> {
+        Elm::connect_can(self, request_id, response_id, rate)
+    }
+
+    fn connect_kline(&mut self, address: &str, init: KLineInit) -> Result<(), elm::Error> {
+        Elm::connect_kline(self, address, init)
+    }
+
+    fn start_session(&mut self, request: &[u8]) -> Result<Vec<u8>, elm::Error> {
+        Elm::start_session(self, request)
+    }
+
+    fn request(&mut self, payload: &[u8]) -> Result<Vec<u8>, elm::Error> {
+        Elm::request(self, payload)
+    }
+}
+
+/// So an app can pick the adapter at run time.
+impl<A: Adapter + ?Sized> Adapter for Box<A> {
+    fn connect_can(
+        &mut self,
+        request_id: &str,
+        response_id: &str,
+        rate: CanBitRate,
+    ) -> Result<(), elm::Error> {
+        (**self).connect_can(request_id, response_id, rate)
+    }
+
+    fn connect_kline(&mut self, address: &str, init: KLineInit) -> Result<(), elm::Error> {
+        (**self).connect_kline(address, init)
+    }
+
+    fn start_session(&mut self, request: &[u8]) -> Result<Vec<u8>, elm::Error> {
+        (**self).start_session(request)
+    }
+
+    fn request(&mut self, payload: &[u8]) -> Result<Vec<u8>, elm::Error> {
+        (**self).request(payload)
+    }
+}
+
+#[derive(Debug)]
+pub enum Error {
+    Adapter(elm::Error),
+    /// The ECU refused the request.
+    Refused(NegativeResponse),
+    /// A request for this service could change the ECU; it needs Expert mode.
+    Blocked(u8),
+    /// The ECU file has nothing for this, e.g. no fault-reading request.
+    Missing(String),
+    Encode(EncodeError),
+    /// The ECU's fault reply couldn't be split into faults.
+    Undecodable,
+    Unsupported(String),
+    NoEcuOpen,
+    /// Stopped on request.
+    Cancelled,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Adapter(e) => e.fmt(f),
+            Self::Refused(negative) => write!(f, "the ECU refused: {negative}"),
+            Self::Blocked(service) => {
+                write!(
+                    f,
+                    "service {service:02X} can change the ECU; turn on Expert mode to send it"
+                )
+            }
+            Self::Missing(what) => write!(f, "the ECU file has no {what}"),
+            Self::Encode(e) => e.fmt(f),
+            Self::Undecodable => f.write_str("the fault list couldn't be read"),
+            Self::Unsupported(what) => write!(f, "{what} is not supported"),
+            Self::NoEcuOpen => f.write_str("no ECU open"),
+            Self::Cancelled => f.write_str("cancelled"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<elm::Error> for Error {
+    fn from(e: elm::Error) -> Self {
+        Self::Adapter(e)
+    }
+}
+
+impl From<EncodeError> for Error {
+    fn from(e: EncodeError) -> Self {
+        Self::Encode(e)
+    }
+}
+
+/// An ECU that answered a scan. Saved with a car, to open it again unscanned.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Found {
+    /// Diagnostic address, hex.
+    pub address: String,
+    /// `Can` or `Kwp2000` (K-line).
+    pub bus: Protocol,
+    /// What it reported about itself.
+    pub ident: AutoIdent,
+    /// Href of its definition in the database, if one fits.
+    pub definition: Option<(String, Match)>,
+}
+
+/// One request's decoded outputs, or why there are none.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct RequestValues {
+    /// Display value per data name; `None` where there is none.
+    pub values: BTreeMap<String, Option<String>>,
+    pub problem: Option<String>,
+}
+
+/// What a closest-match search reports progress on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    /// Definitions read from the database.
+    Reading,
+    /// Distinct commands sent to the ECUs, or ruled out because no definition
+    /// left to test reads them.
+    Testing,
+}
+
+/// The definitions to test on one ECU. They share most of their reads, so each
+/// distinct command is sent once.
+#[derive(Default)]
+struct Candidates {
+    /// How the definitions reach the ECU: connection and session.
+    links: Distinct<(Obd, Vec<u8>)>,
+    /// Each request with the link it is sent over.
+    commands: Distinct<(usize, Vec<u8>)>,
+    definitions: Vec<Candidate>,
+}
+
+/// A definition to test: its link, and its reads as commands with the reply
+/// length each needs.
+struct Candidate {
+    href: String,
+    link: usize,
+    reads: Vec<(usize, usize)>,
+}
+
+impl Candidates {
+    /// Adds `file`, unless it has no reads.
+    fn add(&mut self, href: &str, file: &EcuFile) {
+        let reads: Vec<(Vec<u8>, usize)> = file
+            .requests
+            .iter()
+            .filter(|request| request.inputs.is_empty() && !request.outputs.is_empty())
+            .filter_map(|request| {
+                Some((hex::parse(&request.sent_bytes)?, file.response_len(request)))
+            })
+            .filter(|(bytes, _)| bytes.first().is_some_and(|service| READS.contains(service)))
+            .collect();
+        if reads.is_empty() {
+            return;
+        }
+        let session = screens_session(&diagnostic_sessions(file));
+        let link = self.links.add((file.obd.clone(), session));
+        let reads = reads
+            .into_iter()
+            .map(|(request, len)| (self.commands.add((link, request)), len))
+            .collect();
+        self.definitions.push(Candidate {
+            href: href.to_owned(),
+            link,
+            reads,
+        });
+    }
+}
+
+/// Values in the order first added, each kept once.
+struct Distinct<T> {
+    values: Vec<T>,
+    index: BTreeMap<T, usize>,
+}
+
+impl<T> Default for Distinct<T> {
+    fn default() -> Self {
+        Self {
+            values: Vec::new(),
+            index: BTreeMap::new(),
+        }
+    }
+}
+
+impl<T: Ord + Clone> Distinct<T> {
+    /// The value's index, adding it if it is new.
+    fn add(&mut self, value: T) -> usize {
+        if let Some(&index) = self.index.get(&value) {
+            return index;
+        }
+        self.values.push(value.clone());
+        self.index.insert(value, self.values.len() - 1);
+        self.values.len() - 1
+    }
+}
+
+struct OpenEcu {
+    file: EcuFile,
+    sessions: Vec<(String, Vec<u8>)>,
+    session: Vec<u8>,
+    active_session: Option<Vec<u8>>,
+    tester_present: Vec<u8>,
+}
+
+pub struct Session<A> {
+    adapter: A,
+    /// Allows requests that can change the ECU: writes, routines, resets.
+    pub expert: bool,
+    ecu: Option<OpenEcu>,
+}
+
+impl<A: Adapter> Session<A> {
+    pub fn new(adapter: A) -> Self {
+        Self {
+            adapter,
+            expert: false,
+            ecu: None,
+        }
+    }
+
+    /// Carries on over `adapter`, such as the same one opened again after it was
+    /// unplugged: reconnects to the open ECU, whose session is entered again on
+    /// the next request.
+    pub fn replace_adapter(&mut self, adapter: A) -> Result<(), Error> {
+        self.adapter = adapter;
+        let Some(ecu) = &mut self.ecu else {
+            return Ok(());
+        };
+        ecu.active_session = None;
+        let obd = ecu.file.obd.clone();
+        self.connect(&obd)
+    }
+
+    /// Looks for ECUs at every address in the database, or only those fitted to
+    /// vehicle `project`: CAN first, then K-line. `progress` gets the number of
+    /// addresses tried, their total, and the ECU found at the last one.
+    pub fn scan<R>(
+        &mut self,
+        db: &Database<R>,
+        project: Option<&str>,
+        mut progress: impl FnMut(usize, usize, Option<&Found>),
+    ) -> Result<Vec<Found>, Error> {
+        self.ecu = None;
+        let targets = scan_targets(db, project);
+        let mut found = Vec::new();
+        for (done, (bus, address)) in targets.iter().enumerate() {
+            let ident = match bus {
+                Protocol::Can => self.identify_on_can(address)?,
+                _ => self.identify_on_kline(address)?,
+            };
+            let ecu = ident.map(|ident| Found {
+                address: address.clone(),
+                bus: *bus,
+                definition: db
+                    .identify(*bus, &ident)
+                    .map(|(href, how)| (href.to_owned(), how)),
+                ident,
+            });
+            progress(done + 1, targets.len(), ecu.as_ref());
+            found.extend(ecu);
+        }
+        Ok(found)
+    }
+
+    /// For each ECU in `found` that wasn't identified exactly, tests the database's
+    /// definitions for its address and bus, and keeps the one whose reads it
+    /// answers best. Tries the likeliest first and stops at one it answers in
+    /// full. Sends only reads, even in Expert mode. `progress` gets the stage, what
+    /// is done of it and its total. Setting `cancel` stops with
+    /// [`Error::Cancelled`]: the ECUs searched in full keep their match.
+    pub fn find_closest<R: Read + Seek>(
+        &mut self,
+        db: &mut Database<R>,
+        found: &mut [Found],
+        project: Option<&str>,
+        cancel: &AtomicBool,
+        mut progress: impl FnMut(Stage, usize, usize),
+    ) -> Result<(), Error> {
+        self.ecu = None;
+        let targets: Vec<(usize, Vec<String>)> = found
+            .iter()
+            .enumerate()
+            .filter(|(_, ecu)| matches!(ecu.definition, None | Some((_, Match::Closest))))
+            .map(|(at, ecu)| (at, candidates(db, ecu, project)))
+            .collect();
+        let total = targets.iter().map(|(_, hrefs)| hrefs.len()).sum();
+        let mut done = 0;
+        let mut searches = Vec::new();
+        for (at, hrefs) in targets {
+            let mut candidates = Candidates::default();
+            for href in hrefs {
+                stop_if(cancel)?;
+                // Definitions that can't be read are skipped: opening one says why.
+                if let Ok(file) = db.ecu_file(&href) {
+                    candidates.add(&href, &file);
+                }
+                done += 1;
+                progress(Stage::Reading, done, total);
+            }
+            searches.push((at, candidates));
+        }
+        let total = searches.iter().map(|(_, c)| c.commands.values.len()).sum();
+        let mut done = 0;
+        for (at, candidates) in searches {
+            let best = self.best_definition(&candidates, cancel, |checked| {
+                progress(Stage::Testing, done + checked, total)
+            })?;
+            done += candidates.commands.values.len();
+            progress(Stage::Testing, done, total);
+            if best.is_some() {
+                found[at].definition = best;
+            }
+        }
+        Ok(())
+    }
+
+    /// The candidate whose reads the ECU answers the largest share of, if it
+    /// answers any; the earlier one on a tie. A candidate is dropped as soon as it
+    /// can't beat the best so far. `checked` gets the number of commands sent, or
+    /// ruled out because no candidate left reads them.
+    fn best_definition(
+        &mut self,
+        candidates: &Candidates,
+        cancel: &AtomicBool,
+        mut checked: impl FnMut(usize),
+    ) -> Result<Option<(String, Match)>, Error> {
+        // The commands each candidate is the last to read.
+        let mut last_reads = vec![Vec::new(); candidates.definitions.len()];
+        let mut last = vec![0; candidates.commands.values.len()];
+        for (at, candidate) in candidates.definitions.iter().enumerate() {
+            for &(command, _) in &candidate.reads {
+                last[command] = at;
+            }
+        }
+        for (command, at) in last.into_iter().enumerate() {
+            last_reads[at].push(command);
+        }
+        // Command -> length of its positive reply, if it got one.
+        let mut replies: BTreeMap<usize, Option<usize>> = BTreeMap::new();
+        let mut ruled_out = 0;
+        let mut link = None;
+        let mut best: Option<(&str, usize, usize)> = None;
+        for (candidate, last_reads) in candidates.definitions.iter().zip(&last_reads) {
+            let total = candidate.reads.len();
+            let (best_answered, best_reads) = best.map_or((0, 1), |(_, a, r)| (a, r));
+            let beats = |answered: usize| answered * best_reads > best_answered * total;
+            let answered = 'test: {
+                let mut answered = 0;
+                for (n, &(command, len)) in candidate.reads.iter().enumerate() {
+                    if !beats(answered + total - n) {
+                        break 'test None;
+                    }
+                    let reply = match replies.get(&command) {
+                        Some(&reply) => reply,
+                        None => {
+                            stop_if(cancel)?;
+                            if link != Some(candidate.link) {
+                                link = None;
+                                let (obd, session) = &candidates.links.values[candidate.link];
+                                if !self.reach(obd, session)? {
+                                    break 'test None;
+                                }
+                                link = Some(candidate.link);
+                            }
+                            let request = &candidates.commands.values[command].1;
+                            let reply = self.probe(request)?;
+                            let reply = reply.filter(|r| echoes(request, r)).map(|r| r.len());
+                            replies.insert(command, reply);
+                            checked(replies.len() + ruled_out);
+                            reply
+                        }
+                    };
+                    if reply.is_some_and(|reply| reply >= len) {
+                        answered += 1;
+                    }
+                }
+                Some(answered)
+            };
+            let unsent = last_reads
+                .iter()
+                .filter(|c| !replies.contains_key(c))
+                .count();
+            if unsent > 0 {
+                ruled_out += unsent;
+                checked(replies.len() + ruled_out);
+            }
+            if let Some(answered) = answered.filter(|&answered| beats(answered)) {
+                best = Some((&candidate.href, answered, total));
+                if answered == total {
+                    break;
+                }
+            }
+        }
+        Ok(
+            best.map(|(href, answered, reads)| {
+                (href.to_owned(), Match::Tested { answered, reads })
+            }),
+        )
+    }
+
+    /// Connects to the ECU `obd` describes and enters `session`, if it has
+    /// sessions. False if it can't connect.
+    fn reach(&mut self, obd: &Obd, session: &[u8]) -> Result<bool, Error> {
+        match self.connect(obd) {
+            Err(Error::Adapter(elm::Error::Io(e))) => {
+                return Err(Error::Adapter(elm::Error::Io(e)));
+            }
+            Err(_) => return Ok(false),
+            Ok(()) => {}
+        }
+        if has_sessions(obd.protocol) {
+            self.opens_session(session)?;
+        }
+        Ok(true)
+    }
+
+    /// UDS identification, else the KWP2000 identification record (ddt4all
+    /// `identify_new`, `identify_old`).
+    fn identify_on_can(&mut self, address: &str) -> Result<Option<AutoIdent>, Error> {
+        let addressing = Addressing::builtin();
+        let Some((tx, rx)) = addressing
+            .can_ids(address, false)
+            .or_else(|| addressing.can_ids(address, true))
+        else {
+            return Ok(None);
+        };
+        match self.adapter.connect_can(tx, rx, SCAN_RATE) {
+            Err(elm::Error::Io(e)) => return Err(Error::Adapter(elm::Error::Io(e))),
+            Err(_) => return Ok(None),
+            Ok(()) => {}
+        }
+        if self.opens_session(&[0x10, 0x03])? {
+            let ident = self.read_uds_ident()?;
+            // Back to the default session, so the ECU doesn't disturb later requests.
+            self.probe(&[0x10, 0x01])?;
+            if ident.is_some() {
+                return Ok(ident);
+            }
+        }
+        if !self.opens_session(&AFTER_SALES)? {
+            return Ok(None);
+        }
+        let ident = self.probe(&[0x21, 0x80])?.as_deref().and_then(kwp_ident);
+        self.probe(&[0x10, 0x81])?;
+        Ok(ident)
+    }
+
+    /// Like ddt4all, only a missing supplier, garbled frames or a missing diagnostic
+    /// version end it: other silences leave that part empty.
+    fn read_uds_ident(&mut self) -> Result<Option<AutoIdent>, Error> {
+        let Some(diag) = self.lenient(&[0x22, 0xF1, 0xA0])? else {
+            return Ok(None);
+        };
+        let Some(supplier) = self.probe(&[0x22, 0xF1, 0x8A])?.filter(|r| r.len() >= 6) else {
+            return Ok(None);
+        };
+        let Some(soft) = self.lenient(&[0x22, 0xF1, 0x94])? else {
+            return Ok(None);
+        };
+        let Some(version) = self.lenient(&[0x22, 0xF1, 0x95])? else {
+            return Ok(None);
+        };
+        let Some(&diag) = diag.get(3) else {
+            return Ok(None);
+        };
+        // ddt4all's cuts: supplier up to 63 characters, software without trailing
+        // padding, version up to 16 characters.
+        let soft = soft.get(3..).unwrap_or_default();
+        let end = soft
+            .iter()
+            .rposition(|b| !matches!(b, 0x00 | 0xFF | b' '))
+            .map_or(0, |last| last + 1);
+        Ok(Some(AutoIdent {
+            diagnostic_version: diag.to_string(),
+            supplier_code: text(supplier.get(3..66).unwrap_or(&supplier[3..])),
+            soft_version: text(&soft[..end]),
+            version: text(
+                version
+                    .get(3..19)
+                    .unwrap_or(version.get(3..).unwrap_or_default()),
+            ),
+        }))
+    }
+
+    /// 5-baud init, then the KWP2000 identification record (ddt4all `scan_kwp`).
+    fn identify_on_kline(&mut self, address: &str) -> Result<Option<AutoIdent>, Error> {
+        match self.adapter.connect_kline(address, KLineInit::Slow) {
+            Err(elm::Error::Io(e)) => return Err(Error::Adapter(elm::Error::Io(e))),
+            Err(_) => return Ok(None),
+            Ok(()) => {}
+        }
+        // Like ddt4all, asks for the record whatever the session reply.
+        self.opens_session(&AFTER_SALES)?;
+        Ok(self.probe(&[0x21, 0x80])?.as_deref().and_then(kwp_ident))
+    }
+
+    fn opens_session(&mut self, request: &[u8]) -> Result<bool, Error> {
+        match self.adapter.start_session(request) {
+            Ok(reply) => Ok(reply.first() == Some(&0x50)),
+            Err(elm::Error::Io(e)) => Err(Error::Adapter(elm::Error::Io(e))),
+            Err(_) => Ok(false),
+        }
+    }
+
+    /// A scan request whose failure ddt4all ignores: the positive reply, empty for
+    /// silence or a refusal, `None` only for garbled frames.
+    fn lenient(&mut self, request: &[u8]) -> Result<Option<Vec<u8>>, Error> {
+        match self.adapter.request(request) {
+            Ok(reply) if NegativeResponse::parse(&reply).is_none() => Ok(Some(reply)),
+            Err(elm::Error::Io(e)) => Err(Error::Adapter(elm::Error::Io(e))),
+            Err(elm::Error::Frames(_)) => Ok(None),
+            Ok(_) | Err(_) => Ok(Some(Vec::new())),
+        }
+    }
+
+    /// A scan request: the positive reply, or `None` for silence or a refusal.
+    fn probe(&mut self, request: &[u8]) -> Result<Option<Vec<u8>>, Error> {
+        match self.adapter.request(request) {
+            Ok(reply) if !reply.is_empty() && NegativeResponse::parse(&reply).is_none() => {
+                Ok(Some(reply))
+            }
+            Ok(_) => Ok(None),
+            Err(elm::Error::Io(e)) => Err(Error::Adapter(elm::Error::Io(e))),
+            Err(_) => Ok(None),
+        }
+    }
+
+    /// Connects to the ECU `file` describes and opens its default diagnostic session.
+    pub fn open(&mut self, file: EcuFile) -> Result<(), Error> {
+        self.ecu = None;
+        self.connect(&file.obd)?;
+        let sessions = diagnostic_sessions(&file);
+        let session = screens_session(&sessions);
+        let tester_present = file
+            .requests
+            .iter()
+            .find(|r| {
+                let name = r.name.to_lowercase();
+                name.contains("tester") && name.contains("present")
+            })
+            .and_then(|r| hex::parse(&r.sent_bytes))
+            .unwrap_or_else(|| vec![0x3E]);
+        self.ecu = Some(OpenEcu {
+            file,
+            sessions,
+            session,
+            active_session: None,
+            tester_present,
+        });
+        self.enter_session(None)
+    }
+
+    /// Connects to the ECU `obd` describes.
+    fn connect(&mut self, obd: &Obd) -> Result<(), Error> {
+        if obd.address == "00" {
+            return Err(Error::Unsupported(
+                "an ECU file without a diagnostic address".into(),
+            ));
+        }
+        match obd.protocol {
+            Protocol::Can => {
+                // ECUs are reached at the speed scans find them at. A definition's
+                // speed (250 kbit/s for 250000 or 10400) is that of the cars it was
+                // written for: one from another model can name the wrong speed, and
+                // sending at it fills the bus with errors.
+                // shortcut: one speed for every ECU; keep each ECU's speed when scans
+                // also look at 250 kbit/s.
+                self.adapter
+                    .connect_can(&obd.send_id, &obd.recv_id, SCAN_RATE)?;
+            }
+            Protocol::Kwp2000 => {
+                let init = if obd.fastinit {
+                    KLineInit::Fast
+                } else {
+                    KLineInit::Slow
+                };
+                self.adapter.connect_kline(&obd.address, init)?;
+            }
+            Protocol::Iso8 => self
+                .adapter
+                .connect_kline(&obd.address, KLineInit::Iso9141)?,
+            Protocol::Other => return Err(Error::Unsupported("this ECU's protocol".into())),
+        }
+        Ok(())
+    }
+
+    /// The open ECU's definition.
+    pub fn ecu(&self) -> Option<&EcuFile> {
+        self.ecu.as_ref().map(|ecu| &ecu.file)
+    }
+
+    /// The open ECU's diagnostic sessions, as (name, request).
+    pub fn sessions(&self) -> &[(String, Vec<u8>)] {
+        self.ecu.as_ref().map_or(&[], |ecu| &ecu.sessions)
+    }
+
+    /// Makes `request` the session screens are read in, and enters it.
+    pub fn set_session(&mut self, request: &[u8]) -> Result<(), Error> {
+        self.open_ecu_mut()?.session = request.to_vec();
+        self.enter_session(None)
+    }
+
+    /// Sends a request typed by the user to the open ECU, and gives its reply. As
+    /// on screens, only reads go out without Expert mode, and a negative reply is
+    /// an error. A session start (10 xx) becomes the ECU's session, for screens
+    /// too; anything else is sent in that session. Programming sessions and data
+    /// transfers are refused: diagally doesn't reprogram ECUs.
+    pub fn send_command(&mut self, request: &[u8]) -> Result<Vec<u8>, Error> {
+        self.open_ecu()?;
+        match *request {
+            [] => Err(Error::Missing("request bytes".into())),
+            [0x10, kind, ..] if PROGRAMMING_SESSIONS.contains(&kind) => {
+                Err(Error::Unsupported("reprogramming".into()))
+            }
+            [service, ..] if TRANSFERS.contains(&service) => {
+                Err(Error::Unsupported("reprogramming".into()))
+            }
+            [0x10, ..] => {
+                // Through the adapter's session start, so it keeps this session alive.
+                let reply = self.adapter.start_session(request)?;
+                if let Some(negative) = NegativeResponse::parse(&reply) {
+                    return Err(Error::Refused(negative));
+                }
+                let ecu = self.open_ecu_mut()?;
+                ecu.session = request.to_vec();
+                ecu.active_session = Some(request.to_vec());
+                Ok(reply)
+            }
+            _ => {
+                self.enter_session(None)?;
+                self.send(request)
+            }
+        }
+    }
+
+    /// Keeps the ECU's session open while nothing else is sent: ddt4all sends this
+    /// every 1.5 s.
+    pub fn tester_present(&mut self) -> Result<(), Error> {
+        let ecu = self.open_ecu()?;
+        if !has_sessions(ecu.file.obd.protocol) {
+            return Ok(());
+        }
+        let request = ecu.tester_present.clone();
+        match self.send(&request) {
+            // A definition from another model can name a form this ECU refuses, such
+            // as 3E 01 to a UDS ECU: the standard one keeps its session open instead.
+            Err(Error::Refused(negative))
+                if negative.code == 0x12 && request != UDS_TESTER_PRESENT =>
+            {
+                self.open_ecu_mut()?.tester_present = UDS_TESTER_PRESENT.to_vec();
+                self.tester_present()
+            }
+            Err(Error::Refused(_)) => Ok(()),
+            result => result.map(drop),
+        }
+    }
+
+    /// Sends a screen's opening requests, each after its delay.
+    pub fn open_screen(&mut self, screen: &Screen) -> Result<(), Error> {
+        self.enter_session(None)?;
+        for send in &screen.presend {
+            let request = self.request_bytes(&send.request, &BTreeMap::new())?;
+            thread::sleep(delay(&send.delay));
+            self.send(&request)?;
+        }
+        Ok(())
+    }
+
+    /// Reads everything a screen displays, sending each of its requests once.
+    /// Requests sent only on demand are skipped.
+    pub fn read_screen(
+        &mut self,
+        screen: &Screen,
+    ) -> Result<BTreeMap<String, RequestValues>, Error> {
+        self.enter_session(None)?;
+        let names: BTreeSet<&str> = screen.displays.iter().map(|d| d.request.as_str()).collect();
+        let mut read = BTreeMap::new();
+        for name in names {
+            let file = &self.open_ecu()?.file;
+            let Some(request) = file.request(name) else {
+                let problem = Some("not in the ECU file".to_owned());
+                read.insert(
+                    name.to_owned(),
+                    RequestValues {
+                        values: BTreeMap::new(),
+                        problem,
+                    },
+                );
+                continue;
+            };
+            if request.manual_send {
+                continue;
+            }
+            let bytes = file.build_request(request, &[]);
+            let reply = bytes
+                .map_err(Error::from)
+                .and_then(|bytes| self.send(&bytes));
+            read.insert(name.to_owned(), self.decode(name, reply)?);
+        }
+        Ok(read)
+    }
+
+    /// Sends a button's requests in order, each after its delay, filling in the
+    /// `inputs` (data name -> value) each request takes. The UI shows the
+    /// button's messages first. Stops at the first refusal.
+    pub fn press_button(
+        &mut self,
+        button: &Button,
+        inputs: &BTreeMap<String, String>,
+    ) -> Result<BTreeMap<String, RequestValues>, Error> {
+        self.enter_session(None)?;
+        let mut replies = BTreeMap::new();
+        for send in &button.send {
+            let request = self.request_bytes(&send.request, inputs)?;
+            thread::sleep(delay(&send.delay));
+            let reply = self.send(&request)?;
+            replies.insert(send.request.clone(), self.decode(&send.request, Ok(reply))?);
+        }
+        Ok(replies)
+    }
+
+    /// Reads the ECU's faults, in the after-sales session as ddt4all does.
+    pub fn read_faults(&mut self) -> Result<Vec<Fault>, Error> {
+        let file = &self.open_ecu()?.file;
+        let request = file
+            .fault_read_request()
+            .ok_or_else(|| Error::Missing("request to read faults".into()))?;
+        let (name, bytes) = (request.name.clone(), file.build_request(request, &[])?);
+        self.enter_session(Some(&AFTER_SALES))?;
+        let reply = self.send_for_faults(&bytes)?;
+        let file = &self.open_ecu()?.file;
+        let request = file.request(&name).expect("still there");
+        file.decode_faults(request, &reply)
+            .ok_or(Error::Undecodable)
+    }
+
+    /// Clears all of the ECU's faults, in its screens' session as ddt4all does.
+    pub fn clear_faults(&mut self) -> Result<(), Error> {
+        let request = self.open_ecu()?.file.fault_clear_request()?;
+        self.enter_session(None)?;
+        thread::sleep(CLEAR_DELAY);
+        self.send_for_faults(&request).map(drop)
+    }
+
+    /// Sends a fault request. An ECU that refuses it in the current session
+    /// (codes 7E, 7F) gets it again in the default session: some UDS ECUs ignore
+    /// the after-sales session and keep their faults to the default one.
+    fn send_for_faults(&mut self, request: &[u8]) -> Result<Vec<u8>, Error> {
+        match self.send(request) {
+            Err(Error::Refused(negative)) if matches!(negative.code, 0x7E | 0x7F) => {
+                self.enter_session(Some(&DEFAULT_SESSION))?;
+                self.send(request)
+            }
+            result => result,
+        }
+    }
+
+    /// Enters `session`, or the screens' session, unless already in it. ISO 9141
+    /// ECUs have none (ddt4all `startDiagnosticSession`).
+    fn enter_session(&mut self, session: Option<&[u8]>) -> Result<(), Error> {
+        let ecu = self.open_ecu()?;
+        let wanted = session.map_or_else(|| ecu.session.clone(), <[u8]>::to_vec);
+        if !has_sessions(ecu.file.obd.protocol) || ecu.active_session.as_ref() == Some(&wanted) {
+            return Ok(());
+        }
+        // Like ddt4all, a failed session start isn't fatal: the requests will tell.
+        match self.adapter.start_session(&wanted) {
+            Err(elm::Error::Io(e)) => return Err(Error::Adapter(elm::Error::Io(e))),
+            _ => self.open_ecu_mut()?.active_session = Some(wanted),
+        }
+        Ok(())
+    }
+
+    fn request_bytes(
+        &self,
+        name: &str,
+        inputs: &BTreeMap<String, String>,
+    ) -> Result<Vec<u8>, Error> {
+        let file = &self.open_ecu()?.file;
+        let request = file
+            .request(name)
+            .ok_or_else(|| Error::Missing(format!("request {name:?}")))?;
+        let filled: Vec<(&str, &str)> = inputs
+            .iter()
+            .filter(|(data, _)| request.inputs.contains_key(*data))
+            .map(|(data, value)| (data.as_str(), value.as_str()))
+            .collect();
+        Ok(file.build_request(request, &filled)?)
+    }
+
+    fn decode(&self, name: &str, reply: Result<Vec<u8>, Error>) -> Result<RequestValues, Error> {
+        let file = &self.open_ecu()?.file;
+        let request = file.request(name).expect("looked up before sending");
+        Ok(match reply {
+            Ok(reply) => RequestValues {
+                values: file.decode_response(request, &reply),
+                problem: None,
+            },
+            Err(Error::Adapter(elm::Error::Io(e))) => {
+                return Err(Error::Adapter(elm::Error::Io(e)));
+            }
+            Err(e) => RequestValues {
+                values: request
+                    .outputs
+                    .keys()
+                    .map(|data| (data.clone(), None))
+                    .collect(),
+                problem: Some(e.to_string()),
+            },
+        })
+    }
+
+    /// Sends a request, refusing services that can change the ECU outside Expert
+    /// mode, and turning a negative reply into an error.
+    fn send(&mut self, request: &[u8]) -> Result<Vec<u8>, Error> {
+        let service = *request
+            .first()
+            .ok_or_else(|| Error::Missing("request bytes".into()))?;
+        if !self.expert && !SAFE_SERVICES.contains(&service) {
+            return Err(Error::Blocked(service));
+        }
+        let reply = self.adapter.request(request)?;
+        match NegativeResponse::parse(&reply) {
+            Some(negative) => Err(Error::Refused(negative)),
+            None => Ok(reply),
+        }
+    }
+
+    fn open_ecu(&self) -> Result<&OpenEcu, Error> {
+        self.ecu.as_ref().ok_or(Error::NoEcuOpen)
+    }
+
+    fn open_ecu_mut(&mut self) -> Result<&mut OpenEcu, Error> {
+        self.ecu.as_mut().ok_or(Error::NoEcuOpen)
+    }
+}
+
+/// The ECU's diagnostic sessions as ddt4all lists them: after-sales (10 C0), then
+/// each StartDiagnosticSession request, once per session name if it takes one.
+pub fn diagnostic_sessions(file: &EcuFile) -> Vec<(String, Vec<u8>)> {
+    let mut sessions = vec![(
+        "After sales (default) [10C0]".to_owned(),
+        AFTER_SALES.to_vec(),
+    )];
+    let mut add = |name: &str, bytes: Vec<u8>| {
+        sessions.push((format!("{name} [{}]", hex::upper(&bytes)), bytes))
+    };
+    for request in &file.requests {
+        let upper = request.name.to_uppercase();
+        if !(upper.contains("START") && upper.contains("DIAG") && upper.contains("SESSION")) {
+            continue;
+        }
+        let mut named = false;
+        for input in request.inputs.keys() {
+            let upper = input.to_uppercase();
+            if !(upper.contains("SESSION") && upper.contains("NAME")) {
+                continue;
+            }
+            let Some(data) = file.data.get(input) else {
+                continue;
+            };
+            for label in data.lists.values() {
+                if let Ok(bytes) = file.build_request(request, &[(input, label)]) {
+                    add(label, bytes);
+                    named = true;
+                }
+            }
+        }
+        if !named && let Ok(bytes) = file.build_request(request, &[]) {
+            add(&request.name, bytes);
+        }
+    }
+    sessions
+}
+
+fn has_sessions(protocol: Protocol) -> bool {
+    matches!(protocol, Protocol::Can | Protocol::Kwp2000)
+}
+
+/// The session screens are read in: extended diagnostic if the ECU has one, else
+/// after-sales.
+fn screens_session(sessions: &[(String, Vec<u8>)]) -> Vec<u8> {
+    sessions
+        .iter()
+        .find(|(name, _)| name.to_uppercase().contains("EXTENDED"))
+        .unwrap_or(&sessions[0])
+        .1
+        .clone()
+}
+
+/// [`Error::Cancelled`] once `cancel` is set.
+fn stop_if(cancel: &AtomicBool) -> Result<(), Error> {
+    if cancel.load(Ordering::Relaxed) {
+        Err(Error::Cancelled)
+    } else {
+        Ok(())
+    }
+}
+
+/// Addresses to scan: the vehicle's, or every one in the database. Addresses 00
+/// and FF are whole networks, not ECUs.
+fn scan_targets<R>(db: &Database<R>, project: Option<&str>) -> Vec<(Protocol, String)> {
+    let all = match project {
+        Some(project) => db.addresses_for_project(project),
+        None => db
+            .ecus
+            .values()
+            .map(|ecu| (ecu.protocol, ecu.address.as_str()))
+            .collect(),
+    };
+    all.into_iter()
+        .filter(|(bus, address)| {
+            matches!(bus, Protocol::Can | Protocol::Kwp2000) && !matches!(*address, "00" | "FF")
+        })
+        .map(|(bus, address)| (bus, address.to_owned()))
+        .collect()
+}
+
+/// The definitions an ECU could be, at its address and on its bus, likeliest
+/// first: its closest match, then those sharing most of its identity, then those
+/// fitted to vehicle `project`.
+pub fn candidates<R>(db: &Database<R>, ecu: &Found, project: Option<&str>) -> Vec<String> {
+    let guess = ecu.definition.as_ref().map(|(href, _)| href);
+    let mut hrefs: Vec<(&String, &EcuEntry)> = db
+        .ecus
+        .iter()
+        .filter(|(_, entry)| {
+            entry.protocol == ecu.bus && entry.address.eq_ignore_ascii_case(&ecu.address)
+        })
+        .collect();
+    hrefs.sort_by_cached_key(|&(href, entry)| {
+        let shared = entry
+            .autoidents
+            .iter()
+            .map(|known| known.shared(&ecu.ident))
+            .max();
+        let fitted = project.is_some_and(|project| entry.is_for(project));
+        Reverse((Some(href) == guess, shared, fitted))
+    });
+    hrefs.into_iter().map(|(href, _)| href.clone()).collect()
+}
+
+/// `reply` is a positive reply to `request`, echoing its identifier.
+fn echoes(request: &[u8], reply: &[u8]) -> bool {
+    reply.first() == Some(&(request[0] + 0x40)) && reply.get(1..request.len()) == request.get(1..)
+}
+
+/// ddt4all's reading of a KWP2000 identification record (`21 80` reply, `check_ecu`).
+fn kwp_ident(reply: &[u8]) -> Option<AutoIdent> {
+    let (diag, supplier, soft, version) = match reply.len() {
+        20.. => (reply[7], &reply[8..12], &reply[16..18], &reply[18..20]),
+        15.. => (reply[2], &reply[3..7], &reply[7..11], &reply[11..15]),
+        _ => return None,
+    };
+    Some(AutoIdent {
+        diagnostic_version: diag.to_string(),
+        supplier_code: text(supplier),
+        soft_version: hex::upper(soft),
+        version: hex::upper(version),
+    })
+}
+
+/// Text in an ECU reply; invalid UTF-8 is dropped, as in ddt4all.
+fn text(bytes: &[u8]) -> String {
+    bytes.utf8_chunks().map(|chunk| chunk.valid()).collect()
+}
+
+/// A layout delay in milliseconds; ddt4all's are decimal text.
+fn delay(text: &str) -> Duration {
+    Duration::from_secs_f64(text.trim().parse::<f64>().unwrap_or(0.0).max(0.0) / 1000.0)
+}
+
+#[cfg(test)]
+mod tests;
