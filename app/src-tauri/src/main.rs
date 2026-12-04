@@ -33,6 +33,9 @@ const BAUD_RATE: u32 = 38400;
 type Result<T> = std::result::Result<T, String>;
 type DiagSession = Session<Box<dyn Adapter + Send>>;
 
+/// What a command says when the adapter was lost and is back.
+const RECONNECTED: &str = "Adapter reconnected. Try again.";
+
 /// Remembered between runs. Expert mode isn't: it starts off every time.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -258,14 +261,14 @@ fn open_adapter(
 /// After the adapter's connection failed (unplugged, say), opens it again in
 /// case it is back. The message to show for `error`.
 fn recover(state: &mut State, app: &AppHandle, error: Error) -> String {
-    let Error::Adapter(elm::Error::Io(lost)) = &error else {
+    let Error::Adapter(elm::Error::Io(_)) = &error else {
         return text(error);
     };
     let reopened = open_adapter(&state.adapter, "", app)
         .and_then(|(link, _)| session(state)?.replace_adapter(link).map_err(text));
     match reopened {
-        Ok(()) => "The adapter was connected again. Try once more.".to_owned(),
-        Err(_) => format!("Lost the adapter ({lost}). Plug it back in, then try again."),
+        Ok(()) => RECONNECTED.to_owned(),
+        Err(_) => "Adapter lost. Plug it back in and try again.".to_owned(),
     }
 }
 
@@ -280,7 +283,7 @@ fn on_session<T>(
     match job(session(state)?) {
         Err(error @ Error::Adapter(elm::Error::Io(_))) => {
             let message = recover(state, app, error);
-            if reads_only && message.starts_with("The adapter was connected again") {
+            if reads_only && message == RECONNECTED {
                 job(session(state)?).map_err(text)
             } else {
                 Err(message)
@@ -520,7 +523,7 @@ async fn save_car(app: AppHandle, name: String) -> Result<Vec<String>> {
             return Err("Give the car a name".into());
         }
         if state.found.is_empty() {
-            return Err("No ECUs to save: scan the car first".into());
+            return Err("Scan the car first".into());
         }
         let mut cars = load_cars(app)?;
         cars.retain(|car| car.name != name);

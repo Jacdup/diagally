@@ -84,7 +84,7 @@ pub async fn run_macro(app: AppHandle, path: String) -> Result<()> {
     *control.key.lock().unwrap_or_else(|e| e.into_inner()) = None;
     work(app, move |state, app| {
         if !state.expert {
-            return Err("Turn on Expert mode to run macros: they can change ECUs".into());
+            return Err("Expert mode needed".into());
         }
         let file = PathBuf::from(&path);
         let folders: Vec<&Path> = file

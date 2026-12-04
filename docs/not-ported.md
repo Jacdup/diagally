@@ -106,7 +106,7 @@ Not ported:
 - **ECU files with address 00:** these are CAN message lists, not ECUs, and are refused. ddt4all shows their screens without connecting.
 
 **App**
-- **Utilities:** ddt4all's CRC calculator and DDT2000 command macros plugins are in the *Utilities* dialog, from the wrench in the top bar.
+- **Utilities:** ddt4all's plugins are in the *Utilities* menu (the wrench in the top bar), each opening in its own window, as ddt4all's do. So far: the CRC calculator and DDT2000 command macros. Closing a macro's window stops it.
 - **Command macros:**
   - The engine is ddt4all's (`plugins/cmd_macros_lib/cmd_engine.py`, from pyren3's `mod_term.py`), with the same commands and quirks.
   - Macros run in Expert mode only, and refuse reprogramming (programming sessions, transfers), like typed commands.

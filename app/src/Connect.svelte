@@ -110,9 +110,6 @@
           <Icon name="refresh" />
         </button>
       </div>
-      {#if mode === "bluetooth"}
-        <p class="muted small">{s.connect.pairFirst}</p>
-      {/if}
     </div>
   {:else if mode === "usb" || mode === "bluetooth"}
     <div class="field">

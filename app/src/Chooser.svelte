@@ -54,7 +54,6 @@
 <div class="backdrop" role="presentation" onclick={onclose}></div>
 <div class="dialog wide" role="dialog" aria-modal="true" aria-labelledby="chooser-title">
   <h2 id="chooser-title">{card ? s.chooser.titleFor(card) : s.chooser.title}</h2>
-  <p class="muted small">{card ? s.chooser.hintFor : every ? s.chooser.hintEvery : s.chooser.hint}</p>
   {#if card && identity(card.ident)}
     <p class="small">{s.chooser.reports(identity(card.ident))}</p>
   {/if}

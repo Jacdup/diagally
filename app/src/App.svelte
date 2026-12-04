@@ -1,14 +1,15 @@
 <script lang="ts">
   import { api, type Card, type EcuView, type System } from "./api";
-  import { notice, report } from "./notice.svelte";
+  import { report } from "./notice.svelte";
   import { s } from "./strings";
   import Connect from "./Connect.svelte";
   import Diagnostics from "./Diagnostics.svelte";
   import Ecu from "./Ecu.svelte";
   import Icon from "./Icon.svelte";
   import Settings from "./Settings.svelte";
-  import Utilities from "./Utilities.svelte";
   import SystemCheck from "./SystemCheck.svelte";
+  import Toast from "./Toast.svelte";
+  import { openUtility, utilities } from "./utilities";
   import Vehicle from "./Vehicle.svelte";
 
   let view = $state<"connect" | "vehicle" | "ecu" | "diagnostics">("connect");
@@ -23,6 +24,19 @@
   let expert = $state(false);
   let showSettings = $state(false);
   let showUtilities = $state(false);
+  /** Diagnostics checks the ECUs a scan matched. */
+  const diagnosable = $derived(view !== "connect" && cards.some((card) => card.matched !== "unknown"));
+
+  function diagnose() {
+    ecu = null;
+    system = null;
+    view = "diagnostics";
+  }
+
+  /** Closes the Utilities menu on a click elsewhere. */
+  function outside(event: MouseEvent) {
+    if (!(event.target as Element).closest(".menu")) showUtilities = false;
+  }
 
   function connected(identity: string, list: [string, string][], last: string) {
     adapter = identity;
@@ -56,6 +70,11 @@
   }
 </script>
 
+<svelte:window
+  onclick={outside}
+  onkeydown={(event) => event.key === "Escape" && (showUtilities = false)}
+/>
+
 <header class="bar">
   {#if view !== "connect"}
     <button class="icon" onclick={back} aria-label={s.back} title={s.back}>
@@ -63,6 +82,36 @@
     </button>
   {/if}
   <span class="brand">diagally</span>
+  <nav class="menus">
+    <button class:active={view === "diagnostics"} onclick={diagnose} disabled={!diagnosable}>
+      {s.diagnostics.title}
+    </button>
+    <div class="menu">
+      <button
+        class="icon"
+        aria-haspopup="menu"
+        aria-expanded={showUtilities}
+        aria-label={s.utilities.title}
+        title={s.utilities.title}
+        onclick={() => (showUtilities = !showUtilities)}
+      >
+        <Icon name="tools" />
+      </button>
+      {#if showUtilities}
+        <div class="menu-list" role="menu">
+          {#each utilities as utility (utility.id)}
+            <button
+              role="menuitem"
+              onclick={() => {
+                showUtilities = false;
+                openUtility(utility).catch(report);
+              }}>{utility.name}</button
+            >
+          {/each}
+        </div>
+      {/if}
+    </div>
+  </nav>
   {#if view !== "connect"}
     <span class="crumbs">
       <span>{adapter}</span>
@@ -75,15 +124,9 @@
     </span>
   {/if}
   <span class="grow"></span>
-  {#if view === "vehicle" && cards.some((card) => card.matched !== "unknown")}
-    <button onclick={() => (view = "diagnostics")}>{s.diagnostics.title}</button>
-  {/if}
   {#if expert}
     <span class="tag warn">{s.settingsPanel.expert}</span>
   {/if}
-  <button class="icon" onclick={() => (showUtilities = true)} aria-label={s.utilities.title} title={s.utilities.title}>
-    <Icon name="tools" />
-  </button>
   <button class="icon" onclick={() => (showSettings = true)} aria-label={s.settings} title={s.settings}>
     <Icon name="settings" />
   </button>
@@ -115,18 +158,7 @@
   {/if}
 </main>
 
-{#if notice.message}
-  <div class="toast" role="alert">
-    <span>{notice.message}</span>
-    <button class="icon" onclick={() => (notice.message = "")} aria-label={s.dismiss}>
-      <Icon name="close" />
-    </button>
-  </div>
-{/if}
-
-{#if showUtilities}
-  <Utilities connected={view !== "connect"} {expert} onclose={() => (showUtilities = false)} />
-{/if}
+<Toast />
 
 {#if showSettings}
   <Settings bind:expert onclose={() => (showSettings = false)} />

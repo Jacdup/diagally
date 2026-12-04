@@ -1,5 +1,11 @@
 import { mount } from "svelte";
 import App from "./App.svelte";
+import UtilityWindow from "./UtilityWindow.svelte";
+import { windowUtility } from "./utilities";
 import "./app.css";
 
-mount(App, { target: document.getElementById("app")! });
+// A utility's own window shows only that utility.
+const target = document.getElementById("app")!;
+const utility = windowUtility();
+if (utility) mount(UtilityWindow, { target, props: { utility } });
+else mount(App, { target });
