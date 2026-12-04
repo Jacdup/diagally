@@ -378,7 +378,9 @@ impl<T: Transport> Elm<T> {
         };
         let outcome = match self.bus {
             Bus::None => return Err(Error::NotConnected),
-            Bus::KLine { .. } => self.kline_request(&payload),
+            Bus::KLine { .. } => self
+                .kline_request(&payload)
+                .and_then(|reply| self.await_pending(payload[0], reply)),
             Bus::Can { .. } => self
                 .keep_session_alive()
                 .and_then(|()| self.can_request(&payload))
@@ -524,6 +526,9 @@ impl<T: Transport> Elm<T> {
     /// This keeps the adapter listening with tester presents that want no reply,
     /// until the reply comes or the ECU stays silent for `PENDING_TIMEOUT`.
     fn await_pending(&mut self, service: u8, mut reply: Vec<u8>) -> Result<Vec<u8>, Error> {
+        if is_pending(&reply) && matches!(self.bus, Bus::KLine { .. }) {
+            return Ok(self.monitor_kline()?.unwrap_or(reply));
+        }
         let mut deadline = Instant::now() + PENDING_TIMEOUT;
         while is_pending(&reply) && Instant::now() < deadline {
             if let Some(heard) = self.listen(service)? {
@@ -560,6 +565,46 @@ impl<T: Transport> Elm<T> {
             self.request_consecutive_frames(&first, &mut heard)?;
         }
         heard.reassemble(service).map(Some)
+    }
+
+    /// The reply that follows "response pending" on K-line, heard by monitoring
+    /// (AT MA). Unlike on CAN, nothing may be sent meanwhile: on the single wire it
+    /// could collide with the ECU's reply. ELM327s from v2.1 wait by themselves on
+    /// KWP2000; clones and ddt4all don't. Gives up after `PENDING_TIMEOUT` of
+    /// silence, counted again from each further "response pending".
+    fn monitor_kline(&mut self) -> Result<Option<Vec<u8>>, Error> {
+        let (sent_at, started) = (SystemTime::now(), Instant::now());
+        self.transport.write(b"AT MA\r")?;
+        let (mut text, mut heard, mut last_heard) = (String::new(), None, Instant::now());
+        while let Some(wait) = PENDING_TIMEOUT.checked_sub(last_heard.elapsed()) {
+            let line = self.transport.read_until(b'\r', wait)?;
+            text.push_str(&String::from_utf8_lossy(&line));
+            // Each message is a line; a read that ends without one timed out.
+            let Some(message) = line.strip_suffix(b"\r") else {
+                break;
+            };
+            let Some(message) =
+                hex::parse(&String::from_utf8_lossy(message)).filter(|m| !m.is_empty())
+            else {
+                continue;
+            };
+            last_heard = Instant::now();
+            if !is_pending(&message) {
+                heard = Some(message);
+                break;
+            }
+        }
+        // Any character stops monitoring and is discarded; a carriage return would
+        // repeat AT MA if monitoring had already stopped.
+        self.transport.write(b" ")?;
+        text.push_str(&String::from_utf8_lossy(
+            &self.transport.read_until(b'>', PROMPT_TIMEOUT)?,
+        ));
+        self.last_command = Instant::now();
+        if let Some(log) = &mut self.log {
+            log.exchange(sent_at, "AT MA", started.elapsed(), &text);
+        }
+        Ok(heard)
     }
 
     /// Sends flow control for the rest of a multi-frame reply, 7 frames at a time.
@@ -1205,6 +1250,37 @@ mod tests {
             [0x62, 0xF1, 0xA0, 0xA5]
         );
         assert!(!elm.stn_isotp());
+        elm.transport.assert_finished();
+    }
+
+    #[test]
+    fn waits_for_the_reply_after_response_pending_on_kline() {
+        let script = vec![
+            says("310100", &["7F 31 78"]),
+            // Listening only: the ECU's reply comes between further notices.
+            ("AT MA\r".into(), "AT MA\r7F 31 78\r71 01 00 2A\r".into()),
+            (" ".into(), "STOPPED\r\r>".into()),
+        ];
+        let mut elm = elm(script, kline());
+        assert_eq!(
+            elm.request(&[0x31, 0x01, 0x00]).unwrap(),
+            [0x71, 0x01, 0x00, 0x2A]
+        );
+        elm.transport.assert_finished();
+    }
+
+    #[test]
+    fn gives_up_on_a_silent_kline_ecu() {
+        let script = vec![
+            says("310100", &["7F 31 78"]),
+            ("AT MA\r".into(), "AT MA\r".into()),
+            (" ".into(), "\rSTOPPED\r\r>".into()),
+        ];
+        let mut elm = elm(script, kline());
+        assert_eq!(
+            elm.request(&[0x31, 0x01, 0x00]).unwrap(),
+            [0x7F, 0x31, 0x78]
+        );
         elm.transport.assert_finished();
     }
 
