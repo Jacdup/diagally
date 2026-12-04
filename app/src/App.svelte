@@ -7,6 +7,7 @@
   import Ecu from "./Ecu.svelte";
   import Icon from "./Icon.svelte";
   import Settings from "./Settings.svelte";
+  import Utilities from "./Utilities.svelte";
   import SystemCheck from "./SystemCheck.svelte";
   import Vehicle from "./Vehicle.svelte";
 
@@ -21,6 +22,7 @@
   let system = $state.raw<System | null>(null);
   let expert = $state(false);
   let showSettings = $state(false);
+  let showUtilities = $state(false);
 
   function connected(identity: string, list: [string, string][], last: string) {
     adapter = identity;
@@ -79,6 +81,9 @@
   {#if expert}
     <span class="tag warn">{s.settingsPanel.expert}</span>
   {/if}
+  <button class="icon" onclick={() => (showUtilities = true)} aria-label={s.utilities.title} title={s.utilities.title}>
+    <Icon name="tools" />
+  </button>
   <button class="icon" onclick={() => (showSettings = true)} aria-label={s.settings} title={s.settings}>
     <Icon name="settings" />
   </button>
@@ -117,6 +122,10 @@
       <Icon name="close" />
     </button>
   </div>
+{/if}
+
+{#if showUtilities}
+  <Utilities connected={view !== "connect"} {expert} onclose={() => (showUtilities = false)} />
 {/if}
 
 {#if showSettings}

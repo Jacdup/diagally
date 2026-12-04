@@ -7,6 +7,7 @@
 
 mod diagnostics;
 mod recording;
+mod utilities;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
@@ -842,7 +843,12 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .manage(Mutex::new(State::default()))
         .manage(Cancel::default())
+        .manage(utilities::MacroControl::default())
         .invoke_handler(tauri::generate_handler![
+            utilities::vin_crc,
+            utilities::run_macro,
+            utilities::macro_key,
+            utilities::stop_macro,
             settings,
             log_folder,
             adapters,

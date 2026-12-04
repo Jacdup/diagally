@@ -106,6 +106,16 @@ Not ported:
 - **ECU files with address 00:** these are CAN message lists, not ECUs, and are refused. ddt4all shows their screens without connecting.
 
 **App**
+- **Utilities:** ddt4all's CRC calculator and DDT2000 command macros plugins are in the *Utilities* dialog, from the wrench in the top bar.
+- **Command macros:**
+  - The engine is ddt4all's (`plugins/cmd_macros_lib/cmd_engine.py`, from pyren3's `mod_term.py`), with the same commands and quirks.
+  - Macros run in Expert mode only, and refuse reprogramming (programming sessions, transfers), like typed commands.
+  - `.txt` definitions such as `init.txt` load from the macro's folder and the one above it, and includes are looked up there. ddt4all loads its own bundled library.
+  - ddt4all's bundled macros aren't shipped: their origin and terms are unknown. Its folder can be opened as it is.
+  - `init_can` and `init_iso` do nothing: `can500`, `slow` and the like set the adapter up as diagally connects to an ECU.
+  - Adapter lines (`at …`, `_…`) go to the adapter as typed, after which it is set up again on the next connection.
+  - The open ECU is connected again when a macro ends.
+  - Not ported: the folder browser and macro list, running a single named macro, and logging adapter traffic to a separate file. The adapter session log has it all.
 - **Recording:** a Live screen's *Record* button records each reading to a CSV file the user names, in ddt4all's format (`prepare_recording`, `export_record`): `;`-separated, a `Time (ms)` column, then `<data>(<unit>)` per value the screen reads. Rows are written as they come, where ddt4all keeps them in memory until exported. A value with no reading is `N/A` in its own column (ddt4all leaves it out, shifting the row), and fields holding `;`, a quote or a line break are quoted. Leaving the screen ends the recording.
 - **Reconnecting:** when the adapter's connection fails (unplugged, say), the app opens it again and reconnects to the open ECU. Reads are retried at once; writes, routines and clears are left for the user to send again. ddt4all reconnects too (`reconnect_elm`).
 - **Button notices:** a button's notices can be cancelled. ddt4all only shows them.
@@ -150,6 +160,6 @@ Not ported:
 
 ## Application features after milestone 1
 
-- the 14 plugins
+- the plugins that reset or program ECUs: UCH resets (Laguna II and III, Megane/Scenic II and III), airbag resets (AB90, RSAT4, Megane III), EPS resets (Clio III and IV, Megane III/ZOE/Fluence), Megane/Scenic II card programming, and ZOE water pump counter reset
 - the sniffer view
 - languages other than English

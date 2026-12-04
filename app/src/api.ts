@@ -119,7 +119,18 @@ export type Verdict = {
 /** A system check's result: one outcome per check, in the system's order. */
 export type Report = { checks: Outcome[]; verdict: Verdict; findings: Finding[]; notes: string[] };
 
+/** A line of a running macro's output, or `clear` for its `cls`. */
+export type MacroOutput = { clear: boolean; text: string };
+
 export const api = {
+  /** The CRC some ECUs keep beside the VIN, low byte first. */
+  vinCrc: (vin: string) => invoke<string>("vin_crc", { vin }),
+  /** Runs a DDT2000 command macro; its output comes as `onMacroOutput`. */
+  runMacro: (path: string) => invoke<void>("run_macro", { path }),
+  macroKey: (key: string) => invoke<void>("macro_key", { key }),
+  stopMacro: () => invoke<void>("stop_macro"),
+  onMacroOutput: (handle: (output: MacroOutput) => void): Promise<UnlistenFn> =>
+    listen<MacroOutput>("macro-output", (event) => handle(event.payload)),
   settings: () => invoke<Settings>("settings"),
   logFolder: () => invoke<string>("log_folder"),
   adapters: () => invoke<Port[]>("adapters"),
