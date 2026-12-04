@@ -626,6 +626,7 @@ dependencies = [
  "diag",
  "serde",
  "serde_json",
+ "systems",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
@@ -3352,6 +3353,15 @@ dependencies = [
  "pkg-config",
  "toml 0.8.2",
  "version-compare",
+]
+
+[[package]]
+name = "systems"
+version = "0.1.0"
+dependencies = [
+ "diag",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

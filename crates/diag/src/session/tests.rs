@@ -567,6 +567,51 @@ fn carries_on_over_a_new_adapter() {
 }
 
 #[test]
+fn sends_commands_typed_by_the_user() {
+    let mut session = opened();
+    assert_eq!(
+        session.send_command(&[0x21, 0x01]).unwrap(),
+        [0x61, 0x01, 0x50, 0x02]
+    );
+    // Writes need Expert mode, as on screens.
+    let write = [0x2E, 0x01, 0x00, 0x82];
+    assert!(matches!(
+        session.send_command(&write),
+        Err(Error::Blocked(0x2E))
+    ));
+    session.expert = true;
+    assert_eq!(session.send_command(&write).unwrap(), [0x6E, 0x01]);
+    assert!(
+        matches!(session.send_command(&[0x21, 0x03]), Err(Error::Refused(n)) if n.code == 0x12)
+    );
+    // A session start becomes the ECU's session: screens stay in it.
+    assert_eq!(session.send_command(&[0x10, 0xC0]).unwrap(), [0x50, 0xC0]);
+    session.read_screen(&screen()).unwrap();
+    assert!(
+        !session
+            .adapter
+            .log
+            .iter()
+            .skip(2)
+            .any(|sent| sent == "1003")
+    );
+    // Even in Expert mode, nothing that reprograms the ECU goes out.
+    let sent = session.adapter.log.len();
+    for request in [
+        &[0x10, 0x02][..],
+        &[0x10, 0x85],
+        &[0x34, 0x00, 0x44],
+        &[0x36, 0x01],
+    ] {
+        assert!(matches!(
+            session.send_command(request),
+            Err(Error::Unsupported(_))
+        ));
+    }
+    assert_eq!(session.adapter.log.len(), sent);
+}
+
+#[test]
 fn keeps_the_session_alive() {
     let mut session = opened();
     session.tester_present().unwrap();

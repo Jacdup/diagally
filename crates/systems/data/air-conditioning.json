@@ -1,0 +1,172 @@
+{
+  "name": "Air conditioning",
+  "instructions": "Start the engine, switch the blower on and press the A/C button. Leave them so during the check.",
+  "ecus": [
+    { "role": "hvac", "name": "Climate unit", "addresses": ["29"], "names": ["hvac", "clim"], "owner": true },
+    { "role": "engine", "name": "Engine ECU", "addresses": ["7A"], "names": ["injection", "ecm"] },
+    { "role": "body", "name": "Body ECU (UCH/BCM)", "addresses": ["26"], "names": ["bcm", "uch"], "vin": true }
+  ],
+  "related": {
+    "words": [
+      "clim", "aircond", "compressor", "compresseur", "freon", "refrig", "r134", "r1234",
+      "evaporator", "evaporateur", "evaptemp", "evapsensor", "blower", "pulseur", "hvac", "condens",
+      "motorfan", "motoventil", "coolingfan", "coolfan", "enginefan", "fanspeed",
+      "recycl", "recirc", "pressostat", "acreq", "accomp", "acclutch"
+    ],
+    "tokens": ["AC", "A/C", "GMV"],
+    "except": ["turbo", "bypass", "boost", "evaporation", "purge", "canister", "csf", "egr", "particul", "exhaust"]
+  },
+  "checks": [
+    {
+      "title": "Engine running",
+      "precondition": true,
+      "expect": [
+        {
+          "read": [
+            { "ecu": "hvac", "names": ["IH_EngineRPM", "EngineRPM"] },
+            { "ecu": "engine", "names": ["Engine speed", "Régime moteur", "Regime moteur"] }
+          ],
+          "min": 400
+        }
+      ],
+      "fail": "The engine is not running.",
+      "action": "Start the engine."
+    },
+    {
+      "title": "Blower on",
+      "precondition": true,
+      "expect": [
+        { "read": [{ "ecu": "hvac", "names": ["OH_BlowerState", "IH_BlowerState", "OH_BlowerReq"] }], "is": "on" }
+      ],
+      "fail": "The blower is off.",
+      "action": "Switch the blower on."
+    },
+    {
+      "title": "Climate unit asks for the compressor",
+      "expect": [
+        {
+          "read": [
+            { "ecu": "hvac", "names": ["OH_ACCompRequest", "OH_ACCompClutchRequest", "ACCompClutchRequest"] },
+            { "ecu": "body", "names": ["IH_ACRequest", "*ClimateCoolingRequest"] }
+          ],
+          "is": "on"
+        }
+      ],
+      "fail": "The climate unit is not asking for the compressor.",
+      "action": "Make sure the A/C button is on (its light lit) and the cabin is warm. If it is, the climate unit is holding the compressor back: see the problems below (evaporator temperature, pressure, its faults)."
+    },
+    {
+      "title": "Climate unit allows the compressor",
+      "expect": [
+        { "read": [{ "ecu": "hvac", "names": ["OH_ACCompForbidden", "VL_ACATForLineReq"] }], "is": "off" }
+      ],
+      "fail": "The climate unit itself forbids the compressor.",
+      "action": "Look at the climate unit's faults, and its evaporator and pressure values."
+    },
+    {
+      "title": "Request valid on the network",
+      "expect": [
+        { "read": [{ "ecu": "body", "names": ["IH_ACRequestNA"] }], "is": "off" },
+        { "read": [{ "ecu": "body", "names": ["CAN_CLIM_PRESENT"] }], "is": "on" },
+        { "read": [{ "ecu": "body", "names": ["CLIM_CANHS_FRAME_STATUS"] }], "is": "on" }
+      ],
+      "fail": "The climate unit's messages are missing or invalid on the network, as the body ECU sees them.",
+      "action": "Check the climate unit's power, ground and CAN wiring, and its faults."
+    },
+    {
+      "title": "Engine ECU receives the request",
+      "receiver": "engine",
+      "expect": [
+        {
+          "read": [{ "ecu": "engine", "names": ["Air conditioning request", "A/C request", "*_A/C request", "Demande clim", "Demande clim."] }],
+          "is": "on"
+        }
+      ],
+      "fail": "The engine ECU does not receive the A/C request, although the climate unit sends it.",
+      "action": "Check that the engine ECU's software and configuration match this car (A/C configuration, expected CAN messages)."
+    },
+    {
+      "title": "Engine ECU allows the compressor",
+      "receiver": "engine",
+      "expect": [
+        { "read": [{ "ecu": "engine", "names": ["Combination of all engine air conditioning compressor inhibitions"] }], "is": "off" },
+        { "read": [{ "ecu": "engine", "names": ["Combination of all vehicle air conditioning compressor inhibitions"] }], "is": "off" },
+        { "read": [{ "ecu": "engine", "names": ["*AC_Compressor_inhibit*", "*AC_Inhib_synthesis*"] }], "is": "off" }
+      ],
+      "fail": "The engine ECU blocks the compressor.",
+      "action": "Usual reasons: engine too hot, high engine load or speed, low battery voltage, refrigerant pressure out of range. Check the engine ECU's faults."
+    },
+    {
+      "title": "Engine ECU switches the compressor on",
+      "receiver": "engine",
+      "expect": [
+        {
+          "read": [{ "ecu": "engine", "names": ["*air condition compressor relay*", "*A/C relay*", "Air conditioning state", "Air conditioning state.value"] }],
+          "is": "on"
+        }
+      ],
+      "fail": "The engine ECU accepts the request but does not switch the compressor relay on.",
+      "action": "Check the engine ECU's faults, then the compressor relay and its wiring."
+    },
+    {
+      "title": "Compressor engaged",
+      "expect": [
+        { "read": [{ "ecu": "hvac", "names": ["IH_ACCompAuthorized"] }], "is": "on" },
+        { "read": [{ "ecu": "hvac", "names": ["IH_ACCompClutchStatus"] }], "is": "on" }
+      ],
+      "fail": "The compressor is commanded but not engaged: its clutch is off, or no authorisation came back.",
+      "action": "Check the compressor relay, fuse, clutch coil and wiring."
+    },
+    {
+      "title": "Refrigerant pressure plausible",
+      "independent": true,
+      "expect": [
+        {
+          "read": [
+            { "ecu": "hvac", "names": ["IH_ACHighPressureSensor", "OH_ACHighPressureSensor"] },
+            { "ecu": "engine", "names": ["Relative air conditioning pressure"] }
+          ],
+          "min": 2,
+          "max": 30
+        },
+        { "read": [{ "ecu": "engine", "names": ["Test under pressure of the climatisation circuit"] }], "excludes": "incorrect" }
+      ],
+      "fail": "The refrigerant pressure or charge is wrong: an empty or overfilled system, or a faulty pressure sensor.",
+      "action": "Have the refrigerant charge and the pressure sensor checked."
+    },
+    {
+      "title": "Evaporator temperature plausible",
+      "independent": true,
+      "expect": [
+        { "read": [{ "ecu": "hvac", "names": ["IH_EvapTemp"] }], "min": -15, "max": 70 }
+      ],
+      "fail": "The evaporator temperature reading is implausible: a sensor fault.",
+      "action": "Check the evaporator temperature sensor and its wiring."
+    },
+    {
+      "title": "Battery voltage normal",
+      "independent": true,
+      "expect": [
+        {
+          "read": [
+            { "ecu": "hvac", "names": ["IH_Vbatt"] },
+            { "ecu": "engine", "names": ["Battery voltage"] }
+          ],
+          "min": 12.0,
+          "max": 15.5
+        }
+      ],
+      "fail": "The battery or charging voltage is outside the normal range: energy management can switch the A/C off.",
+      "action": "Check the battery and the alternator."
+    },
+    {
+      "title": "Engine temperature allows A/C",
+      "independent": true,
+      "expect": [
+        { "read": [{ "ecu": "engine", "names": ["Engine coolant temperature"] }], "min": -40, "max": 115 }
+      ],
+      "fail": "The engine coolant temperature is out of range (engine very hot, or a sensor fault): the A/C is cut to protect the engine.",
+      "action": "Check the engine cooling (coolant level, fans) and the coolant temperature sensor."
+    }
+  ]
+}

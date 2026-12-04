@@ -228,13 +228,19 @@ select {
 }
 
 .tag.exact,
-.tag.tested {
+.tag.tested,
+.tag.ok {
   color: var(--good);
 }
 
 .tag.closest,
-.tag.warn {
+.tag.warn,
+.tag.waiting {
   color: var(--warn);
+}
+
+.tag.fail {
+  color: var(--danger);
 }
 
 /* Layout pieces */
@@ -688,7 +694,7 @@ progress {
   align-self: flex-end;
 }
 
-.dialog .path {
+.path {
   overflow-wrap: anywhere;
   user-select: all;
 }
@@ -708,4 +714,103 @@ progress {
 .switch span {
   display: flex;
   flex-direction: column;
+}
+
+/* Diagnostics: a system checked across ECUs */
+.system {
+  max-width: 900px;
+}
+
+.problem {
+  color: var(--warn);
+}
+
+.verdict {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--muted);
+  border-radius: var(--radius);
+  padding: 0.75rem 1rem;
+  margin: 0.75rem 0;
+}
+
+.verdict.fault {
+  border-left-color: var(--danger);
+}
+
+.verdict.ok {
+  border-left-color: var(--good);
+}
+
+.verdict.waiting {
+  border-left-color: var(--warn);
+}
+
+.verdict h3 {
+  margin: 0;
+}
+
+.verdict p {
+  margin: 0.35rem 0 0;
+}
+
+.checkpoints {
+  display: grid;
+  gap: 0.5rem;
+  list-style: none;
+  padding: 0;
+}
+
+/* State, title, and the values read under the title. */
+.checkpoints li {
+  display: grid;
+  grid-template-columns: 7.5rem 1fr;
+  column-gap: 0.75rem;
+  align-items: baseline;
+}
+
+.checkpoints .tag {
+  justify-self: start;
+}
+
+.checkpoints li > .small {
+  grid-column: 2;
+  overflow-wrap: anywhere;
+}
+
+.findings li {
+  margin-bottom: 0.5rem;
+}
+
+.system summary {
+  cursor: pointer;
+  padding: 0.25rem 0;
+}
+
+/* Commands typed by hand */
+.command {
+  max-width: 900px;
+}
+
+.command .hex,
+.command code {
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+
+.command .hex {
+  min-width: 20rem;
+}
+
+.sent {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  gap: 0.35rem;
+}
+
+.sent li {
+  display: flex;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
 }

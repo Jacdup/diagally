@@ -1,20 +1,24 @@
 <script lang="ts">
-  import { api, type Card, type EcuView } from "./api";
+  import { api, type Card, type EcuView, type System } from "./api";
   import { notice, report } from "./notice.svelte";
   import { s } from "./strings";
   import Connect from "./Connect.svelte";
+  import Diagnostics from "./Diagnostics.svelte";
   import Ecu from "./Ecu.svelte";
   import Icon from "./Icon.svelte";
   import Settings from "./Settings.svelte";
+  import SystemCheck from "./SystemCheck.svelte";
   import Vehicle from "./Vehicle.svelte";
 
-  let view = $state<"connect" | "vehicle" | "ecu">("connect");
+  let view = $state<"connect" | "vehicle" | "ecu" | "diagnostics">("connect");
   let adapter = $state("");
   let vehicles = $state<[string, string][]>([]);
   let vehicle = $state("");
   let cards = $state<Card[]>([]);
   let searched = $state(false);
   let ecu = $state<EcuView | null>(null);
+  /** The system being checked, in Diagnostics. */
+  let system = $state.raw<System | null>(null);
   let expert = $state(false);
   let showSettings = $state(false);
 
@@ -40,6 +44,9 @@
     if (view === "ecu") {
       view = "vehicle";
       ecu = null;
+    } else if (view === "diagnostics") {
+      if (system) system = null;
+      else view = "vehicle";
     } else {
       view = "connect";
       api.disconnect().catch(report);
@@ -59,10 +66,16 @@
       <span>{adapter}</span>
       {#if view === "ecu" && ecu}
         <span class="sep">/</span><span>{ecu.card.name}</span>
+      {:else if view === "diagnostics"}
+        <span class="sep">/</span><span>{s.diagnostics.title}</span>
+        {#if system}<span class="sep">/</span><span>{system.name}</span>{/if}
       {/if}
     </span>
   {/if}
   <span class="grow"></span>
+  {#if view === "vehicle" && cards.some((card) => card.matched !== "unknown")}
+    <button onclick={() => (view = "diagnostics")}>{s.diagnostics.title}</button>
+  {/if}
   {#if expert}
     <span class="tag warn">{s.settingsPanel.expert}</span>
   {/if}
@@ -86,6 +99,12 @@
         view = "ecu";
       }}
     />
+  {:else if view === "diagnostics"}
+    {#if system}
+      <SystemCheck {system} />
+    {:else}
+      <Diagnostics onchoose={(chosen) => (system = chosen)} />
+    {/if}
   {:else if ecu}
     <Ecu {ecu} {expert} />
   {/if}

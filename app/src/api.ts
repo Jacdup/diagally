@@ -71,6 +71,53 @@ export type Progress = {
   unit: "addresses" | "definitions" | "commands";
   ecu: Card | null;
 };
+/**
+ * A system checked across ECUs, such as air conditioning (see docs/systems.md).
+ * The app hands it back as received, so only what the UI shows is typed here.
+ */
+export type System = {
+  name: string;
+  instructions: string;
+  ecus: { role: string; name: string }[];
+  checks: { title: string; precondition: boolean; independent: boolean }[];
+};
+export type Systems = {
+  systems: System[];
+  /** Where the user's own systems go, one JSON file each. */
+  folder: string;
+  /** Those files that couldn't be used, and why. */
+  problems: string[];
+};
+/** One of the car's ECUs taking part in a system. */
+export type Taking = {
+  address: string;
+  bus: Card["bus"];
+  name: string;
+  /** Its role's name; without one, it is read only for its VIN and faults. */
+  role: string | null;
+};
+/** What was read from one ECU for a system; handed back for the next read. */
+export type Reading = {
+  ecu: string;
+  role: string | null;
+  values: Record<string, string | null>;
+  problems: string[];
+};
+export type Outcome = {
+  state: "ok" | "fail" | "unavailable" | "waiting" | "not-reached";
+  /** The values tested, e.g. "OH_ACCompRequest = Requested". */
+  values: string[];
+  ecus: string[];
+};
+export type Finding = { severity: number; ecu: string; text: string; action: string; kind: string };
+export type Verdict = {
+  level: "fault" | "ok" | "waiting" | "unknown";
+  headline: string;
+  explanation: string;
+  action: string;
+};
+/** A system check's result: one outcome per check, in the system's order. */
+export type Report = { checks: Outcome[]; verdict: Verdict; findings: Finding[]; notes: string[] };
 
 export const api = {
   settings: () => invoke<Settings>("settings"),
@@ -106,6 +153,19 @@ export const api = {
     invoke<Record<string, RequestValues>>("press_button", { screen, button, inputs }),
   readFaults: () => invoke<Fault[]>("read_faults"),
   clearFaults: () => invoke<void>("clear_faults"),
+  /** Sends a request typed in hex to the open ECU; its reply, in hex. */
+  sendCommand: (command: string) => invoke<string>("send_command", { command }),
   testerPresent: () => invoke<void>("tester_present"),
   setExpert: (on: boolean) => invoke<void>("set_expert", { on }),
+  systems: () => invoke<Systems>("list_systems"),
+  /** The scanned ECUs taking part in `system`: those with a role first. */
+  systemEcus: (system: System) => invoke<Taking[]>("system_ecus", { system }),
+  /**
+   * Reads `ecu` for `system`: everything the check needs without a `previous`
+   * reading, then only the checks' values.
+   */
+  readSystemEcu: (system: System, ecu: Taking, previous: Reading | null) =>
+    invoke<Reading>("read_system_ecu", { system, address: ecu.address, bus: ecu.bus, previous }),
+  evaluateSystem: (system: System, readings: Reading[]) =>
+    invoke<Report>("evaluate_system", { system, readings }),
 };
