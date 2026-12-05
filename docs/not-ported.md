@@ -129,7 +129,7 @@ Not ported:
 
 **Database**
 - **Writes that can't be checked:**
-  - Multi-byte little-endian writes are refused: ddt4all's encoder disagrees with its own decoder.
+  - Little-endian writes are the reverse of reads, bytes swapped; ddt4all writes multi-byte values in big-endian order, which its own decoder reads back swapped. Little-endian values that span bytes without filling them are refused.
   - Values that don't fit the field are rejected instead of written garbled.
 - **Rounding:** typed scaled values are rounded to the nearest step, not truncated.
 - **Faults:**
