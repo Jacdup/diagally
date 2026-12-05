@@ -119,6 +119,11 @@ export type Verdict = {
 /** A system check's result: one outcome per check, in the system's order. */
 export type Report = { checks: Outcome[]; verdict: Verdict; findings: Finding[]; notes: string[] };
 
+/** A CAN message list in the database. */
+export type MessageList = { href: string; name: string };
+/** A frame of a message list: its CAN ID, and the values it carries. */
+export type MessageFrame = { name: string; id: string; values: { name: string; unit: string }[] };
+
 /** A plugin as the Utilities menu lists it. */
 export type Plugin = { id: string; name: string; group: string };
 export type PluginAction = {
@@ -165,6 +170,14 @@ export const api = {
   stopMacro: () => invoke<void>("stop_macro"),
   onMacroOutput: (handle: (output: MacroOutput) => void): Promise<UnlistenFn> =>
     listen<MacroOutput>("macro-output", (event) => handle(event.payload)),
+  /** The database's CAN message lists, the vehicle's first. */
+  messageLists: () => invoke<MessageList[]>("message_lists"),
+  messageFrames: (href: string) => invoke<MessageFrame[]>("message_frames", { href }),
+  /** Listens for a frame until `stopSniffing`; its values come as `onSnifferValues`. */
+  sniff: (href: string, frame: string) => invoke<void>("sniff", { href, frame }),
+  stopSniffing: () => invoke<void>("stop_sniffing"),
+  onSnifferValues: (handle: (values: Record<string, string>) => void): Promise<UnlistenFn> =>
+    listen<Record<string, string>>("sniffer-values", (event) => handle(event.payload)),
   plugins: () => invoke<Plugin[]>("plugin_list"),
   /** Opens plugin `id` on its ECU; the view of its window. */
   pluginOpen: (id: string) => invoke<PluginView>("plugin_open", { id }),

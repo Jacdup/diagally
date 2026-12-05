@@ -2,6 +2,7 @@ import type { Component } from "svelte";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { api } from "./api";
 import CommandMacros from "./CommandMacros.svelte";
+import CanSniffer from "./CanSniffer.svelte";
 import CrcCalculator from "./CrcCalculator.svelte";
 import { report } from "./notice.svelte";
 import PluginPanel from "./PluginPanel.svelte";
@@ -20,12 +21,13 @@ export type Utility = {
 };
 
 /**
- * The tools that need no ECU, in menu order. A new one is one more entry here;
+ * The general tools, in menu order. A new one is one more entry here;
  * a new ECU plugin is one in crates/plugins.
  */
 export const utilities: Utility[] = [
   { id: "crc", name: s.utilities.crc, component: CrcCalculator, width: 420, height: 240 },
   { id: "macros", name: s.utilities.macros, component: CommandMacros, width: 760, height: 560 },
+  { id: "sniffer", name: s.utilities.sniffer, component: CanSniffer, width: 640, height: 640 },
 ];
 
 /** Every utility: the tools, then the ECU plugins, by section. */

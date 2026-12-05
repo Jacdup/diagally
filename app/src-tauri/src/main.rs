@@ -8,6 +8,7 @@
 mod diagnostics;
 mod plugin_windows;
 mod recording;
+mod sniffer;
 mod utilities;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -850,6 +851,7 @@ fn main() {
         .manage(Mutex::new(State::default()))
         .manage(Cancel::default())
         .manage(utilities::MacroControl::default())
+        .manage(sniffer::SnifferControl::default())
         .invoke_handler(tauri::generate_handler![
             utilities::vin_crc,
             utilities::run_macro,
@@ -859,6 +861,10 @@ fn main() {
             plugin_windows::plugin_open,
             plugin_windows::plugin_act,
             plugin_windows::plugin_close,
+            sniffer::message_lists,
+            sniffer::message_frames,
+            sniffer::sniff,
+            sniffer::stop_sniffing,
             settings,
             log_folder,
             adapters,

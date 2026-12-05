@@ -152,6 +152,10 @@ export const s = {
     key: "Key",
     sendKey: "Send",
     finished: "Done.",
+    sniffer: "CAN sniffer",
+    messageList: "Message list",
+    frame: "Frame",
+    start: "Start",
   },
   settingsPanel: {
     expert: "Expert mode",

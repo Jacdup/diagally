@@ -63,7 +63,6 @@ Not ported:
 - **Error counters:** frame errors, `BUFFER FULL`, `?`, `NO DATA`, timeouts, RX and CAN errors. diagally only uses frame errors and `BUFFER FULL`, to switch to manual flow control.
 - **Closing:** ddt4all sends `ATZ` when it closes the adapter (`ELM.__del__`), and has `ATPC` (`close_protocol`).
 - **Not in milestone 1:**
-  - CAN sniffer (`init_can_sniffer`, `monitor_can_bus` with `ATMA`)
   - DoIP (`core/doip`)
   - the custom USB-CAN device (`core/usbdevice`)
 
@@ -103,7 +102,7 @@ Not ported:
 - **Buttons:** a button's requests stop at the first one the ECU refuses. ddt4all carries on.
 - **Faults refused in the session:** an ECU that refuses a fault read or clear because of its session (codes 7E, 7F) gets it again in the default session (`10 01`). Some UDS ECUs ignore the after-sales session (`10 C0`) and keep their faults to the default one. ddt4all shows the refusal.
 - **After reading faults:** screens go back to their own session. ddt4all stays in the after-sales session without noticing (`readDTC` bypasses `currentsession`).
-- **ECU files with address 00:** these are CAN message lists, not ECUs, and are refused. ddt4all shows their screens without connecting.
+- **ECU files with address 00:** these are CAN message lists, not ECUs, and are refused as ECUs; the CAN sniffer reads them. ddt4all also shows their screens without connecting.
 
 **App**
 - **Utilities:** ddt4all's plugins are in the *Utilities* menu (the wrench in the top bar), in sections, each opening in its own window, as ddt4all's do. Closing a macro's window stops it.
@@ -124,6 +123,12 @@ Not ported:
   - Adapter lines (`at …`, `_…`) go to the adapter as typed, after which it is set up again on the next connection.
   - The open ECU is connected again when a macro ends.
   - Not ported: the folder browser and macro list, running a single named macro, and logging adapter traffic to a separate file. The adapter session log has it all.
+- **CAN sniffer** (*Utilities*, ddt4all's `ui/sniffer`, `init_can_sniffer`, `monitor_can_bus`): listens for one frame of a message list and shows its values.
+  - 29-bit IDs are listened for as such (`AT SP 7`/`9`, the whole ID in `AT CRA`). ddt4all keeps their last 3 digits as an 11-bit ID.
+  - Lists without frames, which only name a bus speed, are left out, and the vehicle's lists come first.
+  - 125 kbit/s lists are refused. ddt4all listens to them at 500 kbit/s.
+  - Frames shorter than 8 bytes aren't padded with zeros, so values beyond them stay unread. ddt4all pads them.
+  - The adapter is busy while it listens: the main window's requests wait until the sniffer stops. Closing its window stops it.
 - **Recording:** a Live screen's *Record* button records each reading to a CSV file the user names, in ddt4all's format (`prepare_recording`, `export_record`): `;`-separated, a `Time (ms)` column, then `<data>(<unit>)` per value the screen reads. Rows are written as they come, where ddt4all keeps them in memory until exported. A value with no reading is `N/A` in its own column (ddt4all leaves it out, shifting the row), and fields holding `;`, a quote or a line break are quoted. Leaving the screen ends the recording.
 - **Reconnecting:** when the adapter's connection fails (unplugged, say), the app opens it again and reconnects to the open ECU. Reads are retried at once; writes, routines and clears are left for the user to send again. ddt4all reconnects too (`reconnect_elm`).
 - **Button notices:** a button's notices can be cancelled. ddt4all only shows them.
@@ -168,5 +173,4 @@ Not ported:
 
 ## Application features after milestone 1
 
-- the sniffer view
 - languages other than English
