@@ -6,6 +6,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::{Read, Seek};
+use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
@@ -62,6 +63,20 @@ pub trait Adapter {
             "this adapter takes no commands ({line})"
         )))
     }
+    /// Listens to the CAN bus at `rate` for frames with `id` (hex, 11- or 29-bit),
+    /// handing each frame's data to `frame` until it breaks. It also gets `None`
+    /// while the bus is quiet, so it can stop then too. Adapters that can't
+    /// listen refuse.
+    fn sniff(
+        &mut self,
+        _id: &str,
+        _rate: CanBitRate,
+        _frame: &mut dyn FnMut(Option<&[u8]>) -> ControlFlow<()>,
+    ) -> Result<(), elm::Error> {
+        Err(elm::Error::Invalid(
+            "this adapter can't listen to the bus".into(),
+        ))
+    }
 }
 
 impl<T: Transport> Adapter for Elm<T> {
@@ -88,6 +103,15 @@ impl<T: Transport> Adapter for Elm<T> {
 
     fn command(&mut self, line: &str) -> Result<String, elm::Error> {
         Elm::command(self, line)
+    }
+
+    fn sniff(
+        &mut self,
+        id: &str,
+        rate: CanBitRate,
+        frame: &mut dyn FnMut(Option<&[u8]>) -> ControlFlow<()>,
+    ) -> Result<(), elm::Error> {
+        Elm::sniff(self, id, rate, frame)
     }
 }
 
@@ -116,6 +140,15 @@ impl<A: Adapter + ?Sized> Adapter for Box<A> {
 
     fn command(&mut self, line: &str) -> Result<String, elm::Error> {
         (**self).command(line)
+    }
+
+    fn sniff(
+        &mut self,
+        id: &str,
+        rate: CanBitRate,
+        frame: &mut dyn FnMut(Option<&[u8]>) -> ControlFlow<()>,
+    ) -> Result<(), elm::Error> {
+        (**self).sniff(id, rate, frame)
     }
 }
 

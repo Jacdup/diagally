@@ -4,6 +4,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Seek};
+use std::ops::ControlFlow;
+use std::thread;
+use std::time::Duration;
 
 use crate::db::{Addressing, AutoIdent, Database, EcuEntry, EcuFile, Protocol, Request};
 use crate::elm::{self, CanBitRate, KLineInit};
@@ -114,6 +117,21 @@ impl<R: Read + Seek> Adapter for Simulator<R> {
         target
             .and_then(|target| self.reply(&target, payload))
             .ok_or_else(|| elm::Error::Adapter("NO DATA".into()))
+    }
+
+    /// The frame ddt4all's simulation hears, every 100 ms, whatever the ID.
+    fn sniff(
+        &mut self,
+        _: &str,
+        _: CanBitRate,
+        frame: &mut dyn FnMut(Option<&[u8]>) -> ControlFlow<()>,
+    ) -> Result<(), elm::Error> {
+        loop {
+            thread::sleep(Duration::from_millis(100));
+            if frame(Some(&[0x03, 0, 0, 0, 0, 0x40, 0, 0])).is_break() {
+                return Ok(());
+            }
+        }
     }
 }
 

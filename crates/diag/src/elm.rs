@@ -8,6 +8,7 @@
 
 use std::fmt;
 use std::io;
+use std::ops::ControlFlow;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -29,6 +30,8 @@ const PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
 const KEEP_ALIVE: Duration = Duration::from_secs(4);
 /// Longest an ECU may stay silent after "response pending" (UDS P2* server).
 const PENDING_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a bus listener waits for a frame before it may stop.
+const SNIFF_POLL: Duration = Duration::from_millis(100);
 /// Tester present that wants no reply: sent to keep the adapter listening.
 const LISTEN: &str = "023E80";
 /// Serial speeds to try after the user's choice, in ddt4all's order.
@@ -272,12 +275,7 @@ impl<T: Transport> Elm<T> {
             }
             _ => vec![format!("AT SH {tx}")],
         };
-        let protocol = match (rate, extended) {
-            (CanBitRate::Kbps500, false) => "AT SP 6",
-            (CanBitRate::Kbps500, true) => "AT SP 7",
-            (CanBitRate::Kbps250, false) => "AT SP 8",
-            (CanBitRate::Kbps250, true) => "AT SP 9",
-        };
+        let protocol = can_protocol(rate, extended);
         // An STN chip does ISO-TP itself: it adds and strips the frame headers
         // (CAF1), splits and joins messages (STCSEGT, STCSEGR) and answers the
         // ECU's first frames (STCFCPA). Plain ELMs get CAF0 again, as in ddt4all.
@@ -329,6 +327,94 @@ impl<T: Transport> Elm<T> {
         self.session = None;
         self.bus = bus;
         Ok(())
+    }
+
+    /// Listens to the CAN bus at `rate` for frames with `id` (hex, 11- or 29-bit;
+    /// message lists write 11-bit IDs with 4 digits), handing each frame's data
+    /// to `frame` until it breaks, and `None` while the bus is quiet. The next
+    /// connection sets everything again. Port of ddt4all's `init_can_sniffer` and
+    /// `monitor_can_bus`, which cut 29-bit IDs to their last 3 digits.
+    pub fn sniff(
+        &mut self,
+        id: &str,
+        rate: CanBitRate,
+        frame: &mut dyn FnMut(Option<&[u8]>) -> ControlFlow<()>,
+    ) -> Result<(), Error> {
+        let id = hex_argument(id)?;
+        let extended = id.len() > 4;
+        let filter = match u32::from_str_radix(&id, 16) {
+            Ok(value) if extended && value <= 0x1FFF_FFFF => format!("AT CRA {value:08X}"),
+            Ok(value) if !extended && value <= 0x7FF => format!("AT CRA {value:03X}"),
+            _ => return Err(Error::Invalid(format!("{id} is not a CAN ID"))),
+        };
+        self.bus = Bus::None;
+        self.session = None;
+        self.mark("Init CAN sniffer");
+        let setup = [
+            "AT WS",
+            "AT E1",
+            "AT L0",
+            "AT H0",
+            "AT D0",
+            can_protocol(rate, extended),
+            "AT S0",
+            "AT AL",
+            "AT CAF0",
+            &filter,
+        ];
+        for command in setup {
+            self.raw(command)?;
+        }
+        self.monitor_bus(frame)?;
+        // Any character stops monitoring; the prompt comes once it has.
+        self.transport.write(b" ")?;
+        self.transport.read_until(b'>', PROMPT_TIMEOUT)?;
+        self.last_command = Instant::now();
+        Ok(())
+    }
+
+    /// Monitors the bus (AT MA) until `frame` breaks. Each line is a frame's data;
+    /// others (the echo, DATA ERROR) and quiet spells give `None`. If the adapter
+    /// stops by itself, after BUFFER FULL say, monitoring starts again, unless
+    /// nothing was heard: then what it last said is the error.
+    fn monitor_bus(
+        &mut self,
+        frame: &mut dyn FnMut(Option<&[u8]>) -> ControlFlow<()>,
+    ) -> Result<(), Error> {
+        self.transport.write(b"AT MA\r")?;
+        let (mut line, mut heard, mut said) = (Vec::new(), false, String::new());
+        loop {
+            // A read that ends without a line break timed out: the rest comes later.
+            line.extend(self.transport.read_until(b'\r', SNIFF_POLL)?);
+            let flow = if let Some(text) = line.strip_suffix(b"\r") {
+                let text = String::from_utf8_lossy(text).trim().to_owned();
+                line.clear();
+                match hex::parse(&text).filter(|data| (1..=8).contains(&data.len())) {
+                    Some(data) => {
+                        heard = true;
+                        frame(Some(&data))
+                    }
+                    None => {
+                        if !text.is_empty() {
+                            said = text;
+                        }
+                        frame(None)
+                    }
+                }
+            } else if line.contains(&b'>') {
+                if !heard {
+                    return Err(Error::Adapter(said));
+                }
+                (line, heard) = (Vec::new(), false);
+                self.transport.write(b"AT MA\r")?;
+                frame(None)
+            } else {
+                frame(None)
+            };
+            if flow.is_break() {
+                return Ok(());
+            }
+        }
     }
 
     /// Talks to the ECU at this K-line address (hex, e.g. "7A") from now on.
@@ -765,6 +851,16 @@ fn elm_line(reply: &str, command: &str) -> Option<String> {
             line.contains("ELM") || line.contains("OBDII")
         })
         .map(str::to_owned)
+}
+
+/// The protocol (AT SP) for CAN at `rate` with 11-bit IDs, or 29-bit ones.
+fn can_protocol(rate: CanBitRate, extended: bool) -> &'static str {
+    match (rate, extended) {
+        (CanBitRate::Kbps500, false) => "AT SP 6",
+        (CanBitRate::Kbps500, true) => "AT SP 7",
+        (CanBitRate::Kbps250, false) => "AT SP 8",
+        (CanBitRate::Kbps250, true) => "AT SP 9",
+    }
 }
 
 fn hex_argument(text: &str) -> Result<String, Error> {
@@ -1332,6 +1428,93 @@ mod tests {
             [0x7F, 0x31, 0x78]
         );
         elm.transport.assert_finished();
+    }
+
+    /// ddt4all's sniffer setup, filtering on `filter`.
+    fn sniffer_setup(protocol: &str, filter: &str) -> Script {
+        let filter = format!("AT CRA {filter}");
+        let commands = [
+            "AT WS", "AT E1", "AT L0", "AT H0", "AT D0", protocol, "AT S0", "AT AL", "AT CAF0",
+            &filter,
+        ];
+        oks(&commands)
+    }
+
+    /// Sniffs `id` until `frames` frames came, or the bus is quiet.
+    fn sniff(
+        elm: &mut Elm<ScriptedTransport>,
+        id: &str,
+        rate: CanBitRate,
+        frames: usize,
+    ) -> Result<Vec<Vec<u8>>, Error> {
+        let mut heard = Vec::new();
+        elm.sniff(id, rate, &mut |frame| {
+            if let Some(frame) = frame {
+                heard.push(frame.to_vec());
+            }
+            if heard.len() == frames || (frames == 0 && frame.is_none()) {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })?;
+        Ok(heard)
+    }
+
+    #[test]
+    fn listens_to_one_can_id() {
+        let mut script = sniffer_setup("AT SP 6", "40F");
+        script.push((
+            "AT MA\r".into(),
+            "AT MA\r123456789ABCDEF012\r0300000000400000\rDATA ERROR\r0102\r".into(),
+        ));
+        script.push((" ".into(), "STOPPED\r\r>".into()));
+        let mut elm = elm(script, can());
+        let heard = sniff(&mut elm, "040F", CanBitRate::Kbps500, 2).unwrap();
+        assert_eq!(heard, [bytes("0300000000400000"), bytes("0102")]);
+        elm.transport.assert_finished();
+        assert_eq!(elm.bus, Bus::None);
+    }
+
+    #[test]
+    fn listens_to_29_bit_ids() {
+        let mut script = sniffer_setup("AT SP 9", "18DAF110");
+        script.push(("AT MA\r".into(), "AT MA\r".into()));
+        script.push((" ".into(), "STOPPED\r\r>".into()));
+        let mut elm = elm(script, can());
+        assert!(
+            sniff(&mut elm, "18DAF110", CanBitRate::Kbps250, 0)
+                .unwrap()
+                .is_empty()
+        );
+        elm.transport.assert_finished();
+    }
+
+    #[test]
+    fn listens_again_after_buffer_full() {
+        let mut script = sniffer_setup("AT SP 6", "123");
+        script.push(("AT MA\r".into(), "AT MA\r0102\rBUFFER FULL\r\r>".into()));
+        script.push(("AT MA\r".into(), "0304\r".into()));
+        script.push((" ".into(), "STOPPED\r\r>".into()));
+        let mut elm = elm(script, can());
+        let heard = sniff(&mut elm, "123", CanBitRate::Kbps500, 2).unwrap();
+        assert_eq!(heard, [bytes("0102"), bytes("0304")]);
+        elm.transport.assert_finished();
+    }
+
+    #[test]
+    fn says_why_the_adapter_stopped_listening() {
+        let mut script = sniffer_setup("AT SP 6", "123");
+        script.push(("AT MA\r".into(), "AT MA\rCAN ERROR\r\r>".into()));
+        let mut elm = elm(script, can());
+        let error = sniff(&mut elm, "123", CanBitRate::Kbps500, 1).unwrap_err();
+        assert!(matches!(error, Error::Adapter(said) if said == "CAN ERROR"));
+        for id in ["0800", "2000000000", "7G"] {
+            assert!(matches!(
+                sniff(&mut elm, id, CanBitRate::Kbps500, 1),
+                Err(Error::Invalid(_))
+            ));
+        }
     }
 
     #[test]
