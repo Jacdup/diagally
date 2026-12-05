@@ -17,7 +17,12 @@ pub enum Protocol {
     /// ISO 9141 (K-line, 5-baud init).
     #[serde(rename = "ISO8")]
     Iso8,
-    /// Unknown, or not supported yet (DoIP).
+    /// Diagnostics over IP, on the car's Ethernet. ddt4all's converter writes no
+    /// protocol for these ECUs, whose files have neither a CAN nor a K-line
+    /// section; the few other such files are of old ECUs no adapter reaches.
+    #[serde(rename = "DoIP", alias = "")]
+    Doip,
+    /// Unknown.
     #[default]
     #[serde(other)]
     Other,
@@ -228,12 +233,18 @@ mod tests {
     }
 
     #[test]
-    fn unknown_protocol_is_other() {
-        let ecu = EcuFile::from_json(
-            br#"{"obd": {"protocol": "DoIP"}, "devices": [], "requests": [], "data": {}}"#,
-        )
-        .unwrap();
-        assert_eq!(ecu.obd.protocol, Protocol::Other);
+    fn reads_protocols() {
+        let protocol = |name: &str| {
+            let json = format!(
+                r#"{{"obd": {{"protocol": "{name}"}}, "devices": [], "requests": [], "data": {{}}}}"#
+            );
+            EcuFile::from_json(json.as_bytes()).unwrap().obd.protocol
+        };
+        assert_eq!(protocol("CAN"), Protocol::Can);
+        assert_eq!(protocol("DoIP"), Protocol::Doip);
+        // As ddt4all's converter writes DoIP ECUs.
+        assert_eq!(protocol(""), Protocol::Doip);
+        assert_eq!(protocol("J1850"), Protocol::Other);
     }
 
     #[test]

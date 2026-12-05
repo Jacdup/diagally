@@ -502,11 +502,12 @@ impl<A: Adapter + ?Sized, C: Console> Machine<'_, A, C> {
                 } else {
                     CanBitRate::Kbps500
                 };
-                let (tx, rx) = (
+                let (address, tx, rx) = (
+                    self.variables["$addr"].clone(),
                     self.variables["$txa"].clone(),
                     self.variables["$rxa"].clone(),
                 );
-                self.adapter.connect_can(&tx, &rx, rate)
+                self.adapter.connect_can(&address, &tx, &rx, rate)
             }
             "init_iso_slow" | "slow" | "init_iso_fast" | "fast" => {
                 let init = if name.contains("slow") {

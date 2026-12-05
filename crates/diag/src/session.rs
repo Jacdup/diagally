@@ -47,13 +47,24 @@ pub(crate) const TRANSFERS: [u8; 4] = [0x34, 0x35, 0x36, 0x37];
 /// What a session needs from an adapter: `Elm` provides it; tests and a
 /// simulator can stand in.
 pub trait Adapter {
+    /// Reaches the CAN ECU at diagnostic address `address` (hex), which takes
+    /// requests on CAN ID `request_id` and answers on `response_id` (hex, 11- or
+    /// 29-bit) at `rate`. Over Ethernet, the car's gateway passes them on.
     fn connect_can(
         &mut self,
+        address: &str,
         request_id: &str,
         response_id: &str,
         rate: CanBitRate,
     ) -> Result<(), elm::Error>;
     fn connect_kline(&mut self, address: &str, init: KLineInit) -> Result<(), elm::Error>;
+    /// Reaches the ECU at diagnostic address `address` (hex) on the car's
+    /// Ethernet (DoIP). Adapters on the OBD bus refuse.
+    fn connect_doip(&mut self, _address: &str) -> Result<(), elm::Error> {
+        Err(elm::Error::Invalid(
+            "this ECU needs an Ethernet connection".into(),
+        ))
+    }
     fn start_session(&mut self, request: &[u8]) -> Result<Vec<u8>, elm::Error>;
     fn request(&mut self, payload: &[u8]) -> Result<Vec<u8>, elm::Error>;
     /// Sends a line to the adapter itself, such as an AT command, and returns
@@ -82,6 +93,7 @@ pub trait Adapter {
 impl<T: Transport> Adapter for Elm<T> {
     fn connect_can(
         &mut self,
+        _address: &str,
         request_id: &str,
         response_id: &str,
         rate: CanBitRate,
@@ -119,15 +131,20 @@ impl<T: Transport> Adapter for Elm<T> {
 impl<A: Adapter + ?Sized> Adapter for Box<A> {
     fn connect_can(
         &mut self,
+        address: &str,
         request_id: &str,
         response_id: &str,
         rate: CanBitRate,
     ) -> Result<(), elm::Error> {
-        (**self).connect_can(request_id, response_id, rate)
+        (**self).connect_can(address, request_id, response_id, rate)
     }
 
     fn connect_kline(&mut self, address: &str, init: KLineInit) -> Result<(), elm::Error> {
         (**self).connect_kline(address, init)
+    }
+
+    fn connect_doip(&mut self, address: &str) -> Result<(), elm::Error> {
+        (**self).connect_doip(address)
     }
 
     fn start_session(&mut self, request: &[u8]) -> Result<Vec<u8>, elm::Error> {
@@ -205,7 +222,7 @@ impl From<EncodeError> for Error {
 pub struct Found {
     /// Diagnostic address, hex.
     pub address: String,
-    /// `Can` or `Kwp2000` (K-line).
+    /// `Can`, `Kwp2000` (K-line) or `Doip` (Ethernet).
     pub bus: Protocol,
     /// What it reported about itself.
     pub ident: AutoIdent,
@@ -358,7 +375,7 @@ impl<A: Adapter> Session<A> {
     }
 
     /// Looks for ECUs at every address in the database, or only those fitted to
-    /// vehicle `project`: CAN first, then K-line. `progress` gets the number of
+    /// vehicle `project`: CAN first, then K-line, then Ethernet. `progress` gets the number of
     /// addresses tried, their total, and the ECU found at the last one.
     pub fn scan<R>(
         &mut self,
@@ -372,6 +389,10 @@ impl<A: Adapter> Session<A> {
         for (done, (bus, address)) in targets.iter().enumerate() {
             let ident = match bus {
                 Protocol::Can => self.identify_on_can(address)?,
+                Protocol::Doip => {
+                    let connected = self.adapter.connect_doip(address);
+                    self.identify(connected)?
+                }
                 _ => self.identify_on_kline(address)?,
             };
             let ecu = ident.map(|ident| Found {
@@ -540,8 +561,6 @@ impl<A: Adapter> Session<A> {
         Ok(true)
     }
 
-    /// UDS identification, else the KWP2000 identification record (ddt4all
-    /// `identify_new`, `identify_old`).
     fn identify_on_can(&mut self, address: &str) -> Result<Option<AutoIdent>, Error> {
         let addressing = Addressing::builtin();
         let Some((tx, rx)) = addressing
@@ -550,7 +569,15 @@ impl<A: Adapter> Session<A> {
         else {
             return Ok(None);
         };
-        match self.adapter.connect_can(tx, rx, SCAN_RATE) {
+        let connected = self.adapter.connect_can(address, tx, rx, SCAN_RATE);
+        self.identify(connected)
+    }
+
+    /// Once `connected` to a CAN or Ethernet ECU: UDS identification, else the
+    /// KWP2000 identification record (ddt4all `identify_new`, `identify_old`,
+    /// `_identify_doip_ecu`).
+    fn identify(&mut self, connected: Result<(), elm::Error>) -> Result<Option<AutoIdent>, Error> {
+        match connected {
             Err(elm::Error::Io(e)) => return Err(Error::Adapter(elm::Error::Io(e))),
             Err(_) => return Ok(None),
             Ok(()) => {}
@@ -572,7 +599,10 @@ impl<A: Adapter> Session<A> {
     }
 
     /// Like ddt4all, only a missing supplier, garbled frames or a missing diagnostic
-    /// version end it: other silences leave that part empty.
+    /// version end it: other silences leave that part empty. The supplier and
+    /// version are read whole, as ddt4all does over DoIP; over CAN it keeps 63
+    /// characters of the supplier and 16 of the version, which leaves longer ones
+    /// unmatched.
     fn read_uds_ident(&mut self) -> Result<Option<AutoIdent>, Error> {
         let Some(diag) = self.lenient(&[0x22, 0xF1, 0xA0])? else {
             return Ok(None);
@@ -589,8 +619,7 @@ impl<A: Adapter> Session<A> {
         let Some(&diag) = diag.get(3) else {
             return Ok(None);
         };
-        // ddt4all's cuts: supplier up to 63 characters, software without trailing
-        // padding, version up to 16 characters.
+        // Like ddt4all, padding is dropped from the software only.
         let soft = soft.get(3..).unwrap_or_default();
         let end = soft
             .iter()
@@ -598,13 +627,9 @@ impl<A: Adapter> Session<A> {
             .map_or(0, |last| last + 1);
         Ok(Some(AutoIdent {
             diagnostic_version: diag.to_string(),
-            supplier_code: text(supplier.get(3..66).unwrap_or(&supplier[3..])),
+            supplier_code: text(&supplier[3..]),
             soft_version: text(&soft[..end]),
-            version: text(
-                version
-                    .get(3..19)
-                    .unwrap_or(version.get(3..).unwrap_or_default()),
-            ),
+            version: text(version.get(3..).unwrap_or_default()),
         }))
     }
 
@@ -980,7 +1005,7 @@ pub fn connect<A: Adapter + ?Sized>(adapter: &mut A, obd: &Obd) -> Result<(), Er
             // sending at it fills the bus with errors.
             // shortcut: one speed for every ECU; keep each ECU's speed when scans
             // also look at 250 kbit/s.
-            adapter.connect_can(&obd.send_id, &obd.recv_id, SCAN_RATE)?;
+            adapter.connect_can(&obd.address, &obd.send_id, &obd.recv_id, SCAN_RATE)?;
         }
         Protocol::Kwp2000 => {
             let init = if obd.fastinit {
@@ -991,6 +1016,7 @@ pub fn connect<A: Adapter + ?Sized>(adapter: &mut A, obd: &Obd) -> Result<(), Er
             adapter.connect_kline(&obd.address, init)?;
         }
         Protocol::Iso8 => adapter.connect_kline(&obd.address, KLineInit::Iso9141)?,
+        Protocol::Doip => adapter.connect_doip(&obd.address)?,
         Protocol::Other => return Err(Error::Unsupported("this ECU's protocol".into())),
     }
     Ok(())
@@ -1009,7 +1035,7 @@ pub fn allowed(request: &[u8], expert: bool) -> Result<(), Error> {
 }
 
 fn has_sessions(protocol: Protocol) -> bool {
-    matches!(protocol, Protocol::Can | Protocol::Kwp2000)
+    matches!(protocol, Protocol::Can | Protocol::Kwp2000 | Protocol::Doip)
 }
 
 /// The session screens are read in: extended diagnostic if the ECU has one, else
@@ -1045,7 +1071,8 @@ fn scan_targets<R>(db: &Database<R>, project: Option<&str>) -> Vec<(Protocol, St
     };
     all.into_iter()
         .filter(|(bus, address)| {
-            matches!(bus, Protocol::Can | Protocol::Kwp2000) && !matches!(*address, "00" | "FF")
+            matches!(bus, Protocol::Can | Protocol::Kwp2000 | Protocol::Doip)
+                && !matches!(*address, "00" | "FF")
         })
         .map(|(bus, address)| (bus, address.to_owned()))
         .collect()

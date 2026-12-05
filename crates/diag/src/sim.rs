@@ -8,20 +8,18 @@ use std::ops::ControlFlow;
 use std::thread;
 use std::time::Duration;
 
-use crate::db::{Addressing, AutoIdent, Database, EcuEntry, EcuFile, Protocol, Request};
+use crate::db::{AutoIdent, Database, EcuEntry, EcuFile, Protocol, Request};
 use crate::elm::{self, CanBitRate, KLineInit};
 use crate::hex;
 use crate::session::Adapter;
 
-/// A bus (`Can` or `Kwp2000` for K-line) and a diagnostic address.
+/// A bus (`Can`, `Kwp2000` for K-line, or `Doip`) and a diagnostic address.
 type Target = (Protocol, String);
 
 pub struct Simulator<R> {
     db: Database<R>,
     /// The definition each target answers as: the first a scan can identify.
     hrefs: BTreeMap<Target, String>,
-    /// CAN request ID -> address.
-    addresses: BTreeMap<String, String>,
     target: Option<Target>,
     /// The last definition loaded, by href.
     file: Option<(String, EcuFile)>,
@@ -39,19 +37,9 @@ impl<R: Read + Seek> Simulator<R> {
                     .or_insert_with(|| href.clone());
             }
         }
-        let addressing = Addressing::builtin();
-        let mut addresses = BTreeMap::new();
-        for (_, address) in hrefs.keys().filter(|(bus, _)| *bus == Protocol::Can) {
-            for extended in [false, true] {
-                if let Some((tx, _)) = addressing.can_ids(address, extended) {
-                    addresses.insert(tx.to_owned(), address.clone());
-                }
-            }
-        }
         Self {
             db,
             hrefs,
-            addresses,
             target: None,
             file: None,
             cleared: BTreeSet::new(),
@@ -97,14 +85,24 @@ impl<R: Read + Seek> Simulator<R> {
 }
 
 impl<R: Read + Seek> Adapter for Simulator<R> {
-    fn connect_can(&mut self, request_id: &str, _: &str, _: CanBitRate) -> Result<(), elm::Error> {
-        let address = self.addresses.get(&request_id.to_ascii_uppercase());
-        self.target = address.map(|address| (Protocol::Can, address.clone()));
+    fn connect_can(
+        &mut self,
+        address: &str,
+        _: &str,
+        _: &str,
+        _: CanBitRate,
+    ) -> Result<(), elm::Error> {
+        self.target = Some((Protocol::Can, address.to_ascii_uppercase()));
         Ok(())
     }
 
     fn connect_kline(&mut self, address: &str, _: KLineInit) -> Result<(), elm::Error> {
         self.target = Some((Protocol::Kwp2000, address.to_ascii_uppercase()));
+        Ok(())
+    }
+
+    fn connect_doip(&mut self, address: &str) -> Result<(), elm::Error> {
+        self.target = Some((Protocol::Doip, address.to_ascii_uppercase()));
         Ok(())
     }
 
@@ -137,18 +135,14 @@ impl<R: Read + Seek> Adapter for Simulator<R> {
 
 /// The bus a scan finds this definition on, if its identity can be reported so
 /// that the scan matches it. ddt4all reads the diagnostic version as a decimal
-/// byte, and keeps 63 characters of a UDS supplier and 16 of a version; K-line
-/// identification records hold a 4-character supplier and 2-byte software and
-/// version numbers.
+/// byte; K-line identification records hold a 4-character supplier and 2-byte
+/// software and version numbers.
 fn identifiable_on(ecu: &EcuEntry) -> Option<Protocol> {
     let ident = ecu.autoidents.first()?;
     ident.diagnostic_version.trim().parse::<u8>().ok()?;
     match ecu.protocol {
-        Protocol::Can => {
-            let fits =
-                ident.supplier_code.trim_end().len() <= 63 && ident.version.trim_end().len() <= 16;
-            fits.then_some(Protocol::Can)
-        }
+        // UDS identification, which holds any identity.
+        Protocol::Can | Protocol::Doip => Some(ecu.protocol),
         Protocol::Kwp2000 => {
             let two_bytes = |text: &str| text.len() == 4 && hex::parse(text).is_some();
             let fits = ident.supplier_code.len() <= 4
@@ -391,7 +385,7 @@ mod tests {
         let mut simulator = Simulator::new(database());
         // Address 01 (ABS) has no ECU in the database.
         simulator
-            .connect_can("740", "760", CanBitRate::Kbps500)
+            .connect_can("01", "740", "760", CanBitRate::Kbps500)
             .unwrap();
         assert!(matches!(
             simulator.request(&[0x10, 0x03]),

@@ -22,7 +22,13 @@ impl Fake {
 }
 
 impl Adapter for Fake {
-    fn connect_can(&mut self, tx: &str, rx: &str, rate: CanBitRate) -> Result<(), elm::Error> {
+    fn connect_can(
+        &mut self,
+        _: &str,
+        tx: &str,
+        rx: &str,
+        rate: CanBitRate,
+    ) -> Result<(), elm::Error> {
         self.log.push(format!("can {tx} {rx} {rate:?}"));
         Ok(())
     }

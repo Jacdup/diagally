@@ -286,7 +286,13 @@ mod tests {
     }
 
     impl Adapter for Fake {
-        fn connect_can(&mut self, _: &str, _: &str, _: CanBitRate) -> Result<(), elm::Error> {
+        fn connect_can(
+            &mut self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: CanBitRate,
+        ) -> Result<(), elm::Error> {
             Ok(())
         }
 

@@ -28,7 +28,13 @@ impl Fake {
 }
 
 impl Adapter for Fake {
-    fn connect_can(&mut self, tx: &str, rx: &str, rate: CanBitRate) -> Result<(), elm::Error> {
+    fn connect_can(
+        &mut self,
+        _: &str,
+        tx: &str,
+        rx: &str,
+        rate: CanBitRate,
+    ) -> Result<(), elm::Error> {
         self.target = tx.into();
         self.log.push(format!("can {tx} {rx} {rate:?}"));
         Ok(())
@@ -37,6 +43,12 @@ impl Adapter for Fake {
     fn connect_kline(&mut self, address: &str, init: KLineInit) -> Result<(), elm::Error> {
         self.target = address.into();
         self.log.push(format!("kline {address} {init:?}"));
+        Ok(())
+    }
+
+    fn connect_doip(&mut self, address: &str) -> Result<(), elm::Error> {
+        self.target = address.into();
+        self.log.push(format!("doip {address}"));
         Ok(())
     }
 
@@ -214,6 +226,52 @@ fn scans_every_address_without_a_vehicle() {
         .scan(&database(), None, |done, _, _| tried = done)
         .unwrap();
     assert_eq!((tried, ecus.len()), (4, 3), "ABS at 01 doesn't answer");
+}
+
+#[test]
+fn scans_and_opens_ecus_on_ethernet() {
+    // As ddt4all's converter lists them: no protocol.
+    let index = r#"{"GW.json": {"ecuname": "Gateway", "group": "GW", "protocol": "",
+        "address": "D4", "projects": ["XHN"], "autoidents": [{"diagnostic_version": "8",
+        "supplier_code": "SUPPLIER", "soft_version": "SOFT-1", "version": "VERSION-0001-0002-3"}]}}"#;
+    // Versions this long are why identities are read whole.
+    let (supplier, soft, version) = (
+        ascii("SUPPLIER"),
+        ascii("SOFT-1"),
+        ascii("VERSION-0001-0002-3"),
+    );
+    let adapter = Fake::default().answers(
+        "D4",
+        &[
+            ("1003", "5003"),
+            ("22F1A0", "62F1A008"),
+            ("22F18A", &format!("62F18A{supplier}")),
+            ("22F194", &format!("62F194{soft}")),
+            ("22F195", &format!("62F195{version}")),
+            ("1001", "5001"),
+        ],
+    );
+    let mut session = Session::new(adapter);
+    let ecus = session
+        .scan(&archive(&[("db.json", index)]), Some("XHN"), |_, _, _| {})
+        .unwrap();
+    assert_eq!(
+        ecus,
+        [found(
+            "D4",
+            Protocol::Doip,
+            "GW.json",
+            ["8", "SUPPLIER", "SOFT-1", "VERSION-0001-0002-3"]
+        )]
+    );
+    assert_eq!(session.adapter.log[0], "doip D4");
+    let obd = Obd {
+        protocol: Protocol::Doip,
+        address: "D4".into(),
+        ..Obd::default()
+    };
+    connect(&mut session.adapter, &obd).unwrap();
+    assert_eq!(session.adapter.log.last().unwrap(), "doip D4");
 }
 
 #[test]
@@ -615,7 +673,7 @@ fn sends_commands_typed_by_the_user() {
 fn reconnects_the_open_ecu_after_working_on_the_adapter() {
     let mut session = opened();
     session
-        .run_on_adapter(|adapter| adapter.connect_can("7E0", "7E8", CanBitRate::Kbps500))
+        .run_on_adapter(|adapter| adapter.connect_can("7A", "7E0", "7E8", CanBitRate::Kbps500))
         .unwrap()
         .unwrap();
     session.read_screen(&screen()).unwrap();

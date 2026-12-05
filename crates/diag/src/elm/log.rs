@@ -77,7 +77,7 @@ impl SessionLog {
     }
 
     /// A diagnostic request to the ECU at `address` and what came of it.
-    pub(super) fn request(
+    pub(crate) fn request(
         &mut self,
         address: &str,
         payload: &[u8],

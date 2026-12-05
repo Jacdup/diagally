@@ -1,7 +1,8 @@
 //! Diagnostics core for diagally: adapter transport, ELM327 driver,
-//! diagnostic protocols and the ECU database.
+//! DoIP client, diagnostic protocols and the ECU database.
 
 pub mod db;
+pub mod doip;
 pub mod elm;
 pub mod hex;
 pub mod macros;

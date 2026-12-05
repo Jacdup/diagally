@@ -320,7 +320,7 @@ impl<R> Database<R> {
     }
 
     /// The href of the definition for an ECU that reported `ident` on `bus`
-    /// (`Can`, or `Kwp2000` for K-line): an exact match, else the same supplier and
+    /// (`Can`, `Kwp2000` for K-line, or `Doip`): an exact match, else the same supplier and
     /// software with the nearest version. As in ddt4all, the address is not used.
     pub fn identify(&self, bus: Protocol, ident: &AutoIdent) -> Option<(&str, Match)> {
         let known = || {
@@ -332,7 +332,7 @@ impl<R> Database<R> {
         };
         let exact = known().find(|&(_, protocol, known)| {
             let on_bus = match protocol {
-                Protocol::Can | Protocol::Kwp2000 => protocol == bus,
+                Protocol::Can | Protocol::Kwp2000 | Protocol::Doip => protocol == bus,
                 Protocol::Iso8 | Protocol::Other => true,
             };
             on_bus && known.matches(ident)
@@ -346,6 +346,7 @@ impl<R> Database<R> {
                 let protocol_bus = match protocol {
                     Protocol::Kwp2000 | Protocol::Iso8 => Protocol::Kwp2000,
                     Protocol::Can | Protocol::Other => Protocol::Can,
+                    Protocol::Doip => Protocol::Doip,
                 };
                 protocol_bus == bus && known.matches_approximately(ident)
             })
