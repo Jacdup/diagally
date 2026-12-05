@@ -1,6 +1,6 @@
 # diagally
 
-Diagnostics for Renault and Nissan vehicles through an ELM327-compatible adapter, with a deliberately minimal interface.
+Diagnostics for Renault and Nissan vehicles through an ELM327-compatible adapter, or over Ethernet (DoIP) on newer cars, with a deliberately minimal interface.
 
 **Status:** early development. Not yet tried on a car.
 

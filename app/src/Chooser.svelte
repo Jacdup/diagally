@@ -76,7 +76,7 @@
         <span class="title">{definition.name}</span>
         {#if meaning}<span class="small">{meaning}</span>{/if}
         <span class="muted small">
-          {definition.group} · {definition.address}{definition.bus === "KWP2000" ? ` · ${s.vehicle.kline}` : ""}
+          {definition.group} · {definition.address}{definition.bus === "CAN" ? "" : ` · ${s.vehicle.buses[definition.bus]}`}
           {#if definition.ident && identity(definition.ident)}· {identity(definition.ident)}{/if}
         </span>
         {#if (card || every) && definition.fitted}<span class="tag exact">{s.chooser.fitted}</span>{/if}

@@ -18,8 +18,10 @@ use std::io::BufWriter;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use diag::db::{Addressing, AutoIdent, Database, EcuFile, Fault, Layout, Match, Protocol};
+use diag::doip::{self, Doip};
 use diag::elm::{self, Elm, SessionLog};
 use diag::session::{self, Adapter, Error, Found, RequestValues, Session, Stage};
 use diag::sim::Simulator;
@@ -31,6 +33,8 @@ use tauri::{AppHandle, Emitter, Manager};
 const SIMULATOR: &str = "Simulator";
 /// ELM327 adapters' usual serial speed; others are tried after it.
 const BAUD_RATE: u32 = 38400;
+/// How long cars on Ethernet get to answer: gateways wait up to half a second.
+const DISCOVERY_WAIT: Duration = Duration::from_secs(1);
 
 type Result<T> = std::result::Result<T, String>;
 type DiagSession = Session<Box<dyn Adapter + Send>>;
@@ -42,7 +46,8 @@ const RECONNECTED: &str = "Adapter reconnected. Try again.";
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Settings {
-    /// A serial port, "<ip>:<port>" for WiFi, or the simulator.
+    /// A serial port, "<ip>:<port>" for WiFi, "<ip>:13400" for a car's DoIP
+    /// gateway, or the simulator.
     adapter: String,
     /// Path of ecu.zip.
     database: String,
@@ -122,6 +127,15 @@ struct Card {
     /// For a definition found by testing: reads answered, and its reads.
     reads: Option<(usize, usize)>,
     ident: AutoIdent,
+}
+
+/// A car found on Ethernet.
+#[derive(Debug, Serialize)]
+struct EthernetCar {
+    /// Its gateway, as `connect` takes it: "<ip>:13400".
+    address: String,
+    /// Empty if the car doesn't say.
+    vin: String,
 }
 
 /// A serial port an adapter may be on.
@@ -233,15 +247,19 @@ fn log_dir(app: &AppHandle) -> Option<PathBuf> {
 }
 
 /// Best effort, like settings: diagnostics go on without a log.
+fn session_log(app: &AppHandle) -> Option<SessionLog> {
+    log_dir(app).and_then(|dir| SessionLog::in_dir(&dir).ok())
+}
+
 fn logged<T: Transport>(mut elm: Elm<T>, app: &AppHandle) -> Elm<T> {
-    if let Some(log) = log_dir(app).and_then(|dir| SessionLog::in_dir(&dir).ok()) {
+    if let Some(log) = session_log(app) {
         elm.log_to(log);
     }
     elm
 }
 
 /// Opens `adapter` (a serial port, "<ip>:<port>", or the simulator of `database`),
-/// returning it and its identity.
+/// returning it and its identity. Port 13400 is a car's DoIP gateway.
 fn open_adapter(
     adapter: &str,
     database: &str,
@@ -250,6 +268,17 @@ fn open_adapter(
     if adapter == SIMULATOR {
         let simulated = Database::open(database).map_err(text)?;
         return Ok((Box::new(Simulator::new(simulated)), SIMULATOR.to_owned()));
+    }
+    if adapter
+        .rsplit_once(':')
+        .is_some_and(|(_, port)| port == doip::PORT.to_string())
+    {
+        let mut car = Doip::connect(adapter).map_err(text)?;
+        if let Some(log) = session_log(app) {
+            car.log_to(log);
+        }
+        let identity = format!("DoIP gateway {:04X}", car.gateway());
+        return Ok((Box::new(car), identity));
     }
     if adapter.contains(':') {
         let elm = logged(Elm::open_tcp(adapter).map_err(text)?, app);
@@ -388,6 +417,22 @@ fn adapters() -> Vec<Port> {
             }
         })
         .collect()
+}
+
+/// Cars whose diagnostic gateways answer on the system's networks.
+#[tauri::command]
+async fn cars_on_ethernet() -> Result<Vec<EthernetCar>> {
+    let found = tauri::async_runtime::spawn_blocking(|| doip::discover(DISCOVERY_WAIT))
+        .await
+        .map_err(text)?
+        .map_err(text)?;
+    Ok(found
+        .into_iter()
+        .map(|car| EthernetCar {
+            address: std::net::SocketAddr::new(car.ip, doip::PORT).to_string(),
+            vin: car.vin,
+        })
+        .collect())
 }
 
 #[tauri::command]
@@ -868,6 +913,7 @@ fn main() {
             settings,
             log_folder,
             adapters,
+            cars_on_ethernet,
             connect,
             disconnect,
             scan,

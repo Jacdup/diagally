@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { open } from "@tauri-apps/plugin-dialog";
-  import { api, type Port } from "./api";
+  import { api, type EthernetCar, type Port } from "./api";
   import { report } from "./notice.svelte";
   import { s } from "./strings";
   import Icon from "./Icon.svelte";
@@ -11,7 +11,9 @@
   }: { onconnected: (adapter: string, vehicles: [string, string][], vehicle: string) => void } =
     $props();
 
-  const modes = ["usb", "bluetooth", "wifi", "demo"] as const;
+  const modes = ["usb", "bluetooth", "wifi", "ethernet", "demo"] as const;
+  /** The port of cars' diagnostic gateways. */
+  const DOIP_PORT = ":13400";
   /** What the backend opens as the simulated vehicle. */
   const SIMULATOR = "Simulator";
 
@@ -19,12 +21,20 @@
   let ports = $state<Port[]>([]);
   let port = $state("");
   let wifi = $state("192.168.0.10:35000");
+  let cars = $state<EthernetCar[]>([]);
+  let car = $state("");
+  let looking = $state(false);
   let database = $state("");
   let busy = $state(false);
 
   // Ports the system doesn't say the type of show under both USB and Bluetooth.
   const listed = $derived(ports.filter((p) => p.kind === mode || p.kind === "other"));
-  const target = $derived(mode === "demo" ? SIMULATOR : mode === "wifi" ? wifi.trim() : port);
+  const target = $derived.by(() => {
+    if (mode === "demo") return SIMULATOR;
+    if (mode === "wifi") return wifi.trim();
+    if (mode === "ethernet") return cars.length ? car : "";
+    return port;
+  });
 
   $effect(() => {
     if (!listed.some((p) => p.name === port)) port = listed[0]?.name ?? "";
@@ -37,6 +47,9 @@
       database = saved.database;
       if (saved.adapter === SIMULATOR) {
         mode = "demo";
+      } else if (saved.adapter.endsWith(DOIP_PORT)) {
+        car = saved.adapter;
+        choose("ethernet");
       } else if (saved.adapter.includes(":")) {
         mode = "wifi";
         wifi = saved.adapter;
@@ -55,6 +68,23 @@
       ports = await api.adapters();
     } catch (error) {
       report(error);
+    }
+  }
+
+  function choose(option: (typeof modes)[number]) {
+    mode = option;
+    if (option === "ethernet") lookForCars();
+  }
+
+  async function lookForCars() {
+    looking = true;
+    try {
+      cars = await api.carsOnEthernet();
+      if (cars.length && !cars.some((found) => found.address === car)) car = cars[0].address;
+    } catch (error) {
+      report(error);
+    } finally {
+      looking = false;
     }
   }
 
@@ -88,7 +118,7 @@
           role="radio"
           aria-checked={mode === option}
           class:active={mode === option}
-          onclick={() => (mode = option)}
+          onclick={() => choose(option)}
           disabled={busy}>{s.connect.modes[option]}</button
         >
       {/each}
@@ -115,6 +145,27 @@
     <div class="field">
       <p class="muted small">{mode === "usb" ? s.connect.noUsb : s.connect.noBluetooth}</p>
       <button class="secondary" onclick={refresh} disabled={busy}>{s.connect.refresh}</button>
+    </div>
+  {:else if mode === "ethernet" && looking}
+    <p class="muted small" role="status">{s.connect.lookingForCar}</p>
+  {:else if mode === "ethernet" && cars.length}
+    <div class="field">
+      <span>{s.connect.car}</span>
+      <div class="row">
+        <select bind:value={car} disabled={busy} aria-label={s.connect.car}>
+          {#each cars as option (option.address)}
+            <option value={option.address}>{option.vin ? `${option.vin} · ${option.address}` : option.address}</option>
+          {/each}
+        </select>
+        <button class="icon" onclick={lookForCars} disabled={busy} aria-label={s.connect.refresh} title={s.connect.refresh}>
+          <Icon name="refresh" />
+        </button>
+      </div>
+    </div>
+  {:else if mode === "ethernet"}
+    <div class="field">
+      <p class="muted small">{s.connect.noCar}</p>
+      <button class="secondary" onclick={lookForCars} disabled={busy}>{s.connect.refresh}</button>
     </div>
   {:else if mode === "wifi"}
     <label class="field">

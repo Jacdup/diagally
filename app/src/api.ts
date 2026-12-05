@@ -4,6 +4,8 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 export type Settings = { adapter: string; database: string; vehicle: string };
 export type Port = { name: string; kind: "usb" | "bluetooth" | "other"; description: string };
+/** A car found on Ethernet: `address` is what `connect` takes. */
+export type EthernetCar = { address: string; vin: string };
 export type Ident = {
   diagnostic_version: string;
   supplier_code: string;
@@ -23,8 +25,8 @@ export type Definition = {
 };
 export type Card = {
   address: string;
-  /** Some addresses answer on both buses. */
-  bus: "CAN" | "KWP2000";
+  /** Some addresses answer on both CAN and K-line. "DoIP": on the car's Ethernet. */
+  bus: "CAN" | "KWP2000" | "DoIP";
   name: string;
   group: string;
   /** "tested": the ECU answers every read of a definition found by testing. */
@@ -187,6 +189,7 @@ export const api = {
   settings: () => invoke<Settings>("settings"),
   logFolder: () => invoke<string>("log_folder"),
   adapters: () => invoke<Port[]>("adapters"),
+  carsOnEthernet: () => invoke<EthernetCar[]>("cars_on_ethernet"),
   connect: (adapter: string, database: string) =>
     invoke<Connected>("connect", { adapter, database }),
   disconnect: () => invoke<void>("disconnect"),

@@ -62,15 +62,13 @@ Not ported:
   - the `Connect to: [<ECU>]` markers, so `tools/elm_traces.py` cuts no scan cases from diagally's logs
 - **Error counters:** frame errors, `BUFFER FULL`, `?`, `NO DATA`, timeouts, RX and CAN errors. diagally only uses frame errors and `BUFFER FULL`, to switch to manual flow control.
 - **Closing:** ddt4all sends `ATZ` when it closes the adapter (`ELM.__del__`), and has `ATPC` (`close_protocol`).
-- **Not in milestone 1:**
-  - DoIP (`core/doip`)
-  - the custom USB-CAN device (`core/usbdevice`)
+- **Custom USB-CAN device** (`core/usbdevice`).
+- **DoIP settings:** the gateway's address, port and timeout. diagally finds cars itself. Also the entity status and power mode requests, which ddt4all defines but doesn't send, and TLS connections.
 
 ## Session omissions (scanning, screens, faults)
 
 - **Scanning:**
   - other CAN lines and scanning at 250k (`ecu_scanner.py` `scan`, `canline`)
-  - DoIP scanning (`scan_doip`)
   - `ATPC` at the end of a scan
   - ISO 9141 addresses, which ddt4all doesn't scan either
 - **Writing to the adapter:** raw ELM commands (ddt4all's manual command sends them unchecked), and per-request ELM logging in the UI log.
@@ -94,7 +92,19 @@ Not ported:
 - **"Response pending":** every such notice is ignored when the real reply also came. ddt4all drops only the first. On CAN, when only the notice came, diagally keeps the adapter listening with tester presents that want no reply (`3E 80`) until the real reply comes, or the ECU stays silent for 5 s. ddt4all returns the notice, and the reply turns up unread during its next tester present. On K-line, where anything sent could collide with the ECU's reply, diagally listens instead with `AT MA`, which sends nothing, and stops it with a space. ELM327s from v2.1 wait by themselves on CAN and KWP2000; clones don't.
 - **K-line replies:** adapter notes such as `BUS INIT: ...OK` aren't mixed into the reply bytes.
 
+**Ethernet (DoIP)** (`doip.rs`; ddt4all's `core/doip` is marked experimental and off by default)
+- **Finding cars:** a vehicle identification request goes to the network the system prefers for broadcasts and to link-local ones (a cable straight to the car). ddt4all asks one address it is given (192.168.0.12 by default). An address ending in `:13400`, typed as a WiFi adapter's, connects to a gateway too.
+- **ECU addresses:** CAN ECUs are reached through the gateway at logical address 0x1000 + their address, and Ethernet ECUs at their address, as DDT2000's vehicle list (`vehicles/projects.xml`) gives them for every car with a DoIP gateway. ddt4all sends a CAN ECU's requests to the Ethernet ECU it reached last.
+- **Scanning:** a DoIP car's CAN ECUs are scanned through the gateway along with its Ethernet ECUs. ddt4all scans the Ethernet ones only.
+- **Database:** definitions without a protocol are Ethernet ECUs: ddt4all's converter writes no protocol for them, and ddt4all can't open them.
+- **Routing activation:** succeeds on response code 10, as in ISO 13400-2. ddt4all reads the code from the wrong byte.
+- **Protocol version:** 2 (ISO 13400-2:2012), or the gateway's own if it refuses that one. ddt4all sends 2 only.
+- **Replies:** "response pending" notices are waited out, 5 s each, and late replies to an earlier request are skipped. ddt4all returns either as the reply.
+- **Keep-alive:** the session start is sent again after 4 s without requests, as on CAN.
+- **OBD adapter only:** K-line ECUs, the CAN sniffer and adapter commands in macros.
+
 **Session**
+- **Identification:** a UDS ECU's supplier and version are read whole, as ddt4all reads them over DoIP. Over CAN it keeps 63 characters of the supplier and 16 of the version, so it can't identify ECUs with longer ones: 764 of the 6,409 UDS definitions in one `ecu.zip`.
 - **Scan results:** a scan also lists ECUs that answer but have no definition in the database. ddt4all only logs them.
 - **Closest matches:** ECUs a scan didn't identify exactly can be matched by testing. diagally tries every definition in the database for the ECU's address and bus, sending only its reads (21 and 22). It keeps the definition whose reads the ECU answers the largest share of, and stops at one it answers in full. The search can be cancelled: ECUs searched in full keep their match. ddt4all has no such search.
 - **CAN speed:** ECUs are reached at the speed the scan found them at (500 kbit/s), whatever their definition says. ddt4all uses the definition's (250 kbit/s for 250000 or 10400). A closest match from another model can name the wrong speed, and sending at it fills the car's bus with errors.
@@ -161,7 +171,7 @@ Not ported:
   - user-made ECUs (`json/*.json.targets`)
   - converting `vehicles/projects.xml`
   - building `ecu.zip` with its graphics (`core/parameters/helpers.py`)
-- **Addressing:** DoIP addressing tables, and finding an address from a CAN ID (ambiguous in the tables).
+- **Addressing:** finding an address from a CAN ID (ambiguous in the tables). ddt4all's DoIP address table isn't needed: the database has definitions at all of its addresses, and Ethernet ECUs are scanned at those.
 - **Unused fields:**
   - request `minbytes`, `deny_sds`
   - data item `ref`
