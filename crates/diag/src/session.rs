@@ -142,12 +142,7 @@ impl fmt::Display for Error {
         match self {
             Self::Adapter(e) => e.fmt(f),
             Self::Refused(negative) => write!(f, "the ECU refused: {negative}"),
-            Self::Blocked(service) => {
-                write!(
-                    f,
-                    "service {service:02X} can change the ECU; turn on Expert mode to send it"
-                )
-            }
+            Self::Blocked(_) => f.write_str("Expert mode needed"),
             Self::Missing(what) => write!(f, "the ECU file has no {what}"),
             Self::Encode(e) => e.fmt(f),
             Self::Undecodable => f.write_str("the fault list couldn't be read"),
@@ -650,36 +645,7 @@ impl<A: Adapter> Session<A> {
 
     /// Connects to the ECU `obd` describes.
     fn connect(&mut self, obd: &Obd) -> Result<(), Error> {
-        if obd.address == "00" {
-            return Err(Error::Unsupported(
-                "an ECU file without a diagnostic address".into(),
-            ));
-        }
-        match obd.protocol {
-            Protocol::Can => {
-                // ECUs are reached at the speed scans find them at. A definition's
-                // speed (250 kbit/s for 250000 or 10400) is that of the cars it was
-                // written for: one from another model can name the wrong speed, and
-                // sending at it fills the bus with errors.
-                // shortcut: one speed for every ECU; keep each ECU's speed when scans
-                // also look at 250 kbit/s.
-                self.adapter
-                    .connect_can(&obd.send_id, &obd.recv_id, SCAN_RATE)?;
-            }
-            Protocol::Kwp2000 => {
-                let init = if obd.fastinit {
-                    KLineInit::Fast
-                } else {
-                    KLineInit::Slow
-                };
-                self.adapter.connect_kline(&obd.address, init)?;
-            }
-            Protocol::Iso8 => self
-                .adapter
-                .connect_kline(&obd.address, KLineInit::Iso9141)?,
-            Protocol::Other => return Err(Error::Unsupported("this ECU's protocol".into())),
-        }
-        Ok(())
+        connect(&mut self.adapter, obd)
     }
 
     /// The open ECU's definition.
@@ -911,12 +877,7 @@ impl<A: Adapter> Session<A> {
     /// Sends a request, refusing services that can change the ECU outside Expert
     /// mode, and turning a negative reply into an error.
     fn send(&mut self, request: &[u8]) -> Result<Vec<u8>, Error> {
-        let service = *request
-            .first()
-            .ok_or_else(|| Error::Missing("request bytes".into()))?;
-        if !self.expert && !SAFE_SERVICES.contains(&service) {
-            return Err(Error::Blocked(service));
-        }
+        allowed(request, self.expert)?;
         let reply = self.adapter.request(request)?;
         match NegativeResponse::parse(&reply) {
             Some(negative) => Err(Error::Refused(negative)),
@@ -969,6 +930,49 @@ pub fn diagnostic_sessions(file: &EcuFile) -> Vec<(String, Vec<u8>)> {
         }
     }
     sessions
+}
+
+/// Connects `adapter` to the ECU `obd` describes.
+pub fn connect<A: Adapter + ?Sized>(adapter: &mut A, obd: &Obd) -> Result<(), Error> {
+    if obd.address == "00" {
+        return Err(Error::Unsupported(
+            "an ECU file without a diagnostic address".into(),
+        ));
+    }
+    match obd.protocol {
+        Protocol::Can => {
+            // ECUs are reached at the speed scans find them at. A definition's
+            // speed (250 kbit/s for 250000 or 10400) is that of the cars it was
+            // written for: one from another model can name the wrong speed, and
+            // sending at it fills the bus with errors.
+            // shortcut: one speed for every ECU; keep each ECU's speed when scans
+            // also look at 250 kbit/s.
+            adapter.connect_can(&obd.send_id, &obd.recv_id, SCAN_RATE)?;
+        }
+        Protocol::Kwp2000 => {
+            let init = if obd.fastinit {
+                KLineInit::Fast
+            } else {
+                KLineInit::Slow
+            };
+            adapter.connect_kline(&obd.address, init)?;
+        }
+        Protocol::Iso8 => adapter.connect_kline(&obd.address, KLineInit::Iso9141)?,
+        Protocol::Other => return Err(Error::Unsupported("this ECU's protocol".into())),
+    }
+    Ok(())
+}
+
+/// Whether `request` may be sent: services that can change an ECU need Expert
+/// mode.
+pub fn allowed(request: &[u8], expert: bool) -> Result<(), Error> {
+    let service = *request
+        .first()
+        .ok_or_else(|| Error::Missing("request bytes".into()))?;
+    if !expert && !SAFE_SERVICES.contains(&service) {
+        return Err(Error::Blocked(service));
+    }
+    Ok(())
 }
 
 fn has_sessions(protocol: Protocol) -> bool {
