@@ -8,6 +8,6 @@
 <svelte:head><title>{utility.name}</title></svelte:head>
 
 <main class="utility">
-  <utility.component />
+  <utility.component {...utility.props} />
 </main>
 <Toast />

@@ -123,11 +123,26 @@ h3 {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.18);
+  max-height: calc(100vh - 4rem);
+  overflow-y: auto;
+}
+
+.menu-list [role="group"] {
+  display: flex;
+  flex-direction: column;
 }
 
 .menu-list button {
   text-align: left;
   padding: 0.45rem 0.75rem;
+  white-space: nowrap;
+}
+
+.menu-group {
+  padding: 0.6rem 0.75rem 0.2rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--muted);
 }
 
 .menu-list button:hover {
@@ -782,7 +797,8 @@ progress {
   margin: 0.75rem 0;
 }
 
-.verdict.fault {
+.verdict.fault,
+.verdict.bad {
   border-left-color: var(--danger);
 }
 
@@ -790,7 +806,8 @@ progress {
   border-left-color: var(--good);
 }
 
-.verdict.waiting {
+.verdict.waiting,
+.verdict.warning {
   border-left-color: var(--warn);
 }
 
@@ -850,6 +867,29 @@ progress {
 .file {
   align-self: center;
   overflow-wrap: anywhere;
+}
+
+/* An ECU plugin's window */
+.plugin-panel input:not([type="checkbox"]),
+.plugin-panel output {
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+
+.plugin-panel .row {
+  align-items: center;
+}
+
+.plugin-panel input:not([type="checkbox"]),
+.plugin-panel output {
+  flex: 1;
+}
+
+.plugin-panel input:not([type="checkbox"]) {
+  text-transform: uppercase;
+}
+
+.plugin-panel .switch {
+  margin-bottom: 0.9rem;
 }
 
 /* A utility's own window */

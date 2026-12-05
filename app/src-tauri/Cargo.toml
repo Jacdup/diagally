@@ -11,6 +11,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 diag = { path = "../../crates/diag" }
+plugins = { path = "../../crates/plugins" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 systems = { path = "../../crates/systems" }

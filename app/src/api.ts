@@ -119,6 +119,40 @@ export type Verdict = {
 /** A system check's result: one outcome per check, in the system's order. */
 export type Report = { checks: Outcome[]; verdict: Verdict; findings: Finding[]; notes: string[] };
 
+/** A plugin as the Utilities menu lists it. */
+export type Plugin = { id: string; name: string; group: string };
+export type PluginAction = {
+  id: string;
+  label: string;
+  /** Writes to the ECU. */
+  danger: boolean;
+  enabled: boolean;
+  /** Asked before running it. */
+  confirm: string | null;
+};
+export type PluginField = {
+  id: string;
+  label: string;
+  /** "text" is read only; a toggle's value is "true" or "false". */
+  kind: "text" | "input" | "toggle";
+  value: string;
+  max: number | null;
+  /** The action to run when the value changes. */
+  on_change: string | null;
+  /** A button beside the field. */
+  action: PluginAction | null;
+};
+/** A plugin's window, as the plugin describes it. */
+export type PluginView = {
+  warning: string | null;
+  hint: string | null;
+  fields: PluginField[];
+  actions: PluginAction[];
+  status: { text: string; level: "ok" | "warning" | "bad" } | null;
+  /** An action to repeat while the window is open, and the pause between, in ms. */
+  poll: [string, number] | null;
+};
+
 /** A line of a running macro's output, or `clear` for its `cls`. */
 export type MacroOutput = { clear: boolean; text: string };
 
@@ -131,6 +165,12 @@ export const api = {
   stopMacro: () => invoke<void>("stop_macro"),
   onMacroOutput: (handle: (output: MacroOutput) => void): Promise<UnlistenFn> =>
     listen<MacroOutput>("macro-output", (event) => handle(event.payload)),
+  plugins: () => invoke<Plugin[]>("plugin_list"),
+  /** Opens plugin `id` on its ECU; the view of its window. */
+  pluginOpen: (id: string) => invoke<PluginView>("plugin_open", { id }),
+  pluginAct: (id: string, action: string, fields: Record<string, string>) =>
+    invoke<PluginView>("plugin_act", { id, action, fields }),
+  pluginClose: (id: string) => invoke<void>("plugin_close", { id }),
   settings: () => invoke<Settings>("settings"),
   logFolder: () => invoke<string>("log_folder"),
   adapters: () => invoke<Port[]>("adapters"),

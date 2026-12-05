@@ -6,6 +6,7 @@ import "./app.css";
 
 // A utility's own window shows only that utility.
 const target = document.getElementById("app")!;
-const utility = windowUtility();
-if (utility) mount(UtilityWindow, { target, props: { utility } });
-else mount(App, { target });
+windowUtility().then((utility) => {
+  if (utility) mount(UtilityWindow, { target, props: { utility } });
+  else mount(App, { target });
+});

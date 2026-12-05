@@ -6,6 +6,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod diagnostics;
+mod plugin_windows;
 mod recording;
 mod utilities;
 
@@ -98,6 +99,8 @@ struct State {
     layout: Option<Layout>,
     /// The Live screen being recorded to a CSV file.
     recording: Option<recording::Recording<BufWriter<File>>>,
+    /// Open plugin windows' plugins, by plugin id.
+    plugins: BTreeMap<String, plugin_windows::Open>,
 }
 
 /// Stops a closest-match search. Kept apart from `State`, which the search holds.
@@ -852,6 +855,10 @@ fn main() {
             utilities::run_macro,
             utilities::macro_key,
             utilities::stop_macro,
+            plugin_windows::plugin_list,
+            plugin_windows::plugin_open,
+            plugin_windows::plugin_act,
+            plugin_windows::plugin_close,
             settings,
             log_folder,
             adapters,

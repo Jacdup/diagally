@@ -624,6 +624,7 @@ name = "diagally"
 version = "0.1.0"
 dependencies = [
  "diag",
+ "plugins",
  "serde",
  "serde_json",
  "systems",

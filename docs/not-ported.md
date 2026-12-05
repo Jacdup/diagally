@@ -106,7 +106,15 @@ Not ported:
 - **ECU files with address 00:** these are CAN message lists, not ECUs, and are refused. ddt4all shows their screens without connecting.
 
 **App**
-- **Utilities:** ddt4all's plugins are in the *Utilities* menu (the wrench in the top bar), each opening in its own window, as ddt4all's do. So far: the CRC calculator and DDT2000 command macros. Closing a macro's window stops it.
+- **Utilities:** ddt4all's plugins are in the *Utilities* menu (the wrench in the top bar), in sections, each opening in its own window, as ddt4all's do. Closing a macro's window stops it.
+- **ECU plugins** (`crates/plugins`, one module each: UCH, airbag and EPS resets, Megane/Scenic II card programming, ZOE water pump counters):
+  - They need a connection, and writes need Expert mode, as everywhere in diagally. ddt4all's plugins write without it.
+  - Each loads its ECU definition by name from the database, `.json` or DDT2000 `.xml`. The Clio IV EPS definition isn't in DDT2000 data.
+  - They work through the adapter like command macros: the ECU open in the main window is connected again after each action.
+  - A reset is offered once a check finds data to reset, except airbag resets, which ddt4all allows at any time.
+  - Card programming: the PIN goes out in the order it is worked out, as ddt4all sends it, though its data is little-endian. ddt4all marks the plugin untested.
+  - ZOE water pump: the pump timer is read only. ddt4all's reset of it writes 0x40000000, not 0, and what 0 is for that signed 32-bit data is unclear.
+  - Clio III EPS: writing the VIN works. ddt4all's has failed since its move to Python 3.
 - **Command macros:**
   - The engine is ddt4all's (`plugins/cmd_macros_lib/cmd_engine.py`, from pyren3's `mod_term.py`), with the same commands and quirks.
   - Macros run in Expert mode only, and refuse reprogramming (programming sessions, transfers), like typed commands.
@@ -160,6 +168,5 @@ Not ported:
 
 ## Application features after milestone 1
 
-- the plugins that reset or program ECUs: UCH resets (Laguna II and III, Megane/Scenic II and III), airbag resets (AB90, RSAT4, Megane III), EPS resets (Clio III and IV, Megane III/ZOE/Fluence), Megane/Scenic II card programming, and ZOE water pump counter reset
 - the sniffer view
 - languages other than English

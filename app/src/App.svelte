@@ -9,7 +9,7 @@
   import Settings from "./Settings.svelte";
   import SystemCheck from "./SystemCheck.svelte";
   import Toast from "./Toast.svelte";
-  import { openUtility, utilities } from "./utilities";
+  import { allUtilities, bySection, openUtility, utilities } from "./utilities";
   import Vehicle from "./Vehicle.svelte";
 
   let view = $state<"connect" | "vehicle" | "ecu" | "diagnostics">("connect");
@@ -24,6 +24,8 @@
   let expert = $state(false);
   let showSettings = $state(false);
   let showUtilities = $state(false);
+  let menu = $state.raw(utilities);
+  allUtilities().then((all) => (menu = all), report);
   /** Diagnostics checks the ECUs a scan matched. */
   const diagnosable = $derived(view !== "connect" && cards.some((card) => card.matched !== "unknown"));
 
@@ -99,14 +101,19 @@
       </button>
       {#if showUtilities}
         <div class="menu-list" role="menu">
-          {#each utilities as utility (utility.id)}
-            <button
-              role="menuitem"
-              onclick={() => {
-                showUtilities = false;
-                openUtility(utility).catch(report);
-              }}>{utility.name}</button
-            >
+          {#each bySection(menu) as [group, items] (group)}
+            <div role="group" aria-label={group || undefined}>
+              {#if group}<span class="menu-group" aria-hidden="true">{group}</span>{/if}
+              {#each items as utility (utility.id)}
+                <button
+                  role="menuitem"
+                  onclick={() => {
+                    showUtilities = false;
+                    openUtility(utility).catch(report);
+                  }}>{utility.name}</button
+                >
+              {/each}
+            </div>
           {/each}
         </div>
       {/if}
