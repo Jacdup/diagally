@@ -82,6 +82,7 @@ Not ported:
 - **Pictures in screens:** labels whose text is `::pic:<file>`, drawn from the database's `graphics/` (`ui/displaymod/label_widget.py`). diagally shows an empty frame.
 - **Screen colours:** colours from the layout. diagally uses its own light and dark theme.
 - **Refresh settings:** the refresh-rate setting, and the CAN-line choice per screen (`setCanLine`).
+- **Translations:** diagally is in English only so far; adding a language is one file (see [translating.md](translating.md)). ddt4all's `.po` files weren't converted, as they cover few of diagally's texts.
 
 ## Deliberate differences from ddt4all
 
@@ -170,7 +171,3 @@ Not ported:
 - **"MoreDTC" follow-up fault reads:** these never worked in ddt4all (`param_widget.py` `readDTC` sends the Python list's text).
 - **Editing:** the data editor, screen designer, JSON export, "Create new ECU" and "Identify ECU".
 - **Simulation mode:** canned replies.
-
-## Application features after milestone 1
-
-- languages other than English

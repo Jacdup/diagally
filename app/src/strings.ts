@@ -1,10 +1,11 @@
 import type { Card } from "./api";
+import { merge, pick, type Translation } from "./i18n";
 
 /** A count with thousands separators: searches run to tens of thousands. */
 const count = (n: number) => n.toLocaleString();
 
-/** Every piece of UI text, kept together for translating later. */
-export const s = {
+/** Every piece of UI text, in English: the text translations start from. */
+const en = {
   back: "Back",
   settings: "Settings",
   dismiss: "Dismiss",
@@ -166,6 +167,21 @@ export const s = {
     close: "Close",
   },
 };
+
+/** A translation, in src/locales/<language tag>.ts: see docs/translating.md. */
+export type Strings = Translation<typeof en>;
+
+const translations = Object.fromEntries(
+  Object.entries(import.meta.glob<Strings>("./locales/*.ts", { eager: true, import: "default" })).map(
+    ([path, strings]) => [path.slice("./locales/".length, -".ts".length), strings],
+  ),
+);
+
+/** The user's language, as the system ranks them, if there is a translation; else English. */
+export const language = pick(navigator.languages, ["en", ...Object.keys(translations)]) ?? "en";
+
+/** Every piece of UI text, in `language`: English where its translation has none. */
+export const s = merge(en, translations[language]);
 
 /** How a card's definition was found, as its tag and Info show it. */
 export const matchText = (card: Card) =>
