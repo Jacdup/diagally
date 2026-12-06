@@ -104,6 +104,7 @@ Not ported:
 
 **Session**
 - **Identification:** a UDS ECU's supplier and version are read whole, as ddt4all reads them over DoIP. Over CAN it keeps 63 characters of the supplier and 16 of the version, so it can't identify ECUs with longer ones: 764 of the 6,409 UDS definitions in one `ecu.zip`.
+- **Identification by address:** where several definitions fit an ECU's identity, one at the ECU's address wins. ddt4all takes the first in its database wherever it is: left and right twins share an identity, and some definitions a placeholder one, so it can name an ECU after one at another address.
 - **Scan results:** a scan also lists ECUs that answer but have no definition in the database. ddt4all only logs them.
 - **Closest matches:** ECUs a scan didn't identify exactly can be matched by testing. diagally tries every definition in the database for the ECU's address and bus, sending only its reads (21 and 22). It keeps the definition whose reads the ECU answers the largest share of, and stops at one it answers in full. The search can be cancelled: ECUs searched in full keep their match. ddt4all has no such search.
 - **CAN speed:** ECUs are reached at the speed the scan found them at (500 kbit/s), whatever their definition says. ddt4all uses the definition's (250 kbit/s for 250000 or 10400). A closest match from another model can name the wrong speed, and sending at it fills the car's bus with errors.

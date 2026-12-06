@@ -328,41 +328,54 @@ impl<R> Database<R> {
             .collect()
     }
 
-    /// The href of the definition for an ECU that reported `ident` on `bus`
-    /// (`Can`, `Kwp2000` for K-line, or `Doip`): an exact match, else the same supplier and
-    /// software with the nearest version. As in ddt4all, the address is not used.
-    pub fn identify(&self, bus: Protocol, ident: &AutoIdent) -> Option<(&str, Match)> {
+    /// The href of the definition for the ECU at `address` that reported `ident`
+    /// on `bus` (`Can`, `Kwp2000` for K-line, or `Doip`): an exact match, else the
+    /// same supplier and software with the nearest version. Definitions at the
+    /// ECU's address come first: left and right twins share an identity, and some
+    /// definitions a placeholder one. Ethernet definitions, which have no protocol
+    /// in ddt4all's database, also fit ECUs found on CAN or K-line, as in ddt4all.
+    pub fn identify(
+        &self,
+        bus: Protocol,
+        address: &str,
+        ident: &AutoIdent,
+    ) -> Option<(&str, Match)> {
         let known = || {
             self.ecus.iter().flat_map(|(href, ecu)| {
                 ecu.autoidents
                     .iter()
-                    .map(move |known| (href.as_str(), ecu.protocol, known))
+                    .map(move |known| (href.as_str(), ecu, known))
             })
         };
-        let exact = known().find(|&(_, protocol, known)| {
-            let on_bus = match protocol {
-                Protocol::Can | Protocol::Kwp2000 | Protocol::Doip => protocol == bus,
-                Protocol::Iso8 | Protocol::Other => true,
-            };
-            on_bus && known.matches(ident)
-        });
+        let elsewhere = |ecu: &EcuEntry| !ecu.address.eq_ignore_ascii_case(address);
+        // min_by_key keeps the first of equals: database order, as in ddt4all.
+        let exact = known()
+            .filter(|&(_, ecu, known)| {
+                let on_bus = match ecu.protocol {
+                    Protocol::Can | Protocol::Kwp2000 => ecu.protocol == bus,
+                    Protocol::Iso8 | Protocol::Doip | Protocol::Other => true,
+                };
+                on_bus && known.matches(ident)
+            })
+            .min_by_key(|&(_, ecu, _)| elsewhere(ecu));
         if let Some((href, ..)) = exact {
             return Some((href, Match::Exact));
         }
         let version = hex_number(&ident.version)?;
         known()
-            .filter(|&(_, protocol, known)| {
-                let protocol_bus = match protocol {
-                    Protocol::Kwp2000 | Protocol::Iso8 => Protocol::Kwp2000,
-                    Protocol::Can | Protocol::Other => Protocol::Can,
-                    Protocol::Doip => Protocol::Doip,
+            .filter(|&(_, ecu, known)| {
+                let on_bus = match ecu.protocol {
+                    Protocol::Kwp2000 | Protocol::Iso8 => bus == Protocol::Kwp2000,
+                    Protocol::Can | Protocol::Other => bus == Protocol::Can,
+                    Protocol::Doip => matches!(bus, Protocol::Can | Protocol::Doip),
                 };
-                protocol_bus == bus && known.matches_approximately(ident)
+                on_bus && known.matches_approximately(ident)
             })
-            .filter_map(|(href, _, known)| {
-                Some((href, hex_number(&known.version)?.abs_diff(version)))
+            .filter_map(|(href, ecu, known)| {
+                let distance = hex_number(&known.version)?.abs_diff(version);
+                Some((href, (elsewhere(ecu), distance)))
             })
-            .min_by_key(|&(_, distance)| distance)
+            .min_by_key(|&(_, rank)| rank)
             .map(|(href, _)| (href, Match::Closest))
     }
 }
@@ -542,12 +555,12 @@ mod tests {
         let db = database();
         let reported = ident("0c", " SUPPLIER A  ", "0812AB", "0105");
         assert_eq!(
-            db.identify(Protocol::Can, &reported),
+            db.identify(Protocol::Can, "26", &reported),
             Some(("UCH_X84_V2.json", Match::Exact))
         );
         let injection = ident("01", "SAGEM", "4000", "0001");
         assert_eq!(
-            db.identify(Protocol::Kwp2000, &injection),
+            db.identify(Protocol::Kwp2000, "7A", &injection),
             Some(("INJ.json", Match::Exact))
         );
     }
@@ -555,15 +568,20 @@ mod tests {
     #[test]
     fn falls_back_to_nearest_version() {
         let db = database();
-        let closest =
-            |version| db.identify(Protocol::Can, &ident("0C", "SUPPLIER A", "0812", version));
+        let closest = |version| {
+            db.identify(
+                Protocol::Can,
+                "26",
+                &ident("0C", "SUPPLIER A", "0812", version),
+            )
+        };
         assert_eq!(closest("0104"), Some(("UCH_X84_V2.json", Match::Closest)));
         assert_eq!(closest("0103"), Some(("UCH_X84.json", Match::Closest)));
         assert_eq!(closest("XYZ"), None);
         // An exact match needs the diagnostic version too; the fallback ignores it.
         let other_diag = ident("0D", "SUPPLIER A", "0812", "0102");
         assert_eq!(
-            db.identify(Protocol::Can, &other_diag),
+            db.identify(Protocol::Can, "26", &other_diag),
             Some(("UCH_X84.json", Match::Closest))
         );
     }
@@ -574,16 +592,83 @@ mod tests {
         assert_eq!(
             db.identify(
                 Protocol::Kwp2000,
+                "26",
                 &ident("0C", "SUPPLIER A", "0812", "0102")
             ),
             None
         );
         assert_eq!(
-            db.identify(Protocol::Can, &ident("01", "SAGEM", "4000", "0001")),
+            db.identify(Protocol::Can, "7A", &ident("01", "SAGEM", "4000", "0001")),
             None
         );
         assert_eq!(
-            db.identify(Protocol::Can, &ident("0C", "OTHER", "0812", "0102")),
+            db.identify(Protocol::Can, "26", &ident("0C", "OTHER", "0812", "0102")),
+            None
+        );
+    }
+
+    #[test]
+    fn prefers_definitions_at_the_ecus_address() {
+        let entry = |address: &str, version: &str| {
+            format!(
+                r#"{{"ecuname": "Radar", "group": "Radar", "protocol": "CAN", "address": "{address}",
+                "projects": ["X84"], "autoidents": [{{"diagnostic_version": "10",
+                "supplier_code": "RADAR", "soft_version": "R1", "version": "{version}"}}]}}"#
+            )
+        };
+        let index = format!(
+            r#"{{"LEFT.json": {}, "LEFT_NEAR.json": {}, "RIGHT.json": {}}}"#,
+            entry("63", "0100"),
+            entry("63", "0104"),
+            entry("64", "0100")
+        );
+        let db = Database::from_reader(zip(&[("db.json", index.as_str())])).unwrap();
+        let reported = |version| ident("10", "RADAR", "R1", version);
+        assert_eq!(
+            db.identify(Protocol::Can, "64", &reported("0100")),
+            Some(("RIGHT.json", Match::Exact))
+        );
+        // At an address with none, the first in the database.
+        assert_eq!(
+            db.identify(Protocol::Can, "65", &reported("0100")),
+            Some(("LEFT.json", Match::Exact))
+        );
+        // At the address, before a nearer version elsewhere.
+        assert_eq!(
+            db.identify(Protocol::Can, "64", &reported("0105")),
+            Some(("RIGHT.json", Match::Closest))
+        );
+        assert_eq!(
+            db.identify(Protocol::Can, "65", &reported("0105")),
+            Some(("LEFT_NEAR.json", Match::Closest))
+        );
+    }
+
+    #[test]
+    fn ethernet_definitions_also_fit_ecus_on_can() {
+        let db = Database::from_reader(zip(&[(
+            "db.json",
+            r#"{"GW.json": {"ecuname": "Gateway", "group": "Gateway", "protocol": "",
+                "address": "D4", "projects": ["X84"], "autoidents": [
+                {"diagnostic_version": "10", "supplier_code": "GW", "soft_version": "S1", "version": "0100"}]}}"#,
+        )]))
+        .unwrap();
+        for bus in [Protocol::Doip, Protocol::Can, Protocol::Kwp2000] {
+            assert_eq!(
+                db.identify(bus, "D4", &ident("10", "GW", "S1", "0100")),
+                Some(("GW.json", Match::Exact)),
+                "{bus:?}"
+            );
+        }
+        for bus in [Protocol::Doip, Protocol::Can] {
+            assert_eq!(
+                db.identify(bus, "D4", &ident("10", "GW", "S1", "0101")),
+                Some(("GW.json", Match::Closest)),
+                "{bus:?}"
+            );
+        }
+        assert_eq!(
+            db.identify(Protocol::Kwp2000, "D4", &ident("10", "GW", "S1", "0101")),
             None
         );
     }

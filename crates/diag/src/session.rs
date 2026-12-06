@@ -399,7 +399,7 @@ impl<A: Adapter> Session<A> {
                 address: address.clone(),
                 bus: *bus,
                 definition: db
-                    .identify(*bus, &ident)
+                    .identify(*bus, address, &ident)
                     .map(|(href, how)| (href.to_owned(), how)),
                 ident,
             });
