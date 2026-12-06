@@ -19,6 +19,11 @@ impl Layout {
     pub fn from_json(json: &[u8]) -> serde_json::Result<Self> {
         serde_json::from_slice(json)
     }
+
+    /// Some screen is listed: the app has something to show.
+    pub fn has_screens(&self) -> bool {
+        self.categories.values().any(|screens| !screens.is_empty())
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
@@ -153,6 +158,7 @@ mod tests {
     fn parses_ddt4all_layout() {
         let layout = Layout::from_json(LAYOUT.as_bytes()).unwrap();
         assert_eq!(layout.categories["Instruments"], ["Speed"]);
+        assert!(layout.has_screens());
         let screen = &layout.screens["Speed"];
         assert_eq!((screen.width, screen.height), (9000, 6000));
         assert_eq!(screen.presend[0].request, "StartSession");
@@ -179,6 +185,9 @@ mod tests {
     fn tolerates_missing_parts() {
         let layout = Layout::from_json(br#"{"screens": {"Empty": {}}}"#).unwrap();
         assert!(layout.categories.is_empty());
+        assert!(!layout.has_screens());
+        let empty = Layout::from_json(br#"{"categories": {"Main": []}}"#).unwrap();
+        assert!(!empty.has_screens());
         assert!(layout.screens["Empty"].displays.is_empty());
     }
 }

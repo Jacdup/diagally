@@ -18,7 +18,9 @@ type Target = (Protocol, String);
 
 pub struct Simulator<R> {
     db: Database<R>,
-    /// The definition each target answers as: the first a scan can identify.
+    /// Each target's definitions whose identity it can report, in database order.
+    candidates: BTreeMap<Target, Vec<String>>,
+    /// The definition each target answers as, chosen when first asked.
     hrefs: BTreeMap<Target, String>,
     target: Option<Target>,
     /// The last definition loaded, by href.
@@ -29,25 +31,61 @@ pub struct Simulator<R> {
 
 impl<R: Read + Seek> Simulator<R> {
     pub fn new(db: Database<R>) -> Self {
-        let mut hrefs = BTreeMap::new();
+        let mut candidates = BTreeMap::<_, Vec<_>>::new();
         for (href, ecu) in &db.ecus {
             if let Some(bus) = identifiable_on(ecu) {
-                hrefs
+                candidates
                     .entry((bus, ecu.address.clone()))
-                    .or_insert_with(|| href.clone());
+                    .or_default()
+                    .push(href.clone());
             }
         }
         Self {
             db,
-            hrefs,
+            candidates,
+            hrefs: BTreeMap::new(),
             target: None,
             file: None,
             cleared: BTreeSet::new(),
         }
     }
 
+    /// The definition `target` answers as: the first of its candidates that the
+    /// scan identifies as itself and that has screens, else the first. Some share
+    /// their identity with an earlier one, which the scan finds instead, and some
+    /// have no screens.
+    fn href(&mut self, target: &Target) -> Option<String> {
+        if let Some(href) = self.hrefs.get(target) {
+            return Some(href.clone());
+        }
+        let (bus, address) = target;
+        let candidates = self.candidates.get(target)?;
+        let mut chosen = candidates.first();
+        for href in candidates {
+            let ident = &self.db.ecus[href].autoidents[0];
+            let itself = self
+                .db
+                .identify(*bus, address, ident)
+                .is_some_and(|(found, _)| found == href);
+            if itself
+                && self
+                    .db
+                    .layout(href)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|l| l.has_screens())
+            {
+                chosen = Some(href);
+                break;
+            }
+        }
+        let href = chosen?.clone();
+        self.hrefs.insert(target.clone(), href.clone());
+        Some(href)
+    }
+
     fn reply(&mut self, target: &Target, payload: &[u8]) -> Option<Vec<u8>> {
-        let href = self.hrefs.get(target)?.clone();
+        let href = self.href(target)?;
         let ident = self.db.ecus[&href].autoidents[0].clone();
         Some(match payload {
             [0x10, session, ..] => vec![0x50, *session],
@@ -302,8 +340,12 @@ mod tests {
     }"#;
 
     fn database() -> Database<Cursor<Vec<u8>>> {
+        zip(&[("db.json", INDEX), ("UCH.json", UCH)])
+    }
+
+    fn zip(files: &[(&str, &str)]) -> Database<Cursor<Vec<u8>>> {
         let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
-        for (name, content) in [("db.json", INDEX), ("UCH.json", UCH)] {
+        for &(name, content) in files {
             writer
                 .start_file(name, SimpleFileOptions::default())
                 .unwrap();
@@ -347,6 +389,88 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    /// Shared identities: a placeholder one, twins', and two cameras'.
+    const SHARED: &str = r#"{
+        "A_EPS.json": {"ecuname": "EPS dummy", "group": "EPS", "protocol": "CAN", "address": "04",
+            "projects": ["X84"], "autoidents": [{"diagnostic_version": "16",
+            "supplier_code": "1111", "soft_version": "11112222", "version": "1111222233334444"}]},
+        "B_EPS.json": {"ecuname": "EPS", "group": "EPS", "protocol": "CAN", "address": "04",
+            "projects": ["X84"], "autoidents": [{"diagnostic_version": "33",
+            "supplier_code": "NSK", "soft_version": "S400", "version": "0200"}]},
+        "C_BMS.json": {"ecuname": "BMS dummy", "group": "BMS", "protocol": "CAN", "address": "DC",
+            "projects": ["X84"], "autoidents": [{"diagnostic_version": "16",
+            "supplier_code": "1111", "soft_version": "11112222", "version": "1111222233334444"}]},
+        "E_DSMU.json": {"ecuname": "DSMU dummy", "group": "DSMU", "protocol": "CAN", "address": "2A",
+            "projects": ["X84"], "autoidents": [{"diagnostic_version": "16",
+            "supplier_code": "1111", "soft_version": "11112222", "version": "1111222233334444"}]},
+        "F_RADAR_L.json": {"ecuname": "Radar left", "group": "Radar", "protocol": "CAN", "address": "63",
+            "projects": ["X84"], "autoidents": [{"diagnostic_version": "10",
+            "supplier_code": "RADAR", "soft_version": "R1", "version": "0100"}]},
+        "G_RADAR_R.json": {"ecuname": "Radar right", "group": "Radar", "protocol": "CAN", "address": "64",
+            "projects": ["X84"], "autoidents": [{"diagnostic_version": "10",
+            "supplier_code": "RADAR", "soft_version": "R1", "version": "0100"}]},
+        "H_CAMERA.json": {"ecuname": "Camera", "group": "Camera", "protocol": "CAN", "address": "65",
+            "projects": ["X84"], "autoidents": [{"diagnostic_version": "10",
+            "supplier_code": "CAM", "soft_version": "C1", "version": "0100"}]},
+        "I_CAMERA.json": {"ecuname": "Camera", "group": "Camera", "protocol": "CAN", "address": "65",
+            "projects": ["X84"], "autoidents": [{"diagnostic_version": "10",
+            "supplier_code": "CAM", "soft_version": "C1", "version": "0100"}]},
+        "J_CAMERA.json": {"ecuname": "Camera", "group": "Camera", "protocol": "CAN", "address": "65",
+            "projects": ["X84"], "autoidents": [{"diagnostic_version": "10",
+            "supplier_code": "CAM", "soft_version": "C2", "version": "0100"}]}
+    }"#;
+
+    const SCREENS: &str = r#"{"categories": {"Main": ["Values"]}, "screens": {"Values": {}}}"#;
+
+    #[test]
+    fn answers_as_definitions_the_scan_identifies_with_screens() {
+        let database = || {
+            zip(&[
+                ("db.json", SHARED),
+                ("B_EPS.json.layout", SCREENS),
+                ("C_BMS.json.layout", SCREENS),
+                ("F_RADAR_L.json.layout", SCREENS),
+                ("G_RADAR_R.json.layout", SCREENS),
+                ("I_CAMERA.json.layout", SCREENS),
+                ("J_CAMERA.json.layout", SCREENS),
+            ])
+        };
+        let mut session = Session::new(Simulator::new(database()));
+        let found = session
+            .scan(&database(), Some("X84"), |_, _, _| {})
+            .unwrap();
+        let identified: Vec<_> = found
+            .iter()
+            .map(|ecu| (ecu.address.as_str(), ecu.definition.clone().unwrap()))
+            .collect();
+        let exact = |href: &str| (href.to_owned(), Match::Exact);
+        assert_eq!(
+            identified,
+            [
+                // Not A_EPS, which has no screens.
+                ("04", exact("B_EPS.json")),
+                // None at 2A has screens.
+                ("2A", exact("E_DSMU.json")),
+                ("63", exact("F_RADAR_L.json")),
+                ("64", exact("G_RADAR_R.json")),
+                // Not I_CAMERA, which the scan would find as H_CAMERA.
+                ("65", exact("J_CAMERA.json")),
+                // Its placeholder identity is A_EPS's too.
+                ("DC", exact("C_BMS.json")),
+            ]
+        );
+    }
+
+    #[test]
+    fn answers_as_definitions_without_screens_where_none_has_any() {
+        let mut simulator = Simulator::new(zip(&[("db.json", SHARED)]));
+        simulator
+            .connect_can("04", "", "", CanBitRate::Kbps500)
+            .unwrap();
+        simulator.request(&[0x10, 0x03]).unwrap();
+        assert_eq!(simulator.hrefs[&(Protocol::Can, "04".into())], "A_EPS.json");
     }
 
     #[test]
