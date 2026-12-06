@@ -551,8 +551,10 @@ progress {
   position: relative;
 }
 
+/* Clips what a layout places past its own edges, as ddt4all's panel does. */
 .canvas {
   position: absolute;
+  overflow: hidden;
   transform-origin: top left;
   background: var(--surface);
   border: 1px solid var(--border);
