@@ -77,7 +77,6 @@ Not ported:
 
 ## App omissions
 
-- **Pictures in screens:** labels whose text is `::pic:<file>`, drawn from the database's `graphics/` (`ui/displaymod/label_widget.py`). diagally shows an empty frame.
 - **Screen colours:** colours from the layout. diagally uses its own light and dark theme.
 - **Refresh settings:** the refresh-rate setting, and the CAN-line choice per screen (`setCanLine`).
 - **Translations:** diagally is in English only so far; adding a language is one file (see [translating.md](translating.md)). ddt4all's `.po` files weren't converted, as they cover few of diagally's texts.
@@ -167,7 +166,7 @@ Not ported:
 ## ECU database omissions
 
 - **Other database sources:**
-  - DDT2000 data as an unzipped folder: only its zip archive is read
+  - DDT2000 data as an unzipped folder, including screen pictures in a `graphics/` folder: only the archive is read
   - user-made ECUs (`json/*.json.targets`)
   - converting `vehicles/projects.xml`
   - building `ecu.zip` with its graphics (`core/parameters/helpers.py`)

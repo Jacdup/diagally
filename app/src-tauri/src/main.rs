@@ -771,6 +771,17 @@ fn screen_of(state: &State, name: &str) -> Result<diag::db::Screen> {
         .ok_or_else(|| format!("No screen {name:?}"))
 }
 
+/// The GIF of a screen's `::pic:<name>` label, as raw bytes.
+#[tauri::command]
+async fn picture(app: AppHandle, name: String) -> Result<tauri::ipc::Response> {
+    work(app, move |state, _| {
+        let db = state.db.as_mut().ok_or("Not connected")?;
+        let gif = db.picture(&name).map_err(text)?;
+        Ok(tauri::ipc::Response::new(gif.ok_or("No such picture")?))
+    })
+    .await
+}
+
 #[tauri::command]
 async fn open_screen(app: AppHandle, screen: String) -> Result<()> {
     work(app, move |state, app| {
@@ -925,6 +936,7 @@ fn main() {
             definitions,
             choose_definition,
             open_ecu,
+            picture,
             open_screen,
             read_screen,
             start_recording,

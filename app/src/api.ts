@@ -214,6 +214,16 @@ export const api = {
   /** Opens a definition on its ECU; returns it and the cards, with the ECU's own. */
   chooseDefinition: (href: string) => invoke<{ ecu: EcuView; cards: Card[] }>("choose_definition", { href }),
   openScreen: (screen: string) => invoke<void>("open_screen", { screen }),
+  /** The picture a screen's label shows, as a data URL. Rejects if the database has none. */
+  picture: async (name: string) => {
+    const gif = new Blob([await invoke<ArrayBuffer>("picture", { name })], { type: "image/gif" });
+    return new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result as string);
+      reader.onerror = () => reject(reader.error);
+      reader.readAsDataURL(gif);
+    });
+  },
   /** Records each reading of `screen` to the CSV file at `path`. */
   startRecording: (screen: string, path: string) => invoke<void>("start_recording", { screen, path }),
   /** Ends the recording; returns its number of readings. */

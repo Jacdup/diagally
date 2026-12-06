@@ -245,6 +245,15 @@ impl<R: Read + Seek> Database<R> {
             .map(Some)
             .map_err(|source| DbError::Json { file, source })
     }
+
+    /// The GIF a screen's `::pic:<name>` label shows, as ddt4all finds it.
+    pub fn picture(&mut self, name: &str) -> Result<Option<Vec<u8>>, DbError> {
+        let path = format!("graphics/{}", name.replace('\\', "/"));
+        match read(&mut self.zip, &format!("{path}.gif"))? {
+            Some(gif) => Ok(Some(gif)),
+            None => read(&mut self.zip, &format!("{path}.GIF")),
+        }
+    }
 }
 
 impl<R: Read + Seek> Database<R> {
@@ -452,6 +461,19 @@ mod tests {
             Err(DbError::Missing(_))
         ));
         assert!(matches!(db.ecu_file("INJ.json"), Err(DbError::Json { .. })));
+    }
+
+    #[test]
+    fn finds_pictures() {
+        let mut db = Database::from_reader(zip(&[
+            ("db.json", "{}"),
+            ("graphics/Doors/Front.GIF", "front"),
+            ("graphics/seat.gif", "seat"),
+        ]))
+        .unwrap();
+        assert_eq!(db.picture("Doors\\Front").unwrap().unwrap(), b"front");
+        assert_eq!(db.picture("seat").unwrap().unwrap(), b"seat");
+        assert!(db.picture("Doors").unwrap().is_none());
     }
 
     #[test]
