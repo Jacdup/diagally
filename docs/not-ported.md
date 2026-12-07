@@ -51,9 +51,6 @@ Not ported:
 - **Reply-count cache:** ddt4all can append the expected number of reply frames to a request, so the adapter answers without waiting out its timeout (`l1_cache`). It is off by default (`opt_n1c`).
 - **Double bit-rate detection:** when an ECU's bit rate is uncertain, ddt4all tries 250k, sends `0210C0`, and switches to 500k on `CAN ERROR` (`set_can_addr`, `brp`). It can also force the CAN line by choice (`canline`). diagally takes the rate from the ECU file.
 - **CAN timeout option:** `cantimeout` sends `AT ST`. diagally keeps `AT ST FF`, the most an ELM327 waits (1.02 s), as ddt4all does by default. ddt4all's 1500 ms while clearing faults (`param_widget.py` `clearDTC`) comes to the same `FF`.
-- **Pacing and caching:**
-  - Per-request delays (`serviceDelay`) and bus-load gaps (`cmd`).
-  - Replies cached within one screen refresh (`request`, `rsp_cache`).
 - **Logging:** diagally writes `elm_ddt.txt`, `ecu_ddt.txt` and `screens.txt` in ddt4all's formats, with UTC times, and not in the demo, as ddt4all. It leaves out:
   - adapter init (`ATZ`, `ATI`), which runs before the log is attached
   - the `Connect to: [<ECU>]` markers, so `tools/elm_traces.py` cuts no scan cases from diagally's logs
@@ -84,6 +81,7 @@ Not ported:
 - **Manual flow control:** diagally stops asking for consecutive frames that never come. ddt4all loops forever.
 - **"Response pending":** every such notice is ignored when the real reply also came. ddt4all drops only the first. On CAN, when only the notice came, diagally keeps the adapter listening with tester presents that want no reply (`3E 80`) until the real reply comes, or the ECU stays silent for 5 s. ddt4all returns the notice, and the reply turns up unread during its next tester present. On K-line, where anything sent could collide with the ECU's reply, diagally listens instead with `AT MA`, which sends nothing, and stops it with a space. ELM327s from v2.1 wait by themselves on CAN and KWP2000; clones don't.
 - **K-line replies:** adapter notes such as `BUS INIT: ...OK` aren't mixed into the reply bytes.
+- **Reply cache:** every request goes to the ECU. ddt4all's plugins get the first reply to a request again each time they send it, as its cache (`rsp_cache`) is never cleared. Its screens bypass the cache.
 
 **Ethernet (DoIP)** (`doip.rs`; ddt4all's `core/doip` is marked experimental and off by default)
 - **Finding cars:** a vehicle identification request goes to the network the system prefers for broadcasts and to link-local ones (a cable straight to the car). ddt4all asks one address it is given (192.168.0.12 by default). An address ending in `:13400`, typed as a WiFi adapter's, connects to a gateway too.
