@@ -3,7 +3,7 @@
 //! adapter (`elm_ddt.txt`) and every request with what came of it (`ecu_ddt.txt`).
 //! Times are UTC times of day; ddt4all writes local time.
 
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -22,19 +22,10 @@ pub struct SessionLog {
 impl SessionLog {
     /// Appends to `elm_ddt.txt` and `ecu_ddt.txt` in `dir`, as ddt4all does.
     pub fn in_dir(dir: &Path) -> io::Result<Self> {
-        fs::create_dir_all(dir)?;
-        let open = |name| {
-            let path = dir.join(name);
-            // shortcut: a full log starts over and loses older sessions; rotate if they're wanted.
-            let full = fs::metadata(&path).is_ok_and(|file| file.len() > MAX_SIZE);
-            OpenOptions::new()
-                .create(true)
-                .write(true)
-                .append(!full)
-                .truncate(full)
-                .open(path)
-        };
-        Ok(Self::new(open("elm_ddt.txt")?, open("ecu_ddt.txt")?))
+        Ok(Self::new(
+            open(dir, "elm_ddt.txt")?,
+            open(dir, "ecu_ddt.txt")?,
+        ))
     }
 
     pub fn new(
@@ -105,8 +96,22 @@ impl SessionLog {
     }
 }
 
+/// The log file `name` in `dir`, to append to.
+pub(crate) fn open(dir: &Path, name: &str) -> io::Result<File> {
+    fs::create_dir_all(dir)?;
+    let path = dir.join(name);
+    // shortcut: a full log starts over and loses older sessions; rotate if they're wanted.
+    let full = fs::metadata(&path).is_ok_and(|file| file.len() > MAX_SIZE);
+    OpenOptions::new()
+        .create(true)
+        .write(true)
+        .append(!full)
+        .truncate(full)
+        .open(path)
+}
+
 /// "HH:MM:SS.mmm" in UTC.
-fn time_of_day(at: SystemTime) -> String {
+pub(crate) fn time_of_day(at: SystemTime) -> String {
     let since_epoch = at.duration_since(UNIX_EPOCH).unwrap_or_default();
     let seconds = since_epoch.as_secs() % 86_400;
     format!(
@@ -119,17 +124,17 @@ fn time_of_day(at: SystemTime) -> String {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
 
     /// A log destination the test can read back.
     #[derive(Clone, Default)]
-    pub(in crate::elm) struct Captured(Arc<Mutex<Vec<u8>>>);
+    pub(crate) struct Captured(Arc<Mutex<Vec<u8>>>);
 
     impl Captured {
-        pub(in crate::elm) fn text(&self) -> String {
+        pub(crate) fn text(&self) -> String {
             String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
         }
     }

@@ -15,12 +15,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::db::{
     Addressing, AutoIdent, Button, Database, EcuEntry, EcuFile, EncodeError, Fault, Match, Obd,
-    Protocol, Screen,
+    Protocol, Request, Screen,
 };
 use crate::elm::{self, CanBitRate, Elm, KLineInit};
 use crate::hex;
 use crate::proto::NegativeResponse;
 use crate::transport::Transport;
+
+mod log;
+pub use log::ScreenLog;
 
 /// Services allowed outside Expert mode, as in ddt4all: sessions, reads, fault
 /// reads and clears, tester present. Everything else can change the ECU.
@@ -336,6 +339,7 @@ pub struct Session<A> {
     /// Allows requests that can change the ECU: writes, routines, resets.
     pub expert: bool,
     ecu: Option<OpenEcu>,
+    screen_log: Option<ScreenLog>,
 }
 
 impl<A: Adapter> Session<A> {
@@ -344,7 +348,18 @@ impl<A: Adapter> Session<A> {
             adapter,
             expert: false,
             ecu: None,
+            screen_log: None,
         }
+    }
+
+    /// Logs what buttons write to `log` from now on.
+    pub fn log_screens_to(&mut self, log: ScreenLog) {
+        self.screen_log = Some(log);
+    }
+
+    /// The screen log, for what the caller knows of: ECUs opened and screens read.
+    pub fn screen_log(&mut self) -> Option<&mut ScreenLog> {
+        self.screen_log.as_mut()
     }
 
     /// Carries on over `adapter`, such as the same one opened again after it was
@@ -835,10 +850,34 @@ impl<A: Adapter> Session<A> {
         for send in &button.send {
             let request = self.request_bytes(&send.request, inputs)?;
             thread::sleep(delay(&send.delay));
-            let reply = self.send(&request)?;
-            replies.insert(send.request.clone(), self.decode(&send.request, Ok(reply))?);
+            let reply = self.send(&request);
+            self.log_written(&send.request, inputs, &reply);
+            replies.insert(
+                send.request.clone(),
+                self.decode(&send.request, Ok(reply?))?,
+            );
         }
         Ok(replies)
+    }
+
+    /// Logs the inputs request `name` sent, as ddt4all logs a button's writes,
+    /// whatever the ECU made of them.
+    fn log_written(
+        &mut self,
+        name: &str,
+        inputs: &BTreeMap<String, String>,
+        reply: &Result<Vec<u8>, Error>,
+    ) {
+        let (Some(log), Some(ecu)) = (self.screen_log.as_mut(), self.ecu.as_ref()) else {
+            return;
+        };
+        let Some(request) = ecu.file.request(name) else {
+            return;
+        };
+        let values = filled(request, inputs);
+        if !values.is_empty() {
+            log.written(&values, matches!(reply, Err(Error::Blocked(_))));
+        }
     }
 
     /// Reads the ECU's faults, in the after-sales session as ddt4all does.
@@ -902,12 +941,7 @@ impl<A: Adapter> Session<A> {
         let request = file
             .request(name)
             .ok_or_else(|| Error::Missing(format!("request {name:?}")))?;
-        let filled: Vec<(&str, &str)> = inputs
-            .iter()
-            .filter(|(data, _)| request.inputs.contains_key(*data))
-            .map(|(data, value)| (data.as_str(), value.as_str()))
-            .collect();
-        Ok(file.build_request(request, &filled)?)
+        Ok(file.build_request(request, &filled(request, inputs))?)
     }
 
     fn decode(&self, name: &str, reply: Result<Vec<u8>, Error>) -> Result<RequestValues, Error> {
@@ -1125,6 +1159,15 @@ fn kwp_ident(reply: &[u8]) -> Option<AutoIdent> {
 /// Text in an ECU reply; invalid UTF-8 is dropped, as in ddt4all.
 fn text(bytes: &[u8]) -> String {
     bytes.utf8_chunks().map(|chunk| chunk.valid()).collect()
+}
+
+/// The `(data, value)` inputs that `request` sends.
+fn filled<'a>(request: &Request, inputs: &'a BTreeMap<String, String>) -> Vec<(&'a str, &'a str)> {
+    inputs
+        .iter()
+        .filter(|(data, _)| request.inputs.contains_key(*data))
+        .map(|(data, value)| (data.as_str(), value.as_str()))
+        .collect()
 }
 
 /// A layout delay in milliseconds; ddt4all's are decimal text.

@@ -17,7 +17,7 @@ use crate::proto::NegativeResponse;
 use crate::proto::isotp::{self, FlowControl};
 use crate::transport::{self, Link, SerialPort, Tcp, Transport};
 
-mod log;
+pub(crate) mod log;
 mod stn;
 pub use log::SessionLog;
 use stn::Stn;

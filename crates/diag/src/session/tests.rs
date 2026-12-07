@@ -6,6 +6,7 @@ use zip::write::SimpleFileOptions;
 
 use super::*;
 use crate::db::Layout;
+use crate::elm::log::tests::Captured;
 
 /// ECUs answering by connection and request; logs what it is asked. A request
 /// written "<session>:<request>" gets its reply only in that session.
@@ -571,6 +572,45 @@ fn writes_need_expert_mode() {
     let replies = session.press_button(button, &inputs).unwrap();
     assert_eq!(replies["WriteLimit"].problem, None);
     assert_eq!(session.adapter.log.last().unwrap(), "2E010082");
+}
+
+#[test]
+fn logs_what_buttons_write() {
+    let mut session = opened();
+    let out = Captured::default();
+    session.log_screens_to(ScreenLog::new(out.clone()));
+    let layout = Layout::from_json(
+        br#"{"screens": {"Main": {"buttons": [{"text": "Set", "send": [
+            {"Delay": "0", "RequestName": "WriteLimit"}, {"Delay": "0", "RequestName": "RoutineReset"}]}]}}}"#,
+    )
+    .unwrap();
+    let button = &layout.screens["Main"].buttons[0];
+    let inputs = |limit: &str| {
+        BTreeMap::from([
+            ("Limit".to_owned(), limit.to_owned()),
+            ("Unsent".to_owned(), "1".to_owned()),
+        ])
+    };
+    assert!(session.press_button(button, &inputs("130")).is_err());
+    session.expert = true;
+    // The reset sends no inputs, so goes unlogged; the ECU doesn't answer it.
+    assert!(session.press_button(button, &inputs("130")).is_err());
+    // A write the ECU doesn't answer is logged all the same, as in ddt4all.
+    assert!(session.press_button(button, &inputs("131")).is_err());
+    let text = out.text();
+    let logged: Vec<&str> = text.lines().filter(|l| !l.starts_with("	@ ")).collect();
+    assert_eq!(
+        logged,
+        [
+            "	Blocked writing parameter: ",
+            "		{\"Limit\": \"130\"}",
+            "	Writing parameter: ",
+            "		{\"Limit\": \"130\"}",
+            "	Writing parameter: ",
+            "		{\"Limit\": \"131\"}",
+        ]
+    );
+    assert_eq!(text.lines().filter(|l| l.starts_with("	@ ")).count(), 3);
 }
 
 #[test]

@@ -56,8 +56,7 @@ Not ported:
 - **Pacing and caching:**
   - Per-request delays (`serviceDelay`) and bus-load gaps (`cmd`).
   - Replies cached within one screen refresh (`request`, `rsp_cache`).
-- **Logging:** diagally writes `elm_ddt.txt` and `ecu_ddt.txt` in ddt4all's formats, with UTC times. It leaves out:
-  - the screen log
+- **Logging:** diagally writes `elm_ddt.txt`, `ecu_ddt.txt` and `screens.txt` in ddt4all's formats, with UTC times, and not in the demo, as ddt4all. It leaves out:
   - adapter init (`ATZ`, `ATI`), which runs before the log is attached
   - the `Connect to: [<ECU>]` markers, so `tools/elm_traces.py` cuts no scan cases from diagally's logs
 - **Error counters:** frame errors, `BUFFER FULL`, `?`, `NO DATA`, timeouts, RX and CAN errors. diagally only uses frame errors and `BUFFER FULL`, to switch to manual flow control.
@@ -72,7 +71,6 @@ Not ported:
   - `ATPC` at the end of a scan
   - ISO 9141 addresses, which ddt4all doesn't scan either
 - **Writing to the adapter:** raw ELM commands (ddt4all's manual command sends them unchecked), and per-request ELM logging in the UI log.
-- **Screen log:** the log of screen values (`screens.txt`).
 - **Simulation mode:** ddt4all's canned replies (`param_widget.py`, `ecu_scanner.py`).
 
 ## App omissions

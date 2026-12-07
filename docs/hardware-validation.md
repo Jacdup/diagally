@@ -15,15 +15,15 @@ Keep the ignition on throughout. For long sessions, put a charger on the battery
 
 ## For each adapter
 
-1. **Clear the logs.** In diagally, Settings shows the folder where adapter sessions are logged. Delete `elm_ddt.txt` and `ecu_ddt.txt` there, and the same files in ddt4all's `logs` folder.
+1. **Clear the logs.** In diagally, Settings shows the folder where adapter sessions are logged. Delete `elm_ddt.txt`, `ecu_ddt.txt` and `screens.txt` there, and the same files in ddt4all's `logs` folder.
 2. **Run the steps below** in diagally. Then repeat steps 2, 3, 5 and 7 in ddt4all on the same ECUs.
-3. **Keep the four log files** in a folder named after the adapter, for example `usb/` or `wifi/`.
+3. **Keep the six log files** in a folder named after the adapter, for example `usb/` or `wifi/`.
 
 | # | Step | Passes when |
 |---|---|---|
 | 1 | Connect. | The adapter's name shows, for example "ELM327 v1.5". |
 | 2 | Scan the car. | ddt4all finds the same ECUs and matches them to the same definitions. |
-| 3 | Open three ECUs (engine, BCM or UCH, and one more). Read a few screens in List mode. | The values match ddt4all's on the same screens. |
+| 3 | Open three ECUs (engine, BCM or UCH, and one more). Read a few screens in List mode. | The values match ddt4all's on the same screens: `screens.txt` holds each screen's first reading. |
 | 4 | Stay on one screen for a minute. | Values keep updating with no errors. This tests the keep-alive. |
 | 5 | Read faults. | The codes and statuses match ddt4all's. |
 | 6 | Clear faults on an ECU whose stored faults are harmless, then read them again. | The faults clear. Faults that are still present come back. |

@@ -23,7 +23,7 @@ use std::time::Duration;
 use diag::db::{Addressing, AutoIdent, Database, EcuFile, Fault, Layout, Match, Protocol};
 use diag::doip::{self, Doip};
 use diag::elm::{self, Elm, SessionLog};
-use diag::session::{self, Adapter, Error, Found, RequestValues, Session, Stage};
+use diag::session::{self, Adapter, Error, Found, RequestValues, ScreenLog, Session, Stage};
 use diag::sim::Simulator;
 use diag::transport::{self, SerialPortType, Transport};
 use serde::{Deserialize, Serialize};
@@ -105,6 +105,9 @@ struct State {
     layout: Option<Layout>,
     /// The Live screen being recorded to a CSV file.
     recording: Option<recording::Recording<BufWriter<File>>>,
+    /// The screen whose next reading goes in the screen log: one just opened, or
+    /// whose button was just pressed, as in ddt4all.
+    log_reading: Option<String>,
     /// Open plugin windows' plugins, by plugin id.
     plugins: BTreeMap<String, plugin_windows::Open>,
 }
@@ -457,6 +460,12 @@ async fn connect(app: AppHandle, adapter: String, database: String) -> Result<Co
         };
         let mut session = Session::new(link);
         session.expert = expert;
+        // As in ddt4all, the demo isn't logged.
+        if state.adapter != SIMULATOR
+            && let Some(log) = log_dir(app).and_then(|dir| ScreenLog::in_dir(&dir).ok())
+        {
+            session.log_screens_to(log);
+        }
         state.session = Some(session);
         state.db = Some(db);
         Ok(connected)
@@ -638,6 +647,9 @@ fn open_found(state: &mut State, app: &AppHandle, found: &Found) -> Result<EcuVi
     let (units, choices) = field_details(&file, layout.as_ref());
     let protocol = file.obd.protocol;
     on_session(state, app, true, |session| session.open(file.clone()))?;
+    if let Some(log) = session(state)?.screen_log() {
+        log.ecu(&href);
+    }
     state.layout = layout.clone();
     state.recording = None;
     Ok(EcuView {
@@ -785,8 +797,10 @@ async fn picture(app: AppHandle, name: String) -> Result<tauri::ipc::Response> {
 #[tauri::command]
 async fn open_screen(app: AppHandle, screen: String) -> Result<()> {
     work(app, move |state, app| {
-        let screen = screen_of(state, &screen)?;
-        on_session(state, app, true, |session| session.open_screen(&screen))
+        let layout = screen_of(state, &screen)?;
+        on_session(state, app, true, |session| session.open_screen(&layout))?;
+        state.log_reading = Some(screen);
+        Ok(())
     })
     .await
 }
@@ -796,6 +810,12 @@ async fn read_screen(app: AppHandle, screen: String) -> Result<BTreeMap<String, 
     work(app, move |state, app| {
         let layout = screen_of(state, &screen)?;
         let values = on_session(state, app, true, |session| session.read_screen(&layout))?;
+        if state.log_reading.as_ref() == Some(&screen) {
+            state.log_reading = None;
+            if let Some(log) = session(state)?.screen_log() {
+                log.reading(&screen, &layout, &values);
+            }
+        }
         if let Some(recording) = state.recording.as_mut().filter(|r| r.screen == screen)
             && let Err(e) = recording.add(&values)
         {
@@ -842,11 +862,14 @@ async fn press_button(
     inputs: BTreeMap<String, String>,
 ) -> Result<BTreeMap<String, RequestValues>> {
     work(app, move |state, app| {
-        let screen = screen_of(state, &screen)?;
-        let button = screen.buttons.get(button).ok_or("No such button")?;
-        on_session(state, app, false, |session| {
+        let layout = screen_of(state, &screen)?;
+        let button = layout.buttons.get(button).ok_or("No such button")?;
+        let replies = on_session(state, app, false, |session| {
             session.press_button(button, &inputs)
-        })
+        });
+        // The next reading shows what the press did, however it went.
+        state.log_reading = Some(screen);
+        replies
     })
     .await
 }
