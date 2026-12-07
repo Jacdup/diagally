@@ -77,6 +77,7 @@ const en = {
   },
   live: {
     screens: "Screens",
+    search: "Search screens and values",
     noScreens: "This ECU has no screens.",
     layout: "Layout",
     list: "List",

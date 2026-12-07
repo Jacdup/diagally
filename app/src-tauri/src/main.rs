@@ -645,8 +645,10 @@ fn open_found(state: &mut State, app: &AppHandle, found: &Found) -> Result<EcuVi
         .clone()
         .ok_or("No definition for this ECU")?;
     let db = state.db.as_mut().ok_or("Not connected")?;
-    let file = db.ecu_file(&href).map_err(text)?;
-    let layout = db.layout(&href).map_err(text)?;
+    let mut file = db.ecu_file(&href).map_err(text)?;
+    let mut layout = db.layout(&href).map_err(text)?.unwrap_or_default();
+    layout.add_unlisted(&mut file);
+    let layout = Some(layout);
     let card = card(db, found);
     let (units, choices) = field_details(&file, layout.as_ref());
     let protocol = file.obd.protocol;

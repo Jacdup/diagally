@@ -436,6 +436,10 @@ progress {
   overflow: hidden auto;
 }
 
+.screens input {
+  width: 100%;
+}
+
 .screens summary {
   font-weight: 600;
   font-size: 0.85rem;

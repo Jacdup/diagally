@@ -145,8 +145,9 @@
   {/if}
 {/snippet}
 
-{#snippet button(index: number)}
-  <button class="secondary" disabled={!expert || busy} onclick={() => press(index)}>{screen.buttons[index].text}</button>
+{#snippet button(index: number, data?: string)}
+  <!-- An empty box would be sent as zeros. -->
+  <button class="secondary" disabled={!expert || busy || (!!data && !inputs[data])} onclick={() => press(index)}>{screen.buttons[index].text}</button>
 {/snippet}
 
 <div class="screen">
@@ -171,7 +172,7 @@
     <p class="muted small">{s.live.expertOnly}</p>
   {/if}
 
-  {#if mode === "list"}
+  {#if mode === "list" || !screen.width}
     <div class="rows">
       {#each list.rows as row (row.data)}
         <span class="name">{row.data}</span>
@@ -183,7 +184,7 @@
         <span class="write">
           {#if expert && row.write}
             {@render input(row.write)}
-            {#if row.button !== undefined}{@render button(row.button)}{/if}
+            {#if row.button !== undefined}{@render button(row.button, row.data)}{/if}
           {/if}
         </span>
       {/each}

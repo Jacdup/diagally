@@ -12,6 +12,13 @@
   // What the ECU's own caption says needn't be repeated on each of its screens.
   const known = $derived(meanings(`${ecu.card.group} ${ecu.card.name}`));
   let current = $state("");
+  let search = $state("");
+  /** Whether screen `name`, or a value on it, is what's searched for. */
+  function found(name: string) {
+    const screen = ecu.layout?.screens[name];
+    const fields = [...(screen?.displays ?? []), ...(screen?.inputs ?? [])].map((field) => field.data);
+    return [name, ...fields].some((text) => text.toLowerCase().includes(search.trim().toLowerCase()));
+  }
   let values = $state<Record<string, RequestValues>>({});
   /** The open screen's recording to a CSV file, and its readings so far. */
   let recording = $state<{ path: string; readings: number } | null>(null);
@@ -46,6 +53,8 @@
       while (shown && !(await attempt(() => api.openScreen(screen)))) {}
       while (shown) {
         await attempt(async () => {
+          // A screen with nothing to read would let the ECU's session, and any control held, lapse.
+          if (!ecu.layout?.screens[screen].displays.length) await api.testerPresent();
           const read = await api.readScreen(screen);
           if (!shown) return;
           values = read;
@@ -103,13 +112,18 @@
 {:else}
   <div class="live">
     <nav class="screens" aria-label={s.live.screens}>
-      {#each categories as [category, screens] (category)}
+      <input type="search" bind:value={search} placeholder={s.live.search} aria-label={s.live.search} />
+      {#each categories as [category, all] (category)}
+        <!-- Values on no screen ("…") run to thousands: only searches list them. -->
+        {@const screens = search.trim() ? all.filter(found).slice(0, 200) : category.startsWith("…") ? [] : all}
+        {#if screens.length}
         <details open>
           <summary>{category}{@render caption(category)}</summary>
           {#each screens as name, i (i)}
             <button class:active={name === current} onclick={() => (current = name)}>{name}{@render caption(name)}</button>
           {/each}
         </details>
+        {/if}
       {/each}
     </nav>
     {#if ecu.layout.screens[current]}
