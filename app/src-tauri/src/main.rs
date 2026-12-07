@@ -441,11 +441,7 @@ async fn cars_on_ethernet() -> Result<Vec<EthernetCar>> {
 #[tauri::command]
 async fn connect(app: AppHandle, adapter: String, database: String) -> Result<Connected> {
     work(app, move |state, app| {
-        let expert = state.expert;
-        *state = State {
-            expert,
-            ..State::default()
-        };
+        reset(state);
         let db = Database::open(&database).map_err(text)?;
         let (link, identity) = open_adapter(&adapter, &database, app)?;
         state.adapter = adapter.clone();
@@ -459,7 +455,7 @@ async fn connect(app: AppHandle, adapter: String, database: String) -> Result<Co
             vehicle: settings.vehicle,
         };
         let mut session = Session::new(link);
-        session.expert = expert;
+        session.expert = state.expert;
         // As in ddt4all, the demo isn't logged.
         if state.adapter != SIMULATOR
             && let Some(log) = log_dir(app).and_then(|dir| ScreenLog::in_dir(&dir).ok())
@@ -476,13 +472,21 @@ async fn connect(app: AppHandle, adapter: String, database: String) -> Result<Co
 #[tauri::command]
 async fn disconnect(app: AppHandle) -> Result<()> {
     work(app, |state, _| {
-        *state = State {
-            expert: state.expert,
-            ..State::default()
-        };
+        reset(state);
         Ok(())
     })
     .await
+}
+
+/// Starts afresh, keeping Expert mode, and lets the adapter go.
+fn reset(state: &mut State) {
+    if let Some(session) = state.session.take() {
+        session.close();
+    }
+    *state = State {
+        expert: state.expert,
+        ..State::default()
+    };
 }
 
 /// Scans the vehicle (or every address with no vehicle), reporting each address
@@ -975,6 +979,14 @@ fn main() {
             diagnostics::read_system_ecu,
             diagnostics::evaluate_system,
         ])
-        .run(tauri::generate_context!())
-        .expect("the window opens");
+        .build(tauri::generate_context!())
+        .expect("the window opens")
+        .run(|app, event| {
+            // A command still running holds the adapter, which then goes as it is.
+            if let tauri::RunEvent::Exit = event
+                && let Ok(mut state) = app.state::<Mutex<State>>().try_lock()
+            {
+                reset(&mut state);
+            }
+        });
 }

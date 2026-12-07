@@ -239,6 +239,13 @@ impl<T: Transport> Elm<T> {
         Ok(reply_lines(&reply, line).collect::<Vec<_>>().join("\n"))
     }
 
+    /// Resets the adapter before it is let go, as ddt4all does, so it stops
+    /// whatever it was doing for the session, such as keeping a K-line ECU
+    /// awake. Its reply isn't awaited, and a link that has failed is left be.
+    pub fn close(&mut self) {
+        let _ = self.transport.write(b"ATZ\r");
+    }
+
     /// The adapter's own description, e.g. "ELM327 v1.5".
     pub fn identity(&self) -> &str {
         &self.identity
@@ -952,6 +959,18 @@ mod tests {
         ];
         let elm = Elm::init(ScriptedTransport::new(&script)).unwrap();
         assert_eq!(elm.identity(), "ELM327 v1.5");
+        elm.transport.assert_finished();
+    }
+
+    #[test]
+    fn resets_the_adapter_when_closed() {
+        let script = vec![
+            says("ATZ", &["", "ELM327 v1.5"]),
+            says("ATI", &["ELM327 v1.5"]),
+            says("ATZ", &[]),
+        ];
+        let mut elm = Elm::init(ScriptedTransport::new(&script)).unwrap();
+        elm.close();
         elm.transport.assert_finished();
     }
 

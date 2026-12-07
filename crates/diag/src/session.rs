@@ -91,6 +91,9 @@ pub trait Adapter {
             "this adapter can't listen to the bus".into(),
         ))
     }
+
+    /// Lets the adapter go, leaving it as a new one would find it. Best effort.
+    fn close(&mut self) {}
 }
 
 impl<T: Transport> Adapter for Elm<T> {
@@ -127,6 +130,10 @@ impl<T: Transport> Adapter for Elm<T> {
         frame: &mut dyn FnMut(Option<&[u8]>) -> ControlFlow<()>,
     ) -> Result<(), elm::Error> {
         Elm::sniff(self, id, rate, frame)
+    }
+
+    fn close(&mut self) {
+        Elm::close(self);
     }
 }
 
@@ -169,6 +176,10 @@ impl<A: Adapter + ?Sized> Adapter for Box<A> {
         frame: &mut dyn FnMut(Option<&[u8]>) -> ControlFlow<()>,
     ) -> Result<(), elm::Error> {
         (**self).sniff(id, rate, frame)
+    }
+
+    fn close(&mut self) {
+        (**self).close();
     }
 }
 
@@ -360,6 +371,11 @@ impl<A: Adapter> Session<A> {
     /// The screen log, for what the caller knows of: ECUs opened and screens read.
     pub fn screen_log(&mut self) -> Option<&mut ScreenLog> {
         self.screen_log.as_mut()
+    }
+
+    /// Ends the session, letting its adapter go.
+    pub fn close(mut self) {
+        self.adapter.close();
     }
 
     /// Carries on over `adapter`, such as the same one opened again after it was
