@@ -50,9 +50,7 @@ Not ported:
   - diagally uses one setting for every adapter: 8N1, no flow control.
 - **Reply-count cache:** ddt4all can append the expected number of reply frames to a request, so the adapter answers without waiting out its timeout (`l1_cache`). It is off by default (`opt_n1c`).
 - **Double bit-rate detection:** when an ECU's bit rate is uncertain, ddt4all tries 250k, sends `0210C0`, and switches to 500k on `CAN ERROR` (`set_can_addr`, `brp`). It can also force the CAN line by choice (`canline`). diagally takes the rate from the ECU file.
-- **CAN timeout:**
-  - The user option `cantimeout` sends `AT ST`.
-  - `set_can_timeout` stretches the timeout, e.g. to 1500 ms while clearing faults (`param_widget.py` `clearDTC`).
+- **CAN timeout option:** `cantimeout` sends `AT ST`. diagally keeps `AT ST FF`, the most an ELM327 waits (1.02 s), as ddt4all does by default. ddt4all's 1500 ms while clearing faults (`param_widget.py` `clearDTC`) comes to the same `FF`.
 - **Pacing and caching:**
   - Per-request delays (`serviceDelay`) and bus-load gaps (`cmd`).
   - Replies cached within one screen refresh (`request`, `rsp_cache`).
