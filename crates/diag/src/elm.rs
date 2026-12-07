@@ -246,6 +246,13 @@ impl<T: Transport> Elm<T> {
         let _ = self.transport.write(b"ATZ\r");
     }
 
+    /// Ends the protocol, as ddt4all does after a scan, so the adapter stops
+    /// keeping the last ECU awake. The next connection sets everything again.
+    pub fn close_protocol(&mut self) {
+        self.bus = Bus::None;
+        let _ = self.raw("ATPC");
+    }
+
     /// The adapter's own description, e.g. "ELM327 v1.5".
     pub fn identity(&self) -> &str {
         &self.identity

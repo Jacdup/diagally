@@ -92,6 +92,10 @@ pub trait Adapter {
         ))
     }
 
+    /// Ends the bus's protocol, so the adapter stops keeping the last ECU awake.
+    /// Best effort.
+    fn close_protocol(&mut self) {}
+
     /// Lets the adapter go, leaving it as a new one would find it. Best effort.
     fn close(&mut self) {}
 }
@@ -130,6 +134,10 @@ impl<T: Transport> Adapter for Elm<T> {
         frame: &mut dyn FnMut(Option<&[u8]>) -> ControlFlow<()>,
     ) -> Result<(), elm::Error> {
         Elm::sniff(self, id, rate, frame)
+    }
+
+    fn close_protocol(&mut self) {
+        Elm::close_protocol(self);
     }
 
     fn close(&mut self) {
@@ -176,6 +184,10 @@ impl<A: Adapter + ?Sized> Adapter for Box<A> {
         frame: &mut dyn FnMut(Option<&[u8]>) -> ControlFlow<()>,
     ) -> Result<(), elm::Error> {
         (**self).sniff(id, rate, frame)
+    }
+
+    fn close_protocol(&mut self) {
+        (**self).close_protocol();
     }
 
     fn close(&mut self) {
@@ -437,6 +449,7 @@ impl<A: Adapter> Session<A> {
             progress(done + 1, targets.len(), ecu.as_ref());
             found.extend(ecu);
         }
+        self.adapter.close_protocol();
         Ok(found)
     }
 

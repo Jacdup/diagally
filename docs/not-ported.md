@@ -58,7 +58,6 @@ Not ported:
   - adapter init (`ATZ`, `ATI`), which runs before the log is attached
   - the `Connect to: [<ECU>]` markers, so `tools/elm_traces.py` cuts no scan cases from diagally's logs
 - **Error counters:** frame errors, `BUFFER FULL`, `?`, `NO DATA`, timeouts, RX and CAN errors. diagally only uses frame errors and `BUFFER FULL`, to switch to manual flow control.
-- **Closing the protocol:** ddt4all ends it (`ATPC`) after a scan.
 - **Custom USB-CAN device** (`core/usbdevice`).
 - **DoIP settings:** the gateway's address, port and timeout. diagally finds cars itself. Also the entity status and power mode requests, which ddt4all defines but doesn't send, and TLS connections.
 
@@ -66,7 +65,6 @@ Not ported:
 
 - **Scanning:**
   - other CAN lines and scanning at 250k (`ecu_scanner.py` `scan`, `canline`)
-  - `ATPC` at the end of a scan
   - ISO 9141 addresses, which ddt4all doesn't scan either
 - **Writing to the adapter:** raw ELM commands (ddt4all's manual command sends them unchecked), and per-request ELM logging in the UI log.
 - **Simulation mode:** ddt4all's canned replies (`param_widget.py`, `ecu_scanner.py`).
