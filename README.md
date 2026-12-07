@@ -34,7 +34,7 @@ diagally follows the system's language where it has a translation, and English o
 
 ## ECU database
 
-No ECU definitions ship with diagally. Supply your own: ddt4all's `ecu.zip`, or DDT2000's data archive (a zip with an `ecus` folder of XML files), which diagally reads as ddt4all converts it.
+No ECU definitions ship with diagally. Supply your own: ddt4all's `ecu.zip`, or DDT2000's data (its folder, or a zip of it), whose `ecus` folder of XML files diagally reads as ddt4all converts it. To choose the folder, pick `ecus/eculist.xml` in it.
 
 ## Licence
 

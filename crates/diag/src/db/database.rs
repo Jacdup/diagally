@@ -1,17 +1,18 @@
-//! The ECU database, in either of the archives ddt4all reads:
+//! The ECU database, in either of the forms ddt4all reads:
 //! - `ecu.zip`: an index (`db.json`) plus, per ECU, a definition (`<href>`) and
 //!   an optional screen layout (`<href>.layout`), in JSON;
-//! - DDT2000's data archive: one XML file per ECU in `ecus/`, holding its
-//!   definition and screens, converted on reading to the same JSON (see `xml`).
+//! - DDT2000's data, as a folder or an archive of it: one XML file per ECU in
+//!   `ecus/`, holding its definition and screens, converted on reading to the same
+//!   JSON (see `xml`).
 //!
 //! Port of the zip path of ddt4all's `ecu_database.py` and `ecu_ident.py`, and of
 //! the identification step of `ecu_scanner.py`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Seek};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use zip::ZipArchive;
@@ -19,8 +20,10 @@ use zip::result::ZipError;
 
 use super::xml;
 
-/// Where DDT2000's data archive keeps one XML file per ECU.
+/// Where DDT2000's data keeps one XML file per ECU.
 const DDT2000_ECUS: &str = "ecus/";
+/// The file in `ecus/` by which ddt4all recognises DDT2000's data.
+const DDT2000_LIST: &str = "eculist.xml";
 
 use super::{EcuFile, Layout, Protocol};
 
@@ -132,7 +135,7 @@ impl fmt::Display for DbError {
             Self::Zip(e) => write!(f, "invalid ECU database archive: {e}"),
             Self::Missing(file) => write!(f, "{file} is missing from the ECU database"),
             Self::Unrecognised => f.write_str(
-                "not an ECU database: ddt4all's ecu.zip has a db.json, DDT2000's data archive an ecus folder",
+                "not an ECU database: ddt4all's ecu.zip has a db.json, DDT2000's data an ecus folder",
             ),
             Self::Json { file, source } => {
                 write!(f, "{file} in the ECU database is invalid: {source}")
@@ -169,7 +172,7 @@ impl From<ZipError> for DbError {
 }
 
 pub struct Database<R = BufReader<File>> {
-    zip: ZipArchive<R>,
+    files: Files<R>,
     /// DDT2000's XML rather than ddt4all's JSON.
     ddt2000: bool,
     /// Index entries by href: the archive path of the ECU's definition, or for
@@ -178,31 +181,47 @@ pub struct Database<R = BufReader<File>> {
 }
 
 impl Database {
+    /// Opens an archive, or DDT2000's data folder, given as the folder itself or
+    /// its `ecus/eculist.xml`.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, DbError> {
+        let path = path.as_ref();
+        let is_list = path
+            .file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case(DDT2000_LIST));
+        let folder = match path.parent().and_then(Path::parent) {
+            Some(data) if is_list => data,
+            _ => path,
+        };
+        if folder.is_dir() {
+            return Self::from_files(Files::Folder(folder.to_owned()));
+        }
         Self::from_reader(BufReader::new(File::open(path)?))
     }
 }
 
 impl<R: Read + Seek> Database<R> {
     pub fn from_reader(reader: R) -> Result<Self, DbError> {
-        let mut zip = ZipArchive::new(reader)?;
-        if let Some(index) = read(&mut zip, "db.json")? {
+        Self::from_files(Files::Zip(ZipArchive::new(reader)?))
+    }
+
+    fn from_files(mut files: Files<R>) -> Result<Self, DbError> {
+        if let Some(index) = files.read("db.json")? {
             let ecus = serde_json::from_slice(&index).map_err(|source| DbError::Json {
                 file: "db.json".into(),
                 source,
             })?;
             return Ok(Self {
-                zip,
+                files,
                 ddt2000: false,
                 ecus,
             });
         }
-        let ecus = ddt2000_index(&mut zip)?;
+        let ecus = ddt2000_index(&mut files)?;
         if ecus.is_empty() {
             return Err(DbError::Unrecognised);
         }
         Ok(Self {
-            zip,
+            files,
             ddt2000: true,
             ecus,
         })
@@ -217,7 +236,10 @@ impl<R: Read + Seek> Database<R> {
             })?;
             return serde_json::from_value(json).map_err(|source| DbError::Json { file, source });
         }
-        let json = read(&mut self.zip, href)?.ok_or_else(|| DbError::Missing(href.into()))?;
+        let json = self
+            .files
+            .read(href)?
+            .ok_or_else(|| DbError::Missing(href.into()))?;
         EcuFile::from_json(&json).map_err(|source| DbError::Json {
             file: href.into(),
             source,
@@ -238,7 +260,7 @@ impl<R: Read + Seek> Database<R> {
                 .map_err(|source| DbError::Json { file, source });
         }
         let file = format!("{href}.layout");
-        let Some(json) = read(&mut self.zip, &file)? else {
+        let Some(json) = self.files.read(&file)? else {
             return Ok(None);
         };
         Layout::from_json(&json)
@@ -249,9 +271,9 @@ impl<R: Read + Seek> Database<R> {
     /// The GIF a screen's `::pic:<name>` label shows, as ddt4all finds it.
     pub fn picture(&mut self, name: &str) -> Result<Option<Vec<u8>>, DbError> {
         let path = format!("graphics/{}", name.replace('\\', "/"));
-        match read(&mut self.zip, &format!("{path}.gif"))? {
+        match self.files.read(&format!("{path}.gif"))? {
             Some(gif) => Ok(Some(gif)),
-            None => read(&mut self.zip, &format!("{path}.GIF")),
+            None => self.files.read(&format!("{path}.GIF")),
         }
     }
 }
@@ -260,7 +282,10 @@ impl<R: Read + Seek> Database<R> {
     /// The path and text of DDT2000's XML file for `href`.
     fn ddt2000_file(&mut self, href: &str) -> Result<(String, String), DbError> {
         let file = format!("{DDT2000_ECUS}{href}");
-        let bytes = read(&mut self.zip, &file)?.ok_or_else(|| DbError::Missing(file.clone()))?;
+        let bytes = self
+            .files
+            .read(&file)?
+            .ok_or_else(|| DbError::Missing(file.clone()))?;
         Ok((file, xml::decode(&bytes)))
     }
 }
@@ -270,23 +295,19 @@ impl<R: Read + Seek> Database<R> {
 /// out files added after it. Files without a header are left out, as ddt4all's
 /// converter skips them.
 fn ddt2000_index<R: Read + Seek>(
-    zip: &mut ZipArchive<R>,
+    files: &mut Files<R>,
 ) -> Result<BTreeMap<String, EcuEntry>, DbError> {
-    // Names that don't read as text aren't DDT2000's.
-    let names: Vec<String> = zip
-        .file_names()
-        .filter_map(Result::ok)
-        .map(|name| name.into_owned())
+    let names: Vec<String> = files
+        .names_in(DDT2000_ECUS)?
+        .into_iter()
         .filter(|name| {
-            name.strip_prefix(DDT2000_ECUS).is_some_and(|file| {
-                let lower = file.to_ascii_lowercase();
-                !file.contains('/') && lower.ends_with(".xml") && !lower.starts_with("eculist")
-            })
+            let lower = name[DDT2000_ECUS.len()..].to_ascii_lowercase();
+            lower.ends_with(".xml") && !lower.starts_with("eculist")
         })
         .collect();
     let mut ecus = BTreeMap::new();
     for name in names {
-        let Some(header) = ddt2000_header(zip, &name)? else {
+        let Some(header) = ddt2000_header(files, &name)? else {
             continue;
         };
         let entry = xml::entry(&header)
@@ -301,10 +322,12 @@ fn ddt2000_index<R: Read + Seek>(
 
 /// The header of an ECU file, read only as far as it goes.
 fn ddt2000_header<R: Read + Seek>(
-    zip: &mut ZipArchive<R>,
+    files: &mut Files<R>,
     name: &str,
 ) -> Result<Option<String>, DbError> {
-    let mut file = zip.by_name(name)?;
+    let mut file = files
+        .open(name)?
+        .ok_or_else(|| DbError::Missing(name.into()))?;
     let (mut start, mut chunk) = (Vec::new(), [0; 16 * 1024]);
     loop {
         let read = file.read(&mut chunk)?;
@@ -380,15 +403,71 @@ impl<R> Database<R> {
     }
 }
 
-fn read<R: Read + Seek>(zip: &mut ZipArchive<R>, name: &str) -> Result<Option<Vec<u8>>, DbError> {
-    let mut file = match zip.by_name(name) {
-        Ok(file) => file,
-        Err(ZipError::FileNotFound) => return Ok(None),
-        Err(e) => return Err(e.into()),
-    };
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
-    Ok(Some(bytes))
+/// Where the database's files are: an archive, or a folder such as DDT2000's data.
+enum Files<R> {
+    Zip(ZipArchive<R>),
+    Folder(PathBuf),
+}
+
+impl<R: Read + Seek> Files<R> {
+    /// File `name`, a path with `/`, if there is one.
+    fn read(&mut self, name: &str) -> Result<Option<Vec<u8>>, DbError> {
+        let Some(mut file) = self.open(name)? else {
+            return Ok(None);
+        };
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        Ok(Some(bytes))
+    }
+
+    fn open(&mut self, name: &str) -> Result<Option<Box<dyn Read + '_>>, DbError> {
+        match self {
+            Self::Zip(zip) => match zip.by_name(name) {
+                Ok(file) => Ok(Some(Box::new(file))),
+                Err(ZipError::FileNotFound) => Ok(None),
+                Err(e) => Err(e.into()),
+            },
+            Self::Folder(root) => match File::open(root.join(name)) {
+                Ok(file) => Ok(Some(Box::new(BufReader::new(file)))),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e.into()),
+            },
+        }
+    }
+
+    /// The paths of the files in folder `dir` (ending in `/`), leaving out
+    /// subfolders and names that aren't text.
+    fn names_in(&self, dir: &str) -> Result<Vec<String>, DbError> {
+        match self {
+            Self::Zip(zip) => Ok(zip
+                .file_names()
+                .filter_map(Result::ok)
+                .filter(|name| {
+                    name.strip_prefix(dir)
+                        .is_some_and(|file| !file.is_empty() && !file.contains('/'))
+                })
+                .map(|name| name.into_owned())
+                .collect()),
+            Self::Folder(root) => {
+                let entries = match fs::read_dir(root.join(dir)) {
+                    Ok(entries) => entries,
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+                    Err(e) => return Err(e.into()),
+                };
+                let mut names = Vec::new();
+                for entry in entries {
+                    let entry = entry?;
+                    if let (true, Ok(name)) = (
+                        entry.file_type()?.is_file(),
+                        entry.file_name().into_string(),
+                    ) {
+                        names.push(format!("{dir}{name}"));
+                    }
+                }
+                Ok(names)
+            }
+        }
+    }
 }
 
 fn hex_number(text: &str) -> Option<u64> {
@@ -510,6 +589,35 @@ mod tests {
         let layout = db.layout("test.xml").unwrap().unwrap();
         assert_eq!(layout.categories["Main"], ["Speed"]);
         assert!(matches!(db.ecu_file("other.xml"), Err(DbError::Missing(_))));
+    }
+
+    #[test]
+    fn reads_ddt2000_folders() {
+        let data = std::env::temp_dir().join(format!("diagally-ddt2000-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&data);
+        for (name, text) in [
+            ("ecus/eculist.xml", "<ecus/>"),
+            ("ecus/test.xml", crate::db::xml::tests::ECU),
+            ("ecus/no_target.xml", "<xml><Datas/></xml>"),
+            ("ecus/old/other.xml", crate::db::xml::tests::ECU),
+            ("graphics/sub/pic.GIF", "GIF89a"),
+        ] {
+            let path = data.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        for opened in [data.clone(), data.join("ecus").join("eculist.xml")] {
+            let mut db = Database::open(&opened).unwrap();
+            assert_eq!(db.ecus.keys().collect::<Vec<_>>(), ["test.xml"]);
+            assert_eq!(db.ecu_file("test.xml").unwrap().obd.send_id, "745");
+            let layout = db.layout("test.xml").unwrap().unwrap();
+            assert_eq!(layout.categories["Main"], ["Speed"]);
+            assert_eq!(db.picture(r"sub\pic").unwrap().unwrap(), b"GIF89a");
+            assert_eq!(db.picture("none").unwrap(), None);
+        }
+        let not_data = Database::open(data.join("graphics"));
+        fs::remove_dir_all(&data).unwrap();
+        assert!(matches!(not_data, Err(DbError::Unrecognised)));
     }
 
     #[test]

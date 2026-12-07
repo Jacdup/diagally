@@ -89,7 +89,12 @@
   }
 
   async function browse() {
-    const path = await open({ filters: [{ name: s.connect.database, extensions: ["zip"] }] });
+    const path = await open({
+      filters: [
+        { name: s.connect.database, extensions: ["zip"] },
+        { name: s.connect.ddt2000Folder, extensions: ["xml"] },
+      ],
+    });
     if (typeof path === "string") database = path;
   }
 

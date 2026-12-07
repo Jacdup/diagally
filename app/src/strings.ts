@@ -25,6 +25,7 @@ const en = {
     demo: "A simulated car. No adapter needed.",
     database: "ECU database",
     databaseHint: "ecu.zip or DDT2000 data",
+    ddt2000Folder: "DDT2000 data folder (ecus/eculist.xml)",
     browse: "Choose…",
     connect: "Connect",
     connecting: "Connecting…",

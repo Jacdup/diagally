@@ -161,7 +161,6 @@ Not ported:
 ## ECU database omissions
 
 - **Other database sources:**
-  - DDT2000 data as an unzipped folder, including screen pictures in a `graphics/` folder: only the archive is read
   - user-made ECUs (`json/*.json.targets`)
   - converting `vehicles/projects.xml`
   - building `ecu.zip` with its graphics (`core/parameters/helpers.py`)
