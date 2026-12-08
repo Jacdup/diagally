@@ -996,10 +996,15 @@ impl<A: Adapter> Session<A> {
     }
 
     /// Sends a request, refusing services that can change the ECU outside Expert
-    /// mode, and turning a negative reply into an error.
+    /// mode, and turning a negative reply into an error. An ECU that doesn't answer
+    /// may have lost its session with the ignition: the next request starts it again.
     fn send(&mut self, request: &[u8]) -> Result<Vec<u8>, Error> {
         allowed(request, self.expert)?;
-        let reply = self.adapter.request(request)?;
+        let reply = self.adapter.request(request);
+        if let (Err(elm::Error::Adapter(_)), Some(ecu)) = (&reply, &mut self.ecu) {
+            ecu.active_session = None;
+        }
+        let reply = reply?;
         match NegativeResponse::parse(&reply) {
             Some(negative) => Err(Error::Refused(negative)),
             None => Ok(reply),

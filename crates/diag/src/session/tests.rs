@@ -724,6 +724,18 @@ fn reconnects_the_open_ecu_after_working_on_the_adapter() {
 }
 
 #[test]
+fn starts_the_session_again_after_the_ignition_was_off() {
+    let mut session = opened();
+    let awake = std::mem::take(&mut session.adapter.replies);
+    assert!(session.tester_present().is_err());
+    session.adapter.replies = awake;
+    session.adapter.log.clear();
+    session.send_command(&[0x21, 0x01]).unwrap();
+    session.send_command(&[0x21, 0x01]).unwrap();
+    assert_eq!(session.adapter.log, ["1003", "2101", "2101"]);
+}
+
+#[test]
 fn keeps_the_session_alive() {
     let mut session = opened();
     session.tester_present().unwrap();
