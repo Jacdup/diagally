@@ -624,6 +624,7 @@ name = "diagally"
 version = "0.1.0"
 dependencies = [
  "diag",
+ "plugins",
  "serde",
  "serde_json",
  "systems",
@@ -2497,6 +2498,15 @@ dependencies = [
  "quick-xml",
  "serde",
  "time",
+]
+
+[[package]]
+name = "plugins"
+version = "0.1.0"
+dependencies = [
+ "diag",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -10,7 +10,7 @@
 //!     DIAGALLY_DDT2000_ZIP=path/to/DDT2000data.zip DIAGALLY_XML_CROSSCHECK=target/xml.jsonl \
 //!         cargo test --release -- --ignored ddt2000
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::AtomicBool;
 
 use std::io::Read;
@@ -206,6 +206,69 @@ fn simulator_finds_closest_definitions() {
             "every simulated ECU answers some definition"
         );
     }
+}
+
+fn has_screens(db: &mut Database, href: &str) -> bool {
+    let layout = db.layout(href).expect("layout loads");
+    layout.is_some_and(|layout| layout.has_screens())
+}
+
+/// Every vehicle, scanned in demo mode: each ECU found is identified as a
+/// definition at its own address, and opens with screens unless none of the
+/// definitions there that the scan identifies as themselves has any.
+#[test]
+#[ignore = "needs DIAGALLY_ECU_ZIP"]
+fn simulated_ecus_open_with_screens() {
+    let mut db = database();
+    let projects: BTreeSet<String> = db
+        .ecus
+        .values()
+        .flat_map(|ecu| ecu.projects.iter().map(|project| project.to_uppercase()))
+        .collect();
+    let mut session = Session::new(Simulator::new(database()));
+    let (mut total, mut screenless, mut failures) = (0, 0, Vec::new());
+    for project in &projects {
+        let found = session
+            .scan(&db, Some(project), |_, _, _| {})
+            .expect("scans");
+        for ecu in found {
+            total += 1;
+            let at = format!("{project} {:?} {}", ecu.bus, ecu.address);
+            let Some((href, _)) = ecu.definition else {
+                failures.push(format!("{at}: unidentified"));
+                continue;
+            };
+            if !db.ecus[&href].address.eq_ignore_ascii_case(&ecu.address) {
+                failures.push(format!("{at}: identified as {href}, at another address"));
+                continue;
+            }
+            if has_screens(&mut db, &href) {
+                continue;
+            }
+            screenless += 1;
+            let here: Vec<String> = db
+                .ecus
+                .iter()
+                .filter(|(href, entry)| {
+                    entry.address == ecu.address
+                        && entry.protocol == ecu.bus
+                        && entry.autoidents.first().is_some_and(|ident| {
+                            db.identify(ecu.bus, &ecu.address, ident)
+                                .is_some_and(|(found, _)| found == href.as_str())
+                        })
+                })
+                .map(|(href, _)| href.clone())
+                .collect();
+            if let Some(better) = here.iter().find(|other| has_screens(&mut db, other)) {
+                failures.push(format!("{at}: {href} has no screens, {better} has"));
+            }
+        }
+    }
+    eprintln!(
+        "{total} ECUs found in {} vehicles, {screenless} without screens",
+        projects.len()
+    );
+    assert_none_failed("simulated ECUs", total, &failures);
 }
 
 /// One line of tools/crosscheck_ddt4all.py output.

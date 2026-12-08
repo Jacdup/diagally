@@ -1,5 +1,6 @@
 <script lang="ts">
   import { ask } from "@tauri-apps/plugin-dialog";
+  import { SvelteMap } from "svelte/reactivity";
   import { api, type Field, type Rect, type RequestValues, type Screen } from "./api";
   import { report } from "./notice.svelte";
   import { s } from "./strings";
@@ -56,6 +57,23 @@
   const box = (r: Rect) =>
     `left:${px(r.left)}px;top:${px(r.top)}px;width:${px(r.width)}px;height:${px(r.height)}px`;
   const align = (code: string) => ({ "1": "right", "2": "center" })[code] ?? "left";
+
+  // Smaller labels go on top, as in ddt4all, so pictures don't hide them.
+  const area = (r: Rect) => r.width * r.height;
+  const labels = $derived([...screen.labels].sort((a, b) => area(b.rect) - area(a.rect)));
+  const pictureName = (text: string) => (text.startsWith("::pic:") ? text.slice("::pic:".length) : null);
+  // Data URLs by name, once loaded; the frame stays where the database has no such picture.
+  const pictures = new SvelteMap<string, string>();
+  const asked = new Set<string>();
+  $effect(() => {
+    if (mode !== "layout") return;
+    for (const label of screen.labels) {
+      const name = pictureName(label.text);
+      if (name === null || asked.has(name)) continue;
+      asked.add(name);
+      api.picture(name).then((url) => pictures.set(name, url), () => {});
+    }
+  });
 
   const value = (field: Field) => values[field.request]?.values[field.data] ?? null;
   const problem = (field: Field) => values[field.request]?.problem ?? undefined;
@@ -127,8 +145,9 @@
   {/if}
 {/snippet}
 
-{#snippet button(index: number)}
-  <button class="secondary" disabled={!expert || busy} onclick={() => press(index)}>{screen.buttons[index].text}</button>
+{#snippet button(index: number, data?: string)}
+  <!-- An empty box would be sent as zeros. -->
+  <button class="secondary" disabled={!expert || busy || (!!data && !inputs[data])} onclick={() => press(index)}>{screen.buttons[index].text}</button>
 {/snippet}
 
 <div class="screen">
@@ -153,7 +172,7 @@
     <p class="muted small">{s.live.expertOnly}</p>
   {/if}
 
-  {#if mode === "list"}
+  {#if mode === "list" || !screen.width}
     <div class="rows">
       {#each list.rows as row (row.data)}
         <span class="name">{row.data}</span>
@@ -165,7 +184,7 @@
         <span class="write">
           {#if expert && row.write}
             {@render input(row.write)}
-            {#if row.button !== undefined}{@render button(row.button)}{/if}
+            {#if row.button !== undefined}{@render button(row.button, row.data)}{/if}
           {/if}
         </span>
       {/each}
@@ -179,17 +198,21 @@
     <div class="canvas-wrap" bind:clientWidth={width}>
       <div class="canvas-size" style="width:{px(screen.width) * scale}px;height:{px(screen.height) * scale}px">
         <div class="canvas" style="width:{px(screen.width)}px;height:{px(screen.height)}px;transform:scale({scale})">
-          {#each screen.labels as label, i (i)}
-            {@const picture = label.text.startsWith("::pic:")}
-            <div
-              class="label"
-              class:frame={picture || !label.text.trim()}
-              style="{box(label.rect)};font-size:{fontSize(label.font.size)};font-weight:{label.font.bold
-                ? 600
-                : 400};text-align:{align(label.alignment)}"
-            >
-              {picture ? "" : label.text}
-            </div>
+          {#each labels as label, i (i)}
+            {@const picture = pictureName(label.text)}
+            {#if picture !== null && pictures.has(picture)}
+              <img src={pictures.get(picture)} alt="" style={box(label.rect)} />
+            {:else}
+              <div
+                class="label"
+                class:frame={picture !== null || !label.text.trim()}
+                style="{box(label.rect)};font-size:{fontSize(label.font.size)};font-weight:{label.font.bold
+                  ? 600
+                  : 400};text-align:{align(label.alignment)}"
+              >
+                {picture === null ? label.text : ""}
+              </div>
+            {/if}
           {/each}
           {#each screen.displays as field, i (i)}
             <div class="display" style="{box(field.rect)};font-size:{fontSize(field.font.size)}" title={problem(field)}>

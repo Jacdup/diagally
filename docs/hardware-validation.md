@@ -6,7 +6,7 @@ diagally is tested against recorded ddt4all sessions and a simulated vehicle, bu
 
 - diagally from this repository (`cd app`, `npm run tauri dev`), and ddt4all, on the same computer.
 - An ELM327 on USB and one on WiFi. Add Bluetooth if you have one.
-- A car with CAN. If you can, also an older car with an ECU on K-line.
+- A car with CAN. If you can, also an older car with an ECU on K-line, and a newer one with a DoIP gateway.
 - Your `ecu.zip`.
 
 Only one program can use the adapter at a time. Close ddt4all before connecting diagally, and the other way round.
@@ -15,15 +15,15 @@ Keep the ignition on throughout. For long sessions, put a charger on the battery
 
 ## For each adapter
 
-1. **Clear the logs.** In diagally, Settings shows the folder where adapter sessions are logged. Delete `elm_ddt.txt` and `ecu_ddt.txt` there, and the same files in ddt4all's `logs` folder.
+1. **Clear the logs.** In diagally, Settings shows the folder where adapter sessions are logged. Delete `elm_ddt.txt`, `ecu_ddt.txt` and `screens.txt` there, and the same files in ddt4all's `logs` folder.
 2. **Run the steps below** in diagally. Then repeat steps 2, 3, 5 and 7 in ddt4all on the same ECUs.
-3. **Keep the four log files** in a folder named after the adapter, for example `usb/` or `wifi/`.
+3. **Keep the six log files** in a folder named after the adapter, for example `usb/` or `wifi/`.
 
 | # | Step | Passes when |
 |---|---|---|
 | 1 | Connect. | The adapter's name shows, for example "ELM327 v1.5". |
 | 2 | Scan the car. | ddt4all finds the same ECUs and matches them to the same definitions. |
-| 3 | Open three ECUs (engine, BCM or UCH, and one more). Read a few screens in List mode. | The values match ddt4all's on the same screens. |
+| 3 | Open three ECUs (engine, BCM or UCH, and one more). Read a few screens in List mode. | The values match ddt4all's on the same screens: `screens.txt` holds each screen's first reading. |
 | 4 | Stay on one screen for a minute. | Values keep updating with no errors. This tests the keep-alive. |
 | 5 | Read faults. | The codes and statuses match ddt4all's. |
 | 6 | Clear faults on an ECU whose stored faults are harmless, then read them again. | The faults clear. Faults that are still present come back. |
@@ -41,6 +41,17 @@ If the car has an ECU on K-line, scan, then do steps 3, 5 and 7 on that ECU. dia
 diagally drives these differently: the adapter's chip does the multi-frame work. With one, step 1 shows the device and chip, for example "OBDLink SX r4.2 (STN1110 v4.2.0)", and step 5 reads the full fault list rather than the filtered one. Do every step, and send the logs back even if all pass: nothing STN-specific has run on a real chip yet.
 
 With a plain ELM327, check that step 1 still works. diagally now asks every adapter whether it is STN-based, and a clone has to answer that it doesn't know the question.
+
+### Ethernet (DoIP)
+
+Cars with a DoIP gateway, such as the Megane E-Tech and the Austral, can be reached over Ethernet with no adapter: an OBD-to-Ethernet cable that switches the car's Ethernet on (ISO 13400-4, often sold as an "ENET" cable).
+
+1. Plug the cable in, switch the ignition on, and choose **Ethernet**. The car shows with its VIN.
+2. Do every step. Step 1 shows "DoIP gateway" and its address. Steps 2 to 7 also cover the ECUs on Ethernet, which are tagged "Ethernet".
+
+If no car shows, choose **Look again** after a minute: with no DHCP server, the computer and the car each pick a link-local address (169.254.x.x) first. If it still doesn't, find the car's address in your network settings and type it in WiFi's address field, followed by `:13400`.
+
+ddt4all's DoIP is experimental, so compare with ddt4all on the same car through an OBD adapter. Only `ecu_ddt.txt` is written over Ethernet: there is no adapter to log.
 
 ## What to send back
 

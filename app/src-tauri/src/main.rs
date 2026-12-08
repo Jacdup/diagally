@@ -6,7 +6,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod diagnostics;
+mod plugin_windows;
 mod recording;
+mod sniffer;
+mod utilities;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
@@ -15,10 +18,12 @@ use std::io::BufWriter;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use diag::db::{Addressing, AutoIdent, Database, EcuFile, Fault, Layout, Match, Protocol};
+use diag::doip::{self, Doip};
 use diag::elm::{self, Elm, SessionLog};
-use diag::session::{self, Adapter, Error, Found, RequestValues, Session, Stage};
+use diag::session::{self, Adapter, Error, Found, RequestValues, ScreenLog, Session, Stage};
 use diag::sim::Simulator;
 use diag::transport::{self, SerialPortType, Transport};
 use serde::{Deserialize, Serialize};
@@ -28,15 +33,21 @@ use tauri::{AppHandle, Emitter, Manager};
 const SIMULATOR: &str = "Simulator";
 /// ELM327 adapters' usual serial speed; others are tried after it.
 const BAUD_RATE: u32 = 38400;
+/// How long cars on Ethernet get to answer: gateways wait up to half a second.
+const DISCOVERY_WAIT: Duration = Duration::from_secs(1);
 
 type Result<T> = std::result::Result<T, String>;
 type DiagSession = Session<Box<dyn Adapter + Send>>;
+
+/// What a command says when the adapter was lost and is back.
+const RECONNECTED: &str = "Adapter reconnected. Try again.";
 
 /// Remembered between runs. Expert mode isn't: it starts off every time.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Settings {
-    /// A serial port, "<ip>:<port>" for WiFi, or the simulator.
+    /// A serial port, "<ip>:<port>" for WiFi, "<ip>:13400" for a car's DoIP
+    /// gateway, or the simulator.
     adapter: String,
     /// Path of ecu.zip.
     database: String,
@@ -94,6 +105,11 @@ struct State {
     layout: Option<Layout>,
     /// The Live screen being recorded to a CSV file.
     recording: Option<recording::Recording<BufWriter<File>>>,
+    /// The screen whose next reading goes in the screen log: one just opened, or
+    /// whose button was just pressed, as in ddt4all.
+    log_reading: Option<String>,
+    /// Open plugin windows' plugins, by plugin id.
+    plugins: BTreeMap<String, plugin_windows::Open>,
 }
 
 /// Stops a closest-match search. Kept apart from `State`, which the search holds.
@@ -114,6 +130,15 @@ struct Card {
     /// For a definition found by testing: reads answered, and its reads.
     reads: Option<(usize, usize)>,
     ident: AutoIdent,
+}
+
+/// A car found on Ethernet.
+#[derive(Debug, Serialize)]
+struct EthernetCar {
+    /// Its gateway, as `connect` takes it: "<ip>:13400".
+    address: String,
+    /// Empty if the car doesn't say.
+    vin: String,
 }
 
 /// A serial port an adapter may be on.
@@ -225,15 +250,19 @@ fn log_dir(app: &AppHandle) -> Option<PathBuf> {
 }
 
 /// Best effort, like settings: diagnostics go on without a log.
+fn session_log(app: &AppHandle) -> Option<SessionLog> {
+    log_dir(app).and_then(|dir| SessionLog::in_dir(&dir).ok())
+}
+
 fn logged<T: Transport>(mut elm: Elm<T>, app: &AppHandle) -> Elm<T> {
-    if let Some(log) = log_dir(app).and_then(|dir| SessionLog::in_dir(&dir).ok()) {
+    if let Some(log) = session_log(app) {
         elm.log_to(log);
     }
     elm
 }
 
 /// Opens `adapter` (a serial port, "<ip>:<port>", or the simulator of `database`),
-/// returning it and its identity.
+/// returning it and its identity. Port 13400 is a car's DoIP gateway.
 fn open_adapter(
     adapter: &str,
     database: &str,
@@ -242,6 +271,17 @@ fn open_adapter(
     if adapter == SIMULATOR {
         let simulated = Database::open(database).map_err(text)?;
         return Ok((Box::new(Simulator::new(simulated)), SIMULATOR.to_owned()));
+    }
+    if adapter
+        .rsplit_once(':')
+        .is_some_and(|(_, port)| port == doip::PORT.to_string())
+    {
+        let mut car = Doip::connect(adapter).map_err(text)?;
+        if let Some(log) = session_log(app) {
+            car.log_to(log);
+        }
+        let identity = format!("DoIP gateway {:04X}", car.gateway());
+        return Ok((Box::new(car), identity));
     }
     if adapter.contains(':') {
         let elm = logged(Elm::open_tcp(adapter).map_err(text)?, app);
@@ -257,14 +297,14 @@ fn open_adapter(
 /// After the adapter's connection failed (unplugged, say), opens it again in
 /// case it is back. The message to show for `error`.
 fn recover(state: &mut State, app: &AppHandle, error: Error) -> String {
-    let Error::Adapter(elm::Error::Io(lost)) = &error else {
+    let Error::Adapter(elm::Error::Io(_)) = &error else {
         return text(error);
     };
     let reopened = open_adapter(&state.adapter, "", app)
         .and_then(|(link, _)| session(state)?.replace_adapter(link).map_err(text));
     match reopened {
-        Ok(()) => "The adapter was connected again. Try once more.".to_owned(),
-        Err(_) => format!("Lost the adapter ({lost}). Plug it back in, then try again."),
+        Ok(()) => RECONNECTED.to_owned(),
+        Err(_) => "Adapter lost. Plug it back in and try again.".to_owned(),
     }
 }
 
@@ -279,7 +319,7 @@ fn on_session<T>(
     match job(session(state)?) {
         Err(error @ Error::Adapter(elm::Error::Io(_))) => {
             let message = recover(state, app, error);
-            if reads_only && message.starts_with("The adapter was connected again") {
+            if reads_only && message == RECONNECTED {
                 job(session(state)?).map_err(text)
             } else {
                 Err(message)
@@ -382,14 +422,26 @@ fn adapters() -> Vec<Port> {
         .collect()
 }
 
+/// Cars whose diagnostic gateways answer on the system's networks.
+#[tauri::command]
+async fn cars_on_ethernet() -> Result<Vec<EthernetCar>> {
+    let found = tauri::async_runtime::spawn_blocking(|| doip::discover(DISCOVERY_WAIT))
+        .await
+        .map_err(text)?
+        .map_err(text)?;
+    Ok(found
+        .into_iter()
+        .map(|car| EthernetCar {
+            address: std::net::SocketAddr::new(car.ip, doip::PORT).to_string(),
+            vin: car.vin,
+        })
+        .collect())
+}
+
 #[tauri::command]
 async fn connect(app: AppHandle, adapter: String, database: String) -> Result<Connected> {
     work(app, move |state, app| {
-        let expert = state.expert;
-        *state = State {
-            expert,
-            ..State::default()
-        };
+        reset(state);
         let db = Database::open(&database).map_err(text)?;
         let (link, identity) = open_adapter(&adapter, &database, app)?;
         state.adapter = adapter.clone();
@@ -403,7 +455,13 @@ async fn connect(app: AppHandle, adapter: String, database: String) -> Result<Co
             vehicle: settings.vehicle,
         };
         let mut session = Session::new(link);
-        session.expert = expert;
+        session.expert = state.expert;
+        // As in ddt4all, the demo isn't logged.
+        if state.adapter != SIMULATOR
+            && let Some(log) = log_dir(app).and_then(|dir| ScreenLog::in_dir(&dir).ok())
+        {
+            session.log_screens_to(log);
+        }
         state.session = Some(session);
         state.db = Some(db);
         Ok(connected)
@@ -414,13 +472,21 @@ async fn connect(app: AppHandle, adapter: String, database: String) -> Result<Co
 #[tauri::command]
 async fn disconnect(app: AppHandle) -> Result<()> {
     work(app, |state, _| {
-        *state = State {
-            expert: state.expert,
-            ..State::default()
-        };
+        reset(state);
         Ok(())
     })
     .await
+}
+
+/// Starts afresh, keeping Expert mode, and lets the adapter go.
+fn reset(state: &mut State) {
+    if let Some(session) = state.session.take() {
+        session.close();
+    }
+    *state = State {
+        expert: state.expert,
+        ..State::default()
+    };
 }
 
 /// Scans the vehicle (or every address with no vehicle), reporting each address
@@ -519,7 +585,7 @@ async fn save_car(app: AppHandle, name: String) -> Result<Vec<String>> {
             return Err("Give the car a name".into());
         }
         if state.found.is_empty() {
-            return Err("No ECUs to save: scan the car first".into());
+            return Err("Scan the car first".into());
         }
         let mut cars = load_cars(app)?;
         cars.retain(|car| car.name != name);
@@ -579,12 +645,17 @@ fn open_found(state: &mut State, app: &AppHandle, found: &Found) -> Result<EcuVi
         .clone()
         .ok_or("No definition for this ECU")?;
     let db = state.db.as_mut().ok_or("Not connected")?;
-    let file = db.ecu_file(&href).map_err(text)?;
-    let layout = db.layout(&href).map_err(text)?;
+    let mut file = db.ecu_file(&href).map_err(text)?;
+    let mut layout = db.layout(&href).map_err(text)?.unwrap_or_default();
+    layout.add_unlisted(&mut file);
+    let layout = Some(layout);
     let card = card(db, found);
     let (units, choices) = field_details(&file, layout.as_ref());
     let protocol = file.obd.protocol;
     on_session(state, app, true, |session| session.open(file.clone()))?;
+    if let Some(log) = session(state)?.screen_log() {
+        log.ecu(&href);
+    }
     state.layout = layout.clone();
     state.recording = None;
     Ok(EcuView {
@@ -718,11 +789,24 @@ fn screen_of(state: &State, name: &str) -> Result<diag::db::Screen> {
         .ok_or_else(|| format!("No screen {name:?}"))
 }
 
+/// The GIF of a screen's `::pic:<name>` label, as raw bytes.
+#[tauri::command]
+async fn picture(app: AppHandle, name: String) -> Result<tauri::ipc::Response> {
+    work(app, move |state, _| {
+        let db = state.db.as_mut().ok_or("Not connected")?;
+        let gif = db.picture(&name).map_err(text)?;
+        Ok(tauri::ipc::Response::new(gif.ok_or("No such picture")?))
+    })
+    .await
+}
+
 #[tauri::command]
 async fn open_screen(app: AppHandle, screen: String) -> Result<()> {
     work(app, move |state, app| {
-        let screen = screen_of(state, &screen)?;
-        on_session(state, app, true, |session| session.open_screen(&screen))
+        let layout = screen_of(state, &screen)?;
+        on_session(state, app, true, |session| session.open_screen(&layout))?;
+        state.log_reading = Some(screen);
+        Ok(())
     })
     .await
 }
@@ -732,6 +816,12 @@ async fn read_screen(app: AppHandle, screen: String) -> Result<BTreeMap<String, 
     work(app, move |state, app| {
         let layout = screen_of(state, &screen)?;
         let values = on_session(state, app, true, |session| session.read_screen(&layout))?;
+        if state.log_reading.as_ref() == Some(&screen) {
+            state.log_reading = None;
+            if let Some(log) = session(state)?.screen_log() {
+                log.reading(&screen, &layout, &values);
+            }
+        }
         if let Some(recording) = state.recording.as_mut().filter(|r| r.screen == screen)
             && let Err(e) = recording.add(&values)
         {
@@ -778,11 +868,14 @@ async fn press_button(
     inputs: BTreeMap<String, String>,
 ) -> Result<BTreeMap<String, RequestValues>> {
     work(app, move |state, app| {
-        let screen = screen_of(state, &screen)?;
-        let button = screen.buttons.get(button).ok_or("No such button")?;
-        on_session(state, app, false, |session| {
+        let layout = screen_of(state, &screen)?;
+        let button = layout.buttons.get(button).ok_or("No such button")?;
+        let replies = on_session(state, app, false, |session| {
             session.press_button(button, &inputs)
-        })
+        });
+        // The next reading shows what the press did, however it went.
+        state.log_reading = Some(screen);
+        replies
     })
     .await
 }
@@ -842,10 +935,25 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .manage(Mutex::new(State::default()))
         .manage(Cancel::default())
+        .manage(utilities::MacroControl::default())
+        .manage(sniffer::SnifferControl::default())
         .invoke_handler(tauri::generate_handler![
+            utilities::vin_crc,
+            utilities::run_macro,
+            utilities::macro_key,
+            utilities::stop_macro,
+            plugin_windows::plugin_list,
+            plugin_windows::plugin_open,
+            plugin_windows::plugin_act,
+            plugin_windows::plugin_close,
+            sniffer::message_lists,
+            sniffer::message_frames,
+            sniffer::sniff,
+            sniffer::stop_sniffing,
             settings,
             log_folder,
             adapters,
+            cars_on_ethernet,
             connect,
             disconnect,
             scan,
@@ -857,6 +965,7 @@ fn main() {
             definitions,
             choose_definition,
             open_ecu,
+            picture,
             open_screen,
             read_screen,
             start_recording,
@@ -872,6 +981,14 @@ fn main() {
             diagnostics::read_system_ecu,
             diagnostics::evaluate_system,
         ])
-        .run(tauri::generate_context!())
-        .expect("the window opens");
+        .build(tauri::generate_context!())
+        .expect("the window opens")
+        .run(|app, event| {
+            // A command still running holds the adapter, which then goes as it is.
+            if let tauri::RunEvent::Exit = event
+                && let Ok(mut state) = app.state::<Mutex<State>>().try_lock()
+            {
+                reset(&mut state);
+            }
+        });
 }

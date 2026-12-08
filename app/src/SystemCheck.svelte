@@ -87,7 +87,6 @@
         {#if current}<span class="muted">{s.diagnostics.reading(current.name)}</span>{/if}
       {:else}
         <button class="primary" onclick={start}>{s.diagnostics.start}</button>
-        {#if !result}<span class="muted small">{s.diagnostics.firstPass}</span>{/if}
       {/if}
     </div>
   {/if}

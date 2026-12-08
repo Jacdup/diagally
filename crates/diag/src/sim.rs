@@ -4,21 +4,24 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Seek};
+use std::ops::ControlFlow;
+use std::thread;
+use std::time::Duration;
 
-use crate::db::{Addressing, AutoIdent, Database, EcuEntry, EcuFile, Protocol, Request};
+use crate::db::{AutoIdent, Database, EcuEntry, EcuFile, Protocol, Request};
 use crate::elm::{self, CanBitRate, KLineInit};
 use crate::hex;
 use crate::session::Adapter;
 
-/// A bus (`Can` or `Kwp2000` for K-line) and a diagnostic address.
+/// A bus (`Can`, `Kwp2000` for K-line, or `Doip`) and a diagnostic address.
 type Target = (Protocol, String);
 
 pub struct Simulator<R> {
     db: Database<R>,
-    /// The definition each target answers as: the first a scan can identify.
+    /// Each target's definitions whose identity it can report, in database order.
+    candidates: BTreeMap<Target, Vec<String>>,
+    /// The definition each target answers as, chosen when first asked.
     hrefs: BTreeMap<Target, String>,
-    /// CAN request ID -> address.
-    addresses: BTreeMap<String, String>,
     target: Option<Target>,
     /// The last definition loaded, by href.
     file: Option<(String, EcuFile)>,
@@ -28,35 +31,61 @@ pub struct Simulator<R> {
 
 impl<R: Read + Seek> Simulator<R> {
     pub fn new(db: Database<R>) -> Self {
-        let mut hrefs = BTreeMap::new();
+        let mut candidates = BTreeMap::<_, Vec<_>>::new();
         for (href, ecu) in &db.ecus {
             if let Some(bus) = identifiable_on(ecu) {
-                hrefs
+                candidates
                     .entry((bus, ecu.address.clone()))
-                    .or_insert_with(|| href.clone());
-            }
-        }
-        let addressing = Addressing::builtin();
-        let mut addresses = BTreeMap::new();
-        for (_, address) in hrefs.keys().filter(|(bus, _)| *bus == Protocol::Can) {
-            for extended in [false, true] {
-                if let Some((tx, _)) = addressing.can_ids(address, extended) {
-                    addresses.insert(tx.to_owned(), address.clone());
-                }
+                    .or_default()
+                    .push(href.clone());
             }
         }
         Self {
             db,
-            hrefs,
-            addresses,
+            candidates,
+            hrefs: BTreeMap::new(),
             target: None,
             file: None,
             cleared: BTreeSet::new(),
         }
     }
 
+    /// The definition `target` answers as: the first of its candidates that the
+    /// scan identifies as itself and that has screens, else the first. Some share
+    /// their identity with an earlier one, which the scan finds instead, and some
+    /// have no screens.
+    fn href(&mut self, target: &Target) -> Option<String> {
+        if let Some(href) = self.hrefs.get(target) {
+            return Some(href.clone());
+        }
+        let (bus, address) = target;
+        let candidates = self.candidates.get(target)?;
+        let mut chosen = candidates.first();
+        for href in candidates {
+            let ident = &self.db.ecus[href].autoidents[0];
+            let itself = self
+                .db
+                .identify(*bus, address, ident)
+                .is_some_and(|(found, _)| found == href);
+            if itself
+                && self
+                    .db
+                    .layout(href)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|l| l.has_screens())
+            {
+                chosen = Some(href);
+                break;
+            }
+        }
+        let href = chosen?.clone();
+        self.hrefs.insert(target.clone(), href.clone());
+        Some(href)
+    }
+
     fn reply(&mut self, target: &Target, payload: &[u8]) -> Option<Vec<u8>> {
-        let href = self.hrefs.get(target)?.clone();
+        let href = self.href(target)?;
         let ident = self.db.ecus[&href].autoidents[0].clone();
         Some(match payload {
             [0x10, session, ..] => vec![0x50, *session],
@@ -94,14 +123,24 @@ impl<R: Read + Seek> Simulator<R> {
 }
 
 impl<R: Read + Seek> Adapter for Simulator<R> {
-    fn connect_can(&mut self, request_id: &str, _: &str, _: CanBitRate) -> Result<(), elm::Error> {
-        let address = self.addresses.get(&request_id.to_ascii_uppercase());
-        self.target = address.map(|address| (Protocol::Can, address.clone()));
+    fn connect_can(
+        &mut self,
+        address: &str,
+        _: &str,
+        _: &str,
+        _: CanBitRate,
+    ) -> Result<(), elm::Error> {
+        self.target = Some((Protocol::Can, address.to_ascii_uppercase()));
         Ok(())
     }
 
     fn connect_kline(&mut self, address: &str, _: KLineInit) -> Result<(), elm::Error> {
         self.target = Some((Protocol::Kwp2000, address.to_ascii_uppercase()));
+        Ok(())
+    }
+
+    fn connect_doip(&mut self, address: &str) -> Result<(), elm::Error> {
+        self.target = Some((Protocol::Doip, address.to_ascii_uppercase()));
         Ok(())
     }
 
@@ -115,22 +154,33 @@ impl<R: Read + Seek> Adapter for Simulator<R> {
             .and_then(|target| self.reply(&target, payload))
             .ok_or_else(|| elm::Error::Adapter("NO DATA".into()))
     }
+
+    /// The frame ddt4all's simulation hears, every 100 ms, whatever the ID.
+    fn sniff(
+        &mut self,
+        _: &str,
+        _: CanBitRate,
+        frame: &mut dyn FnMut(Option<&[u8]>) -> ControlFlow<()>,
+    ) -> Result<(), elm::Error> {
+        loop {
+            thread::sleep(Duration::from_millis(100));
+            if frame(Some(&[0x03, 0, 0, 0, 0, 0x40, 0, 0])).is_break() {
+                return Ok(());
+            }
+        }
+    }
 }
 
 /// The bus a scan finds this definition on, if its identity can be reported so
 /// that the scan matches it. ddt4all reads the diagnostic version as a decimal
-/// byte, and keeps 63 characters of a UDS supplier and 16 of a version; K-line
-/// identification records hold a 4-character supplier and 2-byte software and
-/// version numbers.
+/// byte; K-line identification records hold a 4-character supplier and 2-byte
+/// software and version numbers.
 fn identifiable_on(ecu: &EcuEntry) -> Option<Protocol> {
     let ident = ecu.autoidents.first()?;
     ident.diagnostic_version.trim().parse::<u8>().ok()?;
     match ecu.protocol {
-        Protocol::Can => {
-            let fits =
-                ident.supplier_code.trim_end().len() <= 63 && ident.version.trim_end().len() <= 16;
-            fits.then_some(Protocol::Can)
-        }
+        // UDS identification, which holds any identity.
+        Protocol::Can | Protocol::Doip => Some(ecu.protocol),
         Protocol::Kwp2000 => {
             let two_bytes = |text: &str| text.len() == 4 && hex::parse(text).is_some();
             let fits = ident.supplier_code.len() <= 4
@@ -290,8 +340,12 @@ mod tests {
     }"#;
 
     fn database() -> Database<Cursor<Vec<u8>>> {
+        zip(&[("db.json", INDEX), ("UCH.json", UCH)])
+    }
+
+    fn zip(files: &[(&str, &str)]) -> Database<Cursor<Vec<u8>>> {
         let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
-        for (name, content) in [("db.json", INDEX), ("UCH.json", UCH)] {
+        for &(name, content) in files {
             writer
                 .start_file(name, SimpleFileOptions::default())
                 .unwrap();
@@ -337,6 +391,88 @@ mod tests {
         );
     }
 
+    /// Shared identities: a placeholder one, twins', and two cameras'.
+    const SHARED: &str = r#"{
+        "A_EPS.json": {"ecuname": "EPS dummy", "group": "EPS", "protocol": "CAN", "address": "04",
+            "projects": ["X84"], "autoidents": [{"diagnostic_version": "16",
+            "supplier_code": "1111", "soft_version": "11112222", "version": "1111222233334444"}]},
+        "B_EPS.json": {"ecuname": "EPS", "group": "EPS", "protocol": "CAN", "address": "04",
+            "projects": ["X84"], "autoidents": [{"diagnostic_version": "33",
+            "supplier_code": "NSK", "soft_version": "S400", "version": "0200"}]},
+        "C_BMS.json": {"ecuname": "BMS dummy", "group": "BMS", "protocol": "CAN", "address": "DC",
+            "projects": ["X84"], "autoidents": [{"diagnostic_version": "16",
+            "supplier_code": "1111", "soft_version": "11112222", "version": "1111222233334444"}]},
+        "E_DSMU.json": {"ecuname": "DSMU dummy", "group": "DSMU", "protocol": "CAN", "address": "2A",
+            "projects": ["X84"], "autoidents": [{"diagnostic_version": "16",
+            "supplier_code": "1111", "soft_version": "11112222", "version": "1111222233334444"}]},
+        "F_RADAR_L.json": {"ecuname": "Radar left", "group": "Radar", "protocol": "CAN", "address": "63",
+            "projects": ["X84"], "autoidents": [{"diagnostic_version": "10",
+            "supplier_code": "RADAR", "soft_version": "R1", "version": "0100"}]},
+        "G_RADAR_R.json": {"ecuname": "Radar right", "group": "Radar", "protocol": "CAN", "address": "64",
+            "projects": ["X84"], "autoidents": [{"diagnostic_version": "10",
+            "supplier_code": "RADAR", "soft_version": "R1", "version": "0100"}]},
+        "H_CAMERA.json": {"ecuname": "Camera", "group": "Camera", "protocol": "CAN", "address": "65",
+            "projects": ["X84"], "autoidents": [{"diagnostic_version": "10",
+            "supplier_code": "CAM", "soft_version": "C1", "version": "0100"}]},
+        "I_CAMERA.json": {"ecuname": "Camera", "group": "Camera", "protocol": "CAN", "address": "65",
+            "projects": ["X84"], "autoidents": [{"diagnostic_version": "10",
+            "supplier_code": "CAM", "soft_version": "C1", "version": "0100"}]},
+        "J_CAMERA.json": {"ecuname": "Camera", "group": "Camera", "protocol": "CAN", "address": "65",
+            "projects": ["X84"], "autoidents": [{"diagnostic_version": "10",
+            "supplier_code": "CAM", "soft_version": "C2", "version": "0100"}]}
+    }"#;
+
+    const SCREENS: &str = r#"{"categories": {"Main": ["Values"]}, "screens": {"Values": {}}}"#;
+
+    #[test]
+    fn answers_as_definitions_the_scan_identifies_with_screens() {
+        let database = || {
+            zip(&[
+                ("db.json", SHARED),
+                ("B_EPS.json.layout", SCREENS),
+                ("C_BMS.json.layout", SCREENS),
+                ("F_RADAR_L.json.layout", SCREENS),
+                ("G_RADAR_R.json.layout", SCREENS),
+                ("I_CAMERA.json.layout", SCREENS),
+                ("J_CAMERA.json.layout", SCREENS),
+            ])
+        };
+        let mut session = Session::new(Simulator::new(database()));
+        let found = session
+            .scan(&database(), Some("X84"), |_, _, _| {})
+            .unwrap();
+        let identified: Vec<_> = found
+            .iter()
+            .map(|ecu| (ecu.address.as_str(), ecu.definition.clone().unwrap()))
+            .collect();
+        let exact = |href: &str| (href.to_owned(), Match::Exact);
+        assert_eq!(
+            identified,
+            [
+                // Not A_EPS, which has no screens.
+                ("04", exact("B_EPS.json")),
+                // None at 2A has screens.
+                ("2A", exact("E_DSMU.json")),
+                ("63", exact("F_RADAR_L.json")),
+                ("64", exact("G_RADAR_R.json")),
+                // Not I_CAMERA, which the scan would find as H_CAMERA.
+                ("65", exact("J_CAMERA.json")),
+                // Its placeholder identity is A_EPS's too.
+                ("DC", exact("C_BMS.json")),
+            ]
+        );
+    }
+
+    #[test]
+    fn answers_as_definitions_without_screens_where_none_has_any() {
+        let mut simulator = Simulator::new(zip(&[("db.json", SHARED)]));
+        simulator
+            .connect_can("04", "", "", CanBitRate::Kbps500)
+            .unwrap();
+        simulator.request(&[0x10, 0x03]).unwrap();
+        assert_eq!(simulator.hrefs[&(Protocol::Can, "04".into())], "A_EPS.json");
+    }
+
     #[test]
     fn live_values_hold_steady() {
         let mut session = opened();
@@ -373,7 +509,7 @@ mod tests {
         let mut simulator = Simulator::new(database());
         // Address 01 (ABS) has no ECU in the database.
         simulator
-            .connect_can("740", "760", CanBitRate::Kbps500)
+            .connect_can("01", "740", "760", CanBitRate::Kbps500)
             .unwrap();
         assert!(matches!(
             simulator.request(&[0x10, 0x03]),

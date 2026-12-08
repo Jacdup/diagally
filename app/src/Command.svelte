@@ -37,7 +37,6 @@
 </script>
 
 <section class="command">
-  <p class="muted small">{s.command.hint}</p>
   <form class="row" onsubmit={send}>
     <input
       class="hex"

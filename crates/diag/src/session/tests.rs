@@ -6,6 +6,7 @@ use zip::write::SimpleFileOptions;
 
 use super::*;
 use crate::db::Layout;
+use crate::elm::log::tests::Captured;
 
 /// ECUs answering by connection and request; logs what it is asked. A request
 /// written "<session>:<request>" gets its reply only in that session.
@@ -28,7 +29,13 @@ impl Fake {
 }
 
 impl Adapter for Fake {
-    fn connect_can(&mut self, tx: &str, rx: &str, rate: CanBitRate) -> Result<(), elm::Error> {
+    fn connect_can(
+        &mut self,
+        _: &str,
+        tx: &str,
+        rx: &str,
+        rate: CanBitRate,
+    ) -> Result<(), elm::Error> {
         self.target = tx.into();
         self.log.push(format!("can {tx} {rx} {rate:?}"));
         Ok(())
@@ -37,6 +44,12 @@ impl Adapter for Fake {
     fn connect_kline(&mut self, address: &str, init: KLineInit) -> Result<(), elm::Error> {
         self.target = address.into();
         self.log.push(format!("kline {address} {init:?}"));
+        Ok(())
+    }
+
+    fn connect_doip(&mut self, address: &str) -> Result<(), elm::Error> {
+        self.target = address.into();
+        self.log.push(format!("doip {address}"));
         Ok(())
     }
 
@@ -214,6 +227,52 @@ fn scans_every_address_without_a_vehicle() {
         .scan(&database(), None, |done, _, _| tried = done)
         .unwrap();
     assert_eq!((tried, ecus.len()), (4, 3), "ABS at 01 doesn't answer");
+}
+
+#[test]
+fn scans_and_opens_ecus_on_ethernet() {
+    // As ddt4all's converter lists them: no protocol.
+    let index = r#"{"GW.json": {"ecuname": "Gateway", "group": "GW", "protocol": "",
+        "address": "D4", "projects": ["XHN"], "autoidents": [{"diagnostic_version": "8",
+        "supplier_code": "SUPPLIER", "soft_version": "SOFT-1", "version": "VERSION-0001-0002-3"}]}}"#;
+    // Versions this long are why identities are read whole.
+    let (supplier, soft, version) = (
+        ascii("SUPPLIER"),
+        ascii("SOFT-1"),
+        ascii("VERSION-0001-0002-3"),
+    );
+    let adapter = Fake::default().answers(
+        "D4",
+        &[
+            ("1003", "5003"),
+            ("22F1A0", "62F1A008"),
+            ("22F18A", &format!("62F18A{supplier}")),
+            ("22F194", &format!("62F194{soft}")),
+            ("22F195", &format!("62F195{version}")),
+            ("1001", "5001"),
+        ],
+    );
+    let mut session = Session::new(adapter);
+    let ecus = session
+        .scan(&archive(&[("db.json", index)]), Some("XHN"), |_, _, _| {})
+        .unwrap();
+    assert_eq!(
+        ecus,
+        [found(
+            "D4",
+            Protocol::Doip,
+            "GW.json",
+            ["8", "SUPPLIER", "SOFT-1", "VERSION-0001-0002-3"]
+        )]
+    );
+    assert_eq!(session.adapter.log[0], "doip D4");
+    let obd = Obd {
+        protocol: Protocol::Doip,
+        address: "D4".into(),
+        ..Obd::default()
+    };
+    connect(&mut session.adapter, &obd).unwrap();
+    assert_eq!(session.adapter.log.last().unwrap(), "doip D4");
 }
 
 #[test]
@@ -516,6 +575,45 @@ fn writes_need_expert_mode() {
 }
 
 #[test]
+fn logs_what_buttons_write() {
+    let mut session = opened();
+    let out = Captured::default();
+    session.log_screens_to(ScreenLog::new(out.clone()));
+    let layout = Layout::from_json(
+        br#"{"screens": {"Main": {"buttons": [{"text": "Set", "send": [
+            {"Delay": "0", "RequestName": "WriteLimit"}, {"Delay": "0", "RequestName": "RoutineReset"}]}]}}}"#,
+    )
+    .unwrap();
+    let button = &layout.screens["Main"].buttons[0];
+    let inputs = |limit: &str| {
+        BTreeMap::from([
+            ("Limit".to_owned(), limit.to_owned()),
+            ("Unsent".to_owned(), "1".to_owned()),
+        ])
+    };
+    assert!(session.press_button(button, &inputs("130")).is_err());
+    session.expert = true;
+    // The reset sends no inputs, so goes unlogged; the ECU doesn't answer it.
+    assert!(session.press_button(button, &inputs("130")).is_err());
+    // A write the ECU doesn't answer is logged all the same, as in ddt4all.
+    assert!(session.press_button(button, &inputs("131")).is_err());
+    let text = out.text();
+    let logged: Vec<&str> = text.lines().filter(|l| !l.starts_with("	@ ")).collect();
+    assert_eq!(
+        logged,
+        [
+            "	Blocked writing parameter: ",
+            "		{\"Limit\": \"130\"}",
+            "	Writing parameter: ",
+            "		{\"Limit\": \"130\"}",
+            "	Writing parameter: ",
+            "		{\"Limit\": \"131\"}",
+        ]
+    );
+    assert_eq!(text.lines().filter(|l| l.starts_with("	@ ")).count(), 3);
+}
+
+#[test]
 fn reads_faults_in_the_after_sales_session() {
     let mut session = opened();
     let faults = session.read_faults().unwrap();
@@ -609,6 +707,32 @@ fn sends_commands_typed_by_the_user() {
         ));
     }
     assert_eq!(session.adapter.log.len(), sent);
+}
+
+#[test]
+fn reconnects_the_open_ecu_after_working_on_the_adapter() {
+    let mut session = opened();
+    session
+        .run_on_adapter(|adapter| adapter.connect_can("7A", "7E0", "7E8", CanBitRate::Kbps500))
+        .unwrap()
+        .unwrap();
+    session.read_screen(&screen()).unwrap();
+    let log = &session.adapter.log;
+    let macro_at = log.iter().position(|l| l.starts_with("can 7E0")).unwrap();
+    assert!(log[macro_at + 1].starts_with("can 745 "), "{log:?}");
+    assert_eq!(log[macro_at + 2], "1003", "the session is entered again");
+}
+
+#[test]
+fn starts_the_session_again_after_the_ignition_was_off() {
+    let mut session = opened();
+    let awake = std::mem::take(&mut session.adapter.replies);
+    assert!(session.tester_present().is_err());
+    session.adapter.replies = awake;
+    session.adapter.log.clear();
+    session.send_command(&[0x21, 0x01]).unwrap();
+    session.send_command(&[0x21, 0x01]).unwrap();
+    assert_eq!(session.adapter.log, ["1003", "2101", "2101"]);
 }
 
 #[test]

@@ -1,0 +1,26 @@
+# Translating diagally
+
+The app's text is in English in [`app/src/strings.ts`](../app/src/strings.ts). A translation is one file per language in `app/src/locales`, named for its language tag: `fr.ts`, `de.ts`, `pt-BR.ts`.
+
+```ts
+import type { Strings } from "../strings";
+
+export default {
+  connect: { connect: "Se connecter" },
+  faults: { count: (count: number) => `${count} défauts` },
+} satisfies Strings;
+```
+
+- **Use the same keys as `strings.ts`.** Any text left out stays in English, so a translation can start small.
+- **Text with values is a function:** keep its parameters and put them where the language needs them.
+- **Check it:** `npm run check` in `app` rejects a key `strings.ts` doesn't have and a function with the wrong parameters.
+
+diagally uses the first language in the system's list that has a translation: the exact tag first ("pt-BR"), then the language alone ("pt"). If none of them has one, it uses English. A new file needs no other change.
+
+## What stays in English
+
+- Messages from the Rust side: errors and adapter replies.
+- The ECU plugins' windows (`crates/plugins`).
+- System definitions (`crates/systems/data`).
+- The glossary of abbreviations (`app/src/glossary.ts`).
+- Names from the ECU database, which are in the database's own language.

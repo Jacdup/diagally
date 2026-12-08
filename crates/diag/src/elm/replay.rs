@@ -124,9 +124,12 @@ impl Transport for Shared {
 }
 
 fn run(case: &Case) {
-    let adapter = Shared(Rc::new(RefCell::new(ScriptedTransport::new(
-        &case.exchanges,
-    ))));
+    let mut exchanges = case.exchanges.clone();
+    // ddt4all ends the protocol once its whole scan is done; a case holds one address of it.
+    if case.directives.iter().any(|d| d.starts_with("scan ")) {
+        exchanges.push(("ATPC\r".into(), "ATPC\rOK\r\r>".into()));
+    }
+    let adapter = Shared(Rc::new(RefCell::new(ScriptedTransport::new(&exchanges))));
     let mut elm: Option<Elm<Shared>> = None;
     for directive in &case.directives {
         let (action, expected) = match directive.split_once(" = ") {

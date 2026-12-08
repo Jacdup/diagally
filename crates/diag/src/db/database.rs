@@ -1,17 +1,18 @@
-//! The ECU database, in either of the archives ddt4all reads:
+//! The ECU database, in either of the forms ddt4all reads:
 //! - `ecu.zip`: an index (`db.json`) plus, per ECU, a definition (`<href>`) and
 //!   an optional screen layout (`<href>.layout`), in JSON;
-//! - DDT2000's data archive: one XML file per ECU in `ecus/`, holding its
-//!   definition and screens, converted on reading to the same JSON (see `xml`).
+//! - DDT2000's data, as a folder or an archive of it: one XML file per ECU in
+//!   `ecus/`, holding its definition and screens, converted on reading to the same
+//!   JSON (see `xml`).
 //!
 //! Port of the zip path of ddt4all's `ecu_database.py` and `ecu_ident.py`, and of
 //! the identification step of `ecu_scanner.py`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Seek};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use zip::ZipArchive;
@@ -19,8 +20,10 @@ use zip::result::ZipError;
 
 use super::xml;
 
-/// Where DDT2000's data archive keeps one XML file per ECU.
+/// Where DDT2000's data keeps one XML file per ECU.
 const DDT2000_ECUS: &str = "ecus/";
+/// The file in `ecus/` by which ddt4all recognises DDT2000's data.
+const DDT2000_LIST: &str = "eculist.xml";
 
 use super::{EcuFile, Layout, Protocol};
 
@@ -132,7 +135,7 @@ impl fmt::Display for DbError {
             Self::Zip(e) => write!(f, "invalid ECU database archive: {e}"),
             Self::Missing(file) => write!(f, "{file} is missing from the ECU database"),
             Self::Unrecognised => f.write_str(
-                "not an ECU database: ddt4all's ecu.zip has a db.json, DDT2000's data archive an ecus folder",
+                "not an ECU database: ddt4all's ecu.zip has a db.json, DDT2000's data an ecus folder",
             ),
             Self::Json { file, source } => {
                 write!(f, "{file} in the ECU database is invalid: {source}")
@@ -169,7 +172,7 @@ impl From<ZipError> for DbError {
 }
 
 pub struct Database<R = BufReader<File>> {
-    zip: ZipArchive<R>,
+    files: Files<R>,
     /// DDT2000's XML rather than ddt4all's JSON.
     ddt2000: bool,
     /// Index entries by href: the archive path of the ECU's definition, or for
@@ -178,31 +181,47 @@ pub struct Database<R = BufReader<File>> {
 }
 
 impl Database {
+    /// Opens an archive, or DDT2000's data folder, given as the folder itself or
+    /// its `ecus/eculist.xml`.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, DbError> {
+        let path = path.as_ref();
+        let is_list = path
+            .file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case(DDT2000_LIST));
+        let folder = match path.parent().and_then(Path::parent) {
+            Some(data) if is_list => data,
+            _ => path,
+        };
+        if folder.is_dir() {
+            return Self::from_files(Files::Folder(folder.to_owned()));
+        }
         Self::from_reader(BufReader::new(File::open(path)?))
     }
 }
 
 impl<R: Read + Seek> Database<R> {
     pub fn from_reader(reader: R) -> Result<Self, DbError> {
-        let mut zip = ZipArchive::new(reader)?;
-        if let Some(index) = read(&mut zip, "db.json")? {
+        Self::from_files(Files::Zip(ZipArchive::new(reader)?))
+    }
+
+    fn from_files(mut files: Files<R>) -> Result<Self, DbError> {
+        if let Some(index) = files.read("db.json")? {
             let ecus = serde_json::from_slice(&index).map_err(|source| DbError::Json {
                 file: "db.json".into(),
                 source,
             })?;
             return Ok(Self {
-                zip,
+                files,
                 ddt2000: false,
                 ecus,
             });
         }
-        let ecus = ddt2000_index(&mut zip)?;
+        let ecus = ddt2000_index(&mut files)?;
         if ecus.is_empty() {
             return Err(DbError::Unrecognised);
         }
         Ok(Self {
-            zip,
+            files,
             ddt2000: true,
             ecus,
         })
@@ -217,7 +236,10 @@ impl<R: Read + Seek> Database<R> {
             })?;
             return serde_json::from_value(json).map_err(|source| DbError::Json { file, source });
         }
-        let json = read(&mut self.zip, href)?.ok_or_else(|| DbError::Missing(href.into()))?;
+        let json = self
+            .files
+            .read(href)?
+            .ok_or_else(|| DbError::Missing(href.into()))?;
         EcuFile::from_json(&json).map_err(|source| DbError::Json {
             file: href.into(),
             source,
@@ -238,12 +260,21 @@ impl<R: Read + Seek> Database<R> {
                 .map_err(|source| DbError::Json { file, source });
         }
         let file = format!("{href}.layout");
-        let Some(json) = read(&mut self.zip, &file)? else {
+        let Some(json) = self.files.read(&file)? else {
             return Ok(None);
         };
         Layout::from_json(&json)
             .map(Some)
             .map_err(|source| DbError::Json { file, source })
+    }
+
+    /// The GIF a screen's `::pic:<name>` label shows, as ddt4all finds it.
+    pub fn picture(&mut self, name: &str) -> Result<Option<Vec<u8>>, DbError> {
+        let path = format!("graphics/{}", name.replace('\\', "/"));
+        match self.files.read(&format!("{path}.gif"))? {
+            Some(gif) => Ok(Some(gif)),
+            None => self.files.read(&format!("{path}.GIF")),
+        }
     }
 }
 
@@ -251,7 +282,10 @@ impl<R: Read + Seek> Database<R> {
     /// The path and text of DDT2000's XML file for `href`.
     fn ddt2000_file(&mut self, href: &str) -> Result<(String, String), DbError> {
         let file = format!("{DDT2000_ECUS}{href}");
-        let bytes = read(&mut self.zip, &file)?.ok_or_else(|| DbError::Missing(file.clone()))?;
+        let bytes = self
+            .files
+            .read(&file)?
+            .ok_or_else(|| DbError::Missing(file.clone()))?;
         Ok((file, xml::decode(&bytes)))
     }
 }
@@ -261,23 +295,19 @@ impl<R: Read + Seek> Database<R> {
 /// out files added after it. Files without a header are left out, as ddt4all's
 /// converter skips them.
 fn ddt2000_index<R: Read + Seek>(
-    zip: &mut ZipArchive<R>,
+    files: &mut Files<R>,
 ) -> Result<BTreeMap<String, EcuEntry>, DbError> {
-    // Names that don't read as text aren't DDT2000's.
-    let names: Vec<String> = zip
-        .file_names()
-        .filter_map(Result::ok)
-        .map(|name| name.into_owned())
+    let names: Vec<String> = files
+        .names_in(DDT2000_ECUS)?
+        .into_iter()
         .filter(|name| {
-            name.strip_prefix(DDT2000_ECUS).is_some_and(|file| {
-                let lower = file.to_ascii_lowercase();
-                !file.contains('/') && lower.ends_with(".xml") && !lower.starts_with("eculist")
-            })
+            let lower = name[DDT2000_ECUS.len()..].to_ascii_lowercase();
+            lower.ends_with(".xml") && !lower.starts_with("eculist")
         })
         .collect();
     let mut ecus = BTreeMap::new();
     for name in names {
-        let Some(header) = ddt2000_header(zip, &name)? else {
+        let Some(header) = ddt2000_header(files, &name)? else {
             continue;
         };
         let entry = xml::entry(&header)
@@ -292,10 +322,12 @@ fn ddt2000_index<R: Read + Seek>(
 
 /// The header of an ECU file, read only as far as it goes.
 fn ddt2000_header<R: Read + Seek>(
-    zip: &mut ZipArchive<R>,
+    files: &mut Files<R>,
     name: &str,
 ) -> Result<Option<String>, DbError> {
-    let mut file = zip.by_name(name)?;
+    let mut file = files
+        .open(name)?
+        .ok_or_else(|| DbError::Missing(name.into()))?;
     let (mut start, mut chunk) = (Vec::new(), [0; 16 * 1024]);
     loop {
         let read = file.read(&mut chunk)?;
@@ -319,53 +351,123 @@ impl<R> Database<R> {
             .collect()
     }
 
-    /// The href of the definition for an ECU that reported `ident` on `bus`
-    /// (`Can`, or `Kwp2000` for K-line): an exact match, else the same supplier and
-    /// software with the nearest version. As in ddt4all, the address is not used.
-    pub fn identify(&self, bus: Protocol, ident: &AutoIdent) -> Option<(&str, Match)> {
+    /// The href of the definition for the ECU at `address` that reported `ident`
+    /// on `bus` (`Can`, `Kwp2000` for K-line, or `Doip`): an exact match, else the
+    /// same supplier and software with the nearest version. Definitions at the
+    /// ECU's address come first: left and right twins share an identity, and some
+    /// definitions a placeholder one. Ethernet definitions, which have no protocol
+    /// in ddt4all's database, also fit ECUs found on CAN or K-line, as in ddt4all.
+    pub fn identify(
+        &self,
+        bus: Protocol,
+        address: &str,
+        ident: &AutoIdent,
+    ) -> Option<(&str, Match)> {
         let known = || {
             self.ecus.iter().flat_map(|(href, ecu)| {
                 ecu.autoidents
                     .iter()
-                    .map(move |known| (href.as_str(), ecu.protocol, known))
+                    .map(move |known| (href.as_str(), ecu, known))
             })
         };
-        let exact = known().find(|&(_, protocol, known)| {
-            let on_bus = match protocol {
-                Protocol::Can | Protocol::Kwp2000 => protocol == bus,
-                Protocol::Iso8 | Protocol::Other => true,
-            };
-            on_bus && known.matches(ident)
-        });
+        let elsewhere = |ecu: &EcuEntry| !ecu.address.eq_ignore_ascii_case(address);
+        // min_by_key keeps the first of equals: database order, as in ddt4all.
+        let exact = known()
+            .filter(|&(_, ecu, known)| {
+                let on_bus = match ecu.protocol {
+                    Protocol::Can | Protocol::Kwp2000 => ecu.protocol == bus,
+                    Protocol::Iso8 | Protocol::Doip | Protocol::Other => true,
+                };
+                on_bus && known.matches(ident)
+            })
+            .min_by_key(|&(_, ecu, _)| elsewhere(ecu));
         if let Some((href, ..)) = exact {
             return Some((href, Match::Exact));
         }
         let version = hex_number(&ident.version)?;
         known()
-            .filter(|&(_, protocol, known)| {
-                let protocol_bus = match protocol {
-                    Protocol::Kwp2000 | Protocol::Iso8 => Protocol::Kwp2000,
-                    Protocol::Can | Protocol::Other => Protocol::Can,
+            .filter(|&(_, ecu, known)| {
+                let on_bus = match ecu.protocol {
+                    Protocol::Kwp2000 | Protocol::Iso8 => bus == Protocol::Kwp2000,
+                    Protocol::Can | Protocol::Other => bus == Protocol::Can,
+                    Protocol::Doip => matches!(bus, Protocol::Can | Protocol::Doip),
                 };
-                protocol_bus == bus && known.matches_approximately(ident)
+                on_bus && known.matches_approximately(ident)
             })
-            .filter_map(|(href, _, known)| {
-                Some((href, hex_number(&known.version)?.abs_diff(version)))
+            .filter_map(|(href, ecu, known)| {
+                let distance = hex_number(&known.version)?.abs_diff(version);
+                Some((href, (elsewhere(ecu), distance)))
             })
-            .min_by_key(|&(_, distance)| distance)
+            .min_by_key(|&(_, rank)| rank)
             .map(|(href, _)| (href, Match::Closest))
     }
 }
 
-fn read<R: Read + Seek>(zip: &mut ZipArchive<R>, name: &str) -> Result<Option<Vec<u8>>, DbError> {
-    let mut file = match zip.by_name(name) {
-        Ok(file) => file,
-        Err(ZipError::FileNotFound) => return Ok(None),
-        Err(e) => return Err(e.into()),
-    };
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
-    Ok(Some(bytes))
+/// Where the database's files are: an archive, or a folder such as DDT2000's data.
+enum Files<R> {
+    Zip(ZipArchive<R>),
+    Folder(PathBuf),
+}
+
+impl<R: Read + Seek> Files<R> {
+    /// File `name`, a path with `/`, if there is one.
+    fn read(&mut self, name: &str) -> Result<Option<Vec<u8>>, DbError> {
+        let Some(mut file) = self.open(name)? else {
+            return Ok(None);
+        };
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        Ok(Some(bytes))
+    }
+
+    fn open(&mut self, name: &str) -> Result<Option<Box<dyn Read + '_>>, DbError> {
+        match self {
+            Self::Zip(zip) => match zip.by_name(name) {
+                Ok(file) => Ok(Some(Box::new(file))),
+                Err(ZipError::FileNotFound) => Ok(None),
+                Err(e) => Err(e.into()),
+            },
+            Self::Folder(root) => match File::open(root.join(name)) {
+                Ok(file) => Ok(Some(Box::new(BufReader::new(file)))),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e.into()),
+            },
+        }
+    }
+
+    /// The paths of the files in folder `dir` (ending in `/`), leaving out
+    /// subfolders and names that aren't text.
+    fn names_in(&self, dir: &str) -> Result<Vec<String>, DbError> {
+        match self {
+            Self::Zip(zip) => Ok(zip
+                .file_names()
+                .filter_map(Result::ok)
+                .filter(|name| {
+                    name.strip_prefix(dir)
+                        .is_some_and(|file| !file.is_empty() && !file.contains('/'))
+                })
+                .map(|name| name.into_owned())
+                .collect()),
+            Self::Folder(root) => {
+                let entries = match fs::read_dir(root.join(dir)) {
+                    Ok(entries) => entries,
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+                    Err(e) => return Err(e.into()),
+                };
+                let mut names = Vec::new();
+                for entry in entries {
+                    let entry = entry?;
+                    if let (true, Ok(name)) = (
+                        entry.file_type()?.is_file(),
+                        entry.file_name().into_string(),
+                    ) {
+                        names.push(format!("{dir}{name}"));
+                    }
+                }
+                Ok(names)
+            }
+        }
+    }
 }
 
 fn hex_number(text: &str) -> Option<u64> {
@@ -454,6 +556,19 @@ mod tests {
     }
 
     #[test]
+    fn finds_pictures() {
+        let mut db = Database::from_reader(zip(&[
+            ("db.json", "{}"),
+            ("graphics/Doors/Front.GIF", "front"),
+            ("graphics/seat.gif", "seat"),
+        ]))
+        .unwrap();
+        assert_eq!(db.picture("Doors\\Front").unwrap().unwrap(), b"front");
+        assert_eq!(db.picture("seat").unwrap().unwrap(), b"seat");
+        assert!(db.picture("Doors").unwrap().is_none());
+    }
+
+    #[test]
     fn reads_ddt2000_archives() {
         let ecu = crate::db::xml::tests::ECU;
         let mut db = Database::from_reader(zip(&[
@@ -474,6 +589,35 @@ mod tests {
         let layout = db.layout("test.xml").unwrap().unwrap();
         assert_eq!(layout.categories["Main"], ["Speed"]);
         assert!(matches!(db.ecu_file("other.xml"), Err(DbError::Missing(_))));
+    }
+
+    #[test]
+    fn reads_ddt2000_folders() {
+        let data = std::env::temp_dir().join(format!("diagally-ddt2000-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&data);
+        for (name, text) in [
+            ("ecus/eculist.xml", "<ecus/>"),
+            ("ecus/test.xml", crate::db::xml::tests::ECU),
+            ("ecus/no_target.xml", "<xml><Datas/></xml>"),
+            ("ecus/old/other.xml", crate::db::xml::tests::ECU),
+            ("graphics/sub/pic.GIF", "GIF89a"),
+        ] {
+            let path = data.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        for opened in [data.clone(), data.join("ecus").join("eculist.xml")] {
+            let mut db = Database::open(&opened).unwrap();
+            assert_eq!(db.ecus.keys().collect::<Vec<_>>(), ["test.xml"]);
+            assert_eq!(db.ecu_file("test.xml").unwrap().obd.send_id, "745");
+            let layout = db.layout("test.xml").unwrap().unwrap();
+            assert_eq!(layout.categories["Main"], ["Speed"]);
+            assert_eq!(db.picture(r"sub\pic").unwrap().unwrap(), b"GIF89a");
+            assert_eq!(db.picture("none").unwrap(), None);
+        }
+        let not_data = Database::open(data.join("graphics"));
+        fs::remove_dir_all(&data).unwrap();
+        assert!(matches!(not_data, Err(DbError::Unrecognised)));
     }
 
     #[test]
@@ -519,12 +663,12 @@ mod tests {
         let db = database();
         let reported = ident("0c", " SUPPLIER A  ", "0812AB", "0105");
         assert_eq!(
-            db.identify(Protocol::Can, &reported),
+            db.identify(Protocol::Can, "26", &reported),
             Some(("UCH_X84_V2.json", Match::Exact))
         );
         let injection = ident("01", "SAGEM", "4000", "0001");
         assert_eq!(
-            db.identify(Protocol::Kwp2000, &injection),
+            db.identify(Protocol::Kwp2000, "7A", &injection),
             Some(("INJ.json", Match::Exact))
         );
     }
@@ -532,15 +676,20 @@ mod tests {
     #[test]
     fn falls_back_to_nearest_version() {
         let db = database();
-        let closest =
-            |version| db.identify(Protocol::Can, &ident("0C", "SUPPLIER A", "0812", version));
+        let closest = |version| {
+            db.identify(
+                Protocol::Can,
+                "26",
+                &ident("0C", "SUPPLIER A", "0812", version),
+            )
+        };
         assert_eq!(closest("0104"), Some(("UCH_X84_V2.json", Match::Closest)));
         assert_eq!(closest("0103"), Some(("UCH_X84.json", Match::Closest)));
         assert_eq!(closest("XYZ"), None);
         // An exact match needs the diagnostic version too; the fallback ignores it.
         let other_diag = ident("0D", "SUPPLIER A", "0812", "0102");
         assert_eq!(
-            db.identify(Protocol::Can, &other_diag),
+            db.identify(Protocol::Can, "26", &other_diag),
             Some(("UCH_X84.json", Match::Closest))
         );
     }
@@ -551,16 +700,83 @@ mod tests {
         assert_eq!(
             db.identify(
                 Protocol::Kwp2000,
+                "26",
                 &ident("0C", "SUPPLIER A", "0812", "0102")
             ),
             None
         );
         assert_eq!(
-            db.identify(Protocol::Can, &ident("01", "SAGEM", "4000", "0001")),
+            db.identify(Protocol::Can, "7A", &ident("01", "SAGEM", "4000", "0001")),
             None
         );
         assert_eq!(
-            db.identify(Protocol::Can, &ident("0C", "OTHER", "0812", "0102")),
+            db.identify(Protocol::Can, "26", &ident("0C", "OTHER", "0812", "0102")),
+            None
+        );
+    }
+
+    #[test]
+    fn prefers_definitions_at_the_ecus_address() {
+        let entry = |address: &str, version: &str| {
+            format!(
+                r#"{{"ecuname": "Radar", "group": "Radar", "protocol": "CAN", "address": "{address}",
+                "projects": ["X84"], "autoidents": [{{"diagnostic_version": "10",
+                "supplier_code": "RADAR", "soft_version": "R1", "version": "{version}"}}]}}"#
+            )
+        };
+        let index = format!(
+            r#"{{"LEFT.json": {}, "LEFT_NEAR.json": {}, "RIGHT.json": {}}}"#,
+            entry("63", "0100"),
+            entry("63", "0104"),
+            entry("64", "0100")
+        );
+        let db = Database::from_reader(zip(&[("db.json", index.as_str())])).unwrap();
+        let reported = |version| ident("10", "RADAR", "R1", version);
+        assert_eq!(
+            db.identify(Protocol::Can, "64", &reported("0100")),
+            Some(("RIGHT.json", Match::Exact))
+        );
+        // At an address with none, the first in the database.
+        assert_eq!(
+            db.identify(Protocol::Can, "65", &reported("0100")),
+            Some(("LEFT.json", Match::Exact))
+        );
+        // At the address, before a nearer version elsewhere.
+        assert_eq!(
+            db.identify(Protocol::Can, "64", &reported("0105")),
+            Some(("RIGHT.json", Match::Closest))
+        );
+        assert_eq!(
+            db.identify(Protocol::Can, "65", &reported("0105")),
+            Some(("LEFT_NEAR.json", Match::Closest))
+        );
+    }
+
+    #[test]
+    fn ethernet_definitions_also_fit_ecus_on_can() {
+        let db = Database::from_reader(zip(&[(
+            "db.json",
+            r#"{"GW.json": {"ecuname": "Gateway", "group": "Gateway", "protocol": "",
+                "address": "D4", "projects": ["X84"], "autoidents": [
+                {"diagnostic_version": "10", "supplier_code": "GW", "soft_version": "S1", "version": "0100"}]}}"#,
+        )]))
+        .unwrap();
+        for bus in [Protocol::Doip, Protocol::Can, Protocol::Kwp2000] {
+            assert_eq!(
+                db.identify(bus, "D4", &ident("10", "GW", "S1", "0100")),
+                Some(("GW.json", Match::Exact)),
+                "{bus:?}"
+            );
+        }
+        for bus in [Protocol::Doip, Protocol::Can] {
+            assert_eq!(
+                db.identify(bus, "D4", &ident("10", "GW", "S1", "0101")),
+                Some(("GW.json", Match::Closest)),
+                "{bus:?}"
+            );
+        }
+        assert_eq!(
+            db.identify(Protocol::Kwp2000, "D4", &ident("10", "GW", "S1", "0101")),
             None
         );
     }

@@ -105,8 +105,8 @@ pub enum EncodeError {
     InvalidValue(String),
     /// The input doesn't fit the data's width or sign.
     OutOfRange(String),
-    /// ddt4all's multi-byte little-endian writes don't round-trip with its own
-    /// reads, so there is no trusted reference to port.
+    /// A little-endian value spanning bytes but not a whole number of them: its
+    /// bytes can't be reversed. ddt4all's encoder disagrees with its own decoder here.
     UnsupportedLittleEndian,
     /// The request definition can't take the value.
     InvalidRequest(String),
@@ -118,7 +118,7 @@ impl fmt::Display for EncodeError {
             Self::InvalidValue(input) => write!(f, "invalid value {input:?}"),
             Self::OutOfRange(input) => write!(f, "value {input:?} is out of range"),
             Self::UnsupportedLittleEndian => {
-                f.write_str("writing multi-byte little-endian values is not supported")
+                f.write_str("writing this little-endian value is not supported")
             }
             Self::InvalidRequest(reason) => write!(f, "invalid request: {reason}"),
         }
@@ -172,7 +172,8 @@ impl EcuData {
     /// data, a decimal number for scaled data, or a list label or hex otherwise.
     ///
     /// Unlike ddt4all, rounds scaled input to the nearest step instead of truncating
-    /// (0.3 with step 0.1 writes 3, not 2), and rejects values that don't fit.
+    /// (0.3 with step 0.1 writes 3, not 2), rejects values that don't fit, and
+    /// writes little-endian values as [`EcuData::raw`] reads them, bytes reversed.
     pub fn encode(
         &self,
         input: &str,
@@ -183,14 +184,17 @@ impl EcuData {
         if self.bits_count == 0 {
             return Err(EncodeError::InvalidRequest("data has no size".into()));
         }
-        let value = fit(&self.parse_input(input)?, self.bits_count)
+        let mut value = fit(&self.parse_input(input)?, self.bits_count)
             .ok_or_else(|| EncodeError::OutOfRange(input.to_owned()))?;
         let outside = || EncodeError::InvalidRequest("data item lies outside the request".into());
         let (range, start) = item
             .window(self.bits_count, ecu_endian)
             .ok_or_else(outside)?;
         if item.is_little_endian(ecu_endian) && range.len() > 1 {
-            return Err(EncodeError::UnsupportedLittleEndian);
+            if !self.bits_count.is_multiple_of(8) {
+                return Err(EncodeError::UnsupportedLittleEndian);
+            }
+            value.reverse();
         }
         let window = request.get_mut(range).ok_or_else(outside)?;
         write_bits(window, start, self.bits_count, &value);
@@ -279,7 +283,7 @@ impl EcuData {
 /// `x` as Python's `str(float)` writes it, which ddt4all users know: shortest
 /// round-trip digits, in exponent form below 1e-4 ("1.5e-07"). Python also uses
 /// exponents from 1e16 up, but those values are whole and never reach here.
-fn python_float(x: f64) -> String {
+pub(crate) fn python_float(x: f64) -> String {
     if x == 0.0 || x.abs() >= 1e-4 {
         return x.to_string();
     }
@@ -561,12 +565,32 @@ mod tests {
             hex_data.encode("01", &mut request, &beyond, Endian::Big),
             Err(EncodeError::InvalidRequest(_))
         ));
-        let wide = data(r#"{"bitscount": 16}"#);
+        let odd = data(r#"{"bitscount": 12}"#);
         let mut request = [0, 0];
         assert_eq!(
-            wide.encode("0102", &mut request, &first, Endian::Little),
+            odd.encode("102", &mut request, &first, Endian::Little),
             Err(EncodeError::UnsupportedLittleEndian)
         );
+    }
+
+    #[test]
+    fn writes_little_endian_values_as_it_reads_them() {
+        let wide = data(r#"{"bitscount": 16}"#);
+        let aligned = item(r#"{"firstbyte": 2}"#);
+        let shifted = item(r#"{"firstbyte": 2, "bitoffset": 4}"#);
+        for (item, written) in [
+            (aligned, [0xAA, 0x34, 0x12, 0xAA]),
+            (shifted, [0xAA, 0xA3, 0x41, 0x2A]),
+        ] {
+            let mut request = [0xAA; 4];
+            wide.encode("1234", &mut request, &item, Endian::Little)
+                .unwrap();
+            assert_eq!(request, written);
+            assert_eq!(
+                wide.display(&request, &item, Endian::Little).unwrap(),
+                "1234"
+            );
+        }
     }
 
     #[test]

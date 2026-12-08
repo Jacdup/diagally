@@ -54,7 +54,6 @@
 <div class="backdrop" role="presentation" onclick={onclose}></div>
 <div class="dialog wide" role="dialog" aria-modal="true" aria-labelledby="chooser-title">
   <h2 id="chooser-title">{card ? s.chooser.titleFor(card) : s.chooser.title}</h2>
-  <p class="muted small">{card ? s.chooser.hintFor : every ? s.chooser.hintEvery : s.chooser.hint}</p>
   {#if card && identity(card.ident)}
     <p class="small">{s.chooser.reports(identity(card.ident))}</p>
   {/if}
@@ -77,7 +76,7 @@
         <span class="title">{definition.name}</span>
         {#if meaning}<span class="small">{meaning}</span>{/if}
         <span class="muted small">
-          {definition.group} · {definition.address}{definition.bus === "KWP2000" ? ` · ${s.vehicle.kline}` : ""}
+          {definition.group} · {definition.address}{definition.bus === "CAN" ? "" : ` · ${s.vehicle.buses[definition.bus]}`}
           {#if definition.ident && identity(definition.ident)}· {identity(definition.ident)}{/if}
         </span>
         {#if (card || every) && definition.fitted}<span class="tag exact">{s.chooser.fitted}</span>{/if}

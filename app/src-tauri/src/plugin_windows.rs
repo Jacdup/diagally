@@ -1,0 +1,116 @@
+//! Plugin windows. Each plugin works on its own ECU through the session's
+//! adapter, and its window shows the view the plugin describes: the app knows
+//! no plugin.
+
+use std::collections::BTreeMap;
+
+use diag::db::EcuFile;
+use plugins::{Ecu, Error, Level, Plugin, Status, View};
+use serde::Serialize;
+use tauri::AppHandle;
+
+use crate::{DiagSession, Result, text, work};
+
+/// An open plugin window's plugin, and the definition of the ECU it works on.
+pub struct Open {
+    plugin: Box<dyn Plugin>,
+    file: EcuFile,
+}
+
+/// A plugin as the Utilities menu lists it.
+#[derive(Serialize)]
+pub struct Listed {
+    id: &'static str,
+    name: &'static str,
+    group: &'static str,
+}
+
+#[tauri::command]
+pub fn plugin_list() -> Vec<Listed> {
+    plugins::all()
+        .iter()
+        .map(|info| Listed {
+            id: info.id,
+            name: info.name,
+            group: info.group,
+        })
+        .collect()
+}
+
+/// Opens plugin `id` on its ECU, for its window.
+#[tauri::command]
+pub async fn plugin_open(app: AppHandle, id: String) -> Result<View> {
+    work(app, move |state, _| {
+        let info = plugins::find(&id).ok_or("No such plugin")?;
+        let db = state.db.as_mut().ok_or("Not connected")?;
+        // ecu.zip names definitions .json; DDT2000 data, .xml.
+        let file = db
+            .ecu_file(&format!("{}.json", info.ecu))
+            .or_else(|_| db.ecu_file(&format!("{}.xml", info.ecu)))
+            .map_err(|_| "This ECU isn't in the database".to_owned())?;
+        let mut open = Open {
+            plugin: (info.make)(),
+            file,
+        };
+        let session = state.session.as_mut().ok_or("Not connected")?;
+        let view = run(session, state.expert, &mut open, |plugin, ecu| {
+            plugin.open(ecu)
+        })?;
+        state.plugins.insert(id, open);
+        Ok(view)
+    })
+    .await
+}
+
+/// Runs action `action` of open plugin `id`, given its window's field values.
+#[tauri::command]
+pub async fn plugin_act(
+    app: AppHandle,
+    id: String,
+    action: String,
+    fields: BTreeMap<String, String>,
+) -> Result<View> {
+    work(app, move |state, _| {
+        let open = state.plugins.get_mut(&id).ok_or("Plugin not open")?;
+        let session = state.session.as_mut().ok_or("Not connected")?;
+        run(session, state.expert, open, |plugin, ecu| {
+            plugin.act(&action, &fields, ecu)
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn plugin_close(app: AppHandle, id: String) -> Result<()> {
+    work(app, move |state, _| {
+        state.plugins.remove(&id);
+        Ok(())
+    })
+    .await
+}
+
+/// Runs `job` on the plugin with its ECU, then reconnects the ECU open in the
+/// main window. The view after it, any error its status.
+// shortcut: a K-line ECU open in the main window is woken again after every
+// plugin action; keep the plugin's ECU connected while its window has focus if
+// that proves slow.
+fn run(
+    session: &mut DiagSession,
+    expert: bool,
+    open: &mut Open,
+    job: impl FnOnce(&mut dyn Plugin, &mut Ecu) -> std::result::Result<(), Error>,
+) -> Result<View> {
+    let done = session
+        .run_on_adapter(|adapter| {
+            job(
+                open.plugin.as_mut(),
+                &mut Ecu::new(adapter, &open.file, expert),
+            )
+        })
+        .map_err(text)?;
+    let mut view = open.plugin.view();
+    if let Err(error) = done {
+        view.status = Some(Status::new(error.to_string(), Level::Bad));
+    }
+    Ok(view)
+}

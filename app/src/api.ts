@@ -4,6 +4,8 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 export type Settings = { adapter: string; database: string; vehicle: string };
 export type Port = { name: string; kind: "usb" | "bluetooth" | "other"; description: string };
+/** A car found on Ethernet: `address` is what `connect` takes. */
+export type EthernetCar = { address: string; vin: string };
 export type Ident = {
   diagnostic_version: string;
   supplier_code: string;
@@ -23,8 +25,8 @@ export type Definition = {
 };
 export type Card = {
   address: string;
-  /** Some addresses answer on both buses. */
-  bus: "CAN" | "KWP2000";
+  /** Some addresses answer on both CAN and K-line. "DoIP": on the car's Ethernet. */
+  bus: "CAN" | "KWP2000" | "DoIP";
   name: string;
   group: string;
   /** "tested": the ECU answers every read of a definition found by testing. */
@@ -119,10 +121,75 @@ export type Verdict = {
 /** A system check's result: one outcome per check, in the system's order. */
 export type Report = { checks: Outcome[]; verdict: Verdict; findings: Finding[]; notes: string[] };
 
+/** A CAN message list in the database. */
+export type MessageList = { href: string; name: string };
+/** A frame of a message list: its CAN ID, and the values it carries. */
+export type MessageFrame = { name: string; id: string; values: { name: string; unit: string }[] };
+
+/** A plugin as the Utilities menu lists it. */
+export type Plugin = { id: string; name: string; group: string };
+export type PluginAction = {
+  id: string;
+  label: string;
+  /** Writes to the ECU. */
+  danger: boolean;
+  enabled: boolean;
+  /** Asked before running it. */
+  confirm: string | null;
+};
+export type PluginField = {
+  id: string;
+  label: string;
+  /** "text" is read only; a toggle's value is "true" or "false". */
+  kind: "text" | "input" | "toggle";
+  value: string;
+  max: number | null;
+  /** The action to run when the value changes. */
+  on_change: string | null;
+  /** A button beside the field. */
+  action: PluginAction | null;
+};
+/** A plugin's window, as the plugin describes it. */
+export type PluginView = {
+  warning: string | null;
+  hint: string | null;
+  fields: PluginField[];
+  actions: PluginAction[];
+  status: { text: string; level: "ok" | "warning" | "bad" } | null;
+  /** An action to repeat while the window is open, and the pause between, in ms. */
+  poll: [string, number] | null;
+};
+
+/** A line of a running macro's output, or `clear` for its `cls`. */
+export type MacroOutput = { clear: boolean; text: string };
+
 export const api = {
+  /** The CRC some ECUs keep beside the VIN, low byte first. */
+  vinCrc: (vin: string) => invoke<string>("vin_crc", { vin }),
+  /** Runs a DDT2000 command macro; its output comes as `onMacroOutput`. */
+  runMacro: (path: string) => invoke<void>("run_macro", { path }),
+  macroKey: (key: string) => invoke<void>("macro_key", { key }),
+  stopMacro: () => invoke<void>("stop_macro"),
+  onMacroOutput: (handle: (output: MacroOutput) => void): Promise<UnlistenFn> =>
+    listen<MacroOutput>("macro-output", (event) => handle(event.payload)),
+  /** The database's CAN message lists, the vehicle's first. */
+  messageLists: () => invoke<MessageList[]>("message_lists"),
+  messageFrames: (href: string) => invoke<MessageFrame[]>("message_frames", { href }),
+  /** Listens for a frame until `stopSniffing`; its values come as `onSnifferValues`. */
+  sniff: (href: string, frame: string) => invoke<void>("sniff", { href, frame }),
+  stopSniffing: () => invoke<void>("stop_sniffing"),
+  onSnifferValues: (handle: (values: Record<string, string>) => void): Promise<UnlistenFn> =>
+    listen<Record<string, string>>("sniffer-values", (event) => handle(event.payload)),
+  plugins: () => invoke<Plugin[]>("plugin_list"),
+  /** Opens plugin `id` on its ECU; the view of its window. */
+  pluginOpen: (id: string) => invoke<PluginView>("plugin_open", { id }),
+  pluginAct: (id: string, action: string, fields: Record<string, string>) =>
+    invoke<PluginView>("plugin_act", { id, action, fields }),
+  pluginClose: (id: string) => invoke<void>("plugin_close", { id }),
   settings: () => invoke<Settings>("settings"),
   logFolder: () => invoke<string>("log_folder"),
   adapters: () => invoke<Port[]>("adapters"),
+  carsOnEthernet: () => invoke<EthernetCar[]>("cars_on_ethernet"),
   connect: (adapter: string, database: string) =>
     invoke<Connected>("connect", { adapter, database }),
   disconnect: () => invoke<void>("disconnect"),
@@ -147,6 +214,16 @@ export const api = {
   /** Opens a definition on its ECU; returns it and the cards, with the ECU's own. */
   chooseDefinition: (href: string) => invoke<{ ecu: EcuView; cards: Card[] }>("choose_definition", { href }),
   openScreen: (screen: string) => invoke<void>("open_screen", { screen }),
+  /** The picture a screen's label shows, as a data URL. Rejects if the database has none. */
+  picture: async (name: string) => {
+    const gif = new Blob([await invoke<ArrayBuffer>("picture", { name })], { type: "image/gif" });
+    return new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result as string);
+      reader.onerror = () => reject(reader.error);
+      reader.readAsDataURL(gif);
+    });
+  },
   /** Records each reading of `screen` to the CSV file at `path`. */
   startRecording: (screen: string, path: string) => invoke<void>("start_recording", { screen, path }),
   /** Ends the recording; returns its number of readings. */

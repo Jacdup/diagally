@@ -6,6 +6,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::{Read, Seek};
+use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
@@ -14,12 +15,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::db::{
     Addressing, AutoIdent, Button, Database, EcuEntry, EcuFile, EncodeError, Fault, Match, Obd,
-    Protocol, Screen,
+    Protocol, Request, Screen,
 };
 use crate::elm::{self, CanBitRate, Elm, KLineInit};
 use crate::hex;
 use crate::proto::NegativeResponse;
 use crate::transport::Transport;
+
+mod log;
+pub use log::ScreenLog;
 
 /// Services allowed outside Expert mode, as in ddt4all: sessions, reads, fault
 /// reads and clears, tester present. Everything else can change the ECU.
@@ -38,26 +42,68 @@ const CLEAR_DELAY: Duration = Duration::from_millis(500);
 /// Requests that reprogram an ECU, which commands typed by the user may not start:
 /// the programming sessions (UDS 10 02, KWP2000 10 85), and the data transfers
 /// (34 to 37).
-const PROGRAMMING_SESSIONS: [u8; 2] = [0x02, 0x85];
-const TRANSFERS: [u8; 4] = [0x34, 0x35, 0x36, 0x37];
+/// Sessions and services diagally never sends, even in Expert mode: it doesn't
+/// reprogram ECUs.
+pub(crate) const PROGRAMMING_SESSIONS: [u8; 2] = [0x02, 0x85];
+pub(crate) const TRANSFERS: [u8; 4] = [0x34, 0x35, 0x36, 0x37];
 
 /// What a session needs from an adapter: `Elm` provides it; tests and a
 /// simulator can stand in.
 pub trait Adapter {
+    /// Reaches the CAN ECU at diagnostic address `address` (hex), which takes
+    /// requests on CAN ID `request_id` and answers on `response_id` (hex, 11- or
+    /// 29-bit) at `rate`. Over Ethernet, the car's gateway passes them on.
     fn connect_can(
         &mut self,
+        address: &str,
         request_id: &str,
         response_id: &str,
         rate: CanBitRate,
     ) -> Result<(), elm::Error>;
     fn connect_kline(&mut self, address: &str, init: KLineInit) -> Result<(), elm::Error>;
+    /// Reaches the ECU at diagnostic address `address` (hex) on the car's
+    /// Ethernet (DoIP). Adapters on the OBD bus refuse.
+    fn connect_doip(&mut self, _address: &str) -> Result<(), elm::Error> {
+        Err(elm::Error::Invalid(
+            "this ECU needs an Ethernet connection".into(),
+        ))
+    }
     fn start_session(&mut self, request: &[u8]) -> Result<Vec<u8>, elm::Error>;
     fn request(&mut self, payload: &[u8]) -> Result<Vec<u8>, elm::Error>;
+    /// Sends a line to the adapter itself, such as an AT command, and returns
+    /// its reply. Command macros do this; adapters without commands refuse.
+    fn command(&mut self, line: &str) -> Result<String, elm::Error> {
+        Err(elm::Error::Invalid(format!(
+            "this adapter takes no commands ({line})"
+        )))
+    }
+    /// Listens to the CAN bus at `rate` for frames with `id` (hex, 11- or 29-bit),
+    /// handing each frame's data to `frame` until it breaks. It also gets `None`
+    /// while the bus is quiet, so it can stop then too. Adapters that can't
+    /// listen refuse.
+    fn sniff(
+        &mut self,
+        _id: &str,
+        _rate: CanBitRate,
+        _frame: &mut dyn FnMut(Option<&[u8]>) -> ControlFlow<()>,
+    ) -> Result<(), elm::Error> {
+        Err(elm::Error::Invalid(
+            "this adapter can't listen to the bus".into(),
+        ))
+    }
+
+    /// Ends the bus's protocol, so the adapter stops keeping the last ECU awake.
+    /// Best effort.
+    fn close_protocol(&mut self) {}
+
+    /// Lets the adapter go, leaving it as a new one would find it. Best effort.
+    fn close(&mut self) {}
 }
 
 impl<T: Transport> Adapter for Elm<T> {
     fn connect_can(
         &mut self,
+        _address: &str,
         request_id: &str,
         response_id: &str,
         rate: CanBitRate,
@@ -76,21 +122,47 @@ impl<T: Transport> Adapter for Elm<T> {
     fn request(&mut self, payload: &[u8]) -> Result<Vec<u8>, elm::Error> {
         Elm::request(self, payload)
     }
+
+    fn command(&mut self, line: &str) -> Result<String, elm::Error> {
+        Elm::command(self, line)
+    }
+
+    fn sniff(
+        &mut self,
+        id: &str,
+        rate: CanBitRate,
+        frame: &mut dyn FnMut(Option<&[u8]>) -> ControlFlow<()>,
+    ) -> Result<(), elm::Error> {
+        Elm::sniff(self, id, rate, frame)
+    }
+
+    fn close_protocol(&mut self) {
+        Elm::close_protocol(self);
+    }
+
+    fn close(&mut self) {
+        Elm::close(self);
+    }
 }
 
 /// So an app can pick the adapter at run time.
 impl<A: Adapter + ?Sized> Adapter for Box<A> {
     fn connect_can(
         &mut self,
+        address: &str,
         request_id: &str,
         response_id: &str,
         rate: CanBitRate,
     ) -> Result<(), elm::Error> {
-        (**self).connect_can(request_id, response_id, rate)
+        (**self).connect_can(address, request_id, response_id, rate)
     }
 
     fn connect_kline(&mut self, address: &str, init: KLineInit) -> Result<(), elm::Error> {
         (**self).connect_kline(address, init)
+    }
+
+    fn connect_doip(&mut self, address: &str) -> Result<(), elm::Error> {
+        (**self).connect_doip(address)
     }
 
     fn start_session(&mut self, request: &[u8]) -> Result<Vec<u8>, elm::Error> {
@@ -99,6 +171,27 @@ impl<A: Adapter + ?Sized> Adapter for Box<A> {
 
     fn request(&mut self, payload: &[u8]) -> Result<Vec<u8>, elm::Error> {
         (**self).request(payload)
+    }
+
+    fn command(&mut self, line: &str) -> Result<String, elm::Error> {
+        (**self).command(line)
+    }
+
+    fn sniff(
+        &mut self,
+        id: &str,
+        rate: CanBitRate,
+        frame: &mut dyn FnMut(Option<&[u8]>) -> ControlFlow<()>,
+    ) -> Result<(), elm::Error> {
+        (**self).sniff(id, rate, frame)
+    }
+
+    fn close_protocol(&mut self) {
+        (**self).close_protocol();
+    }
+
+    fn close(&mut self) {
+        (**self).close();
     }
 }
 
@@ -125,12 +218,7 @@ impl fmt::Display for Error {
         match self {
             Self::Adapter(e) => e.fmt(f),
             Self::Refused(negative) => write!(f, "the ECU refused: {negative}"),
-            Self::Blocked(service) => {
-                write!(
-                    f,
-                    "service {service:02X} can change the ECU; turn on Expert mode to send it"
-                )
-            }
+            Self::Blocked(_) => f.write_str("Expert mode needed"),
             Self::Missing(what) => write!(f, "the ECU file has no {what}"),
             Self::Encode(e) => e.fmt(f),
             Self::Undecodable => f.write_str("the fault list couldn't be read"),
@@ -160,7 +248,7 @@ impl From<EncodeError> for Error {
 pub struct Found {
     /// Diagnostic address, hex.
     pub address: String,
-    /// `Can` or `Kwp2000` (K-line).
+    /// `Can`, `Kwp2000` (K-line) or `Doip` (Ethernet).
     pub bus: Protocol,
     /// What it reported about itself.
     pub ident: AutoIdent,
@@ -274,6 +362,7 @@ pub struct Session<A> {
     /// Allows requests that can change the ECU: writes, routines, resets.
     pub expert: bool,
     ecu: Option<OpenEcu>,
+    screen_log: Option<ScreenLog>,
 }
 
 impl<A: Adapter> Session<A> {
@@ -282,7 +371,23 @@ impl<A: Adapter> Session<A> {
             adapter,
             expert: false,
             ecu: None,
+            screen_log: None,
         }
+    }
+
+    /// Logs what buttons write to `log` from now on.
+    pub fn log_screens_to(&mut self, log: ScreenLog) {
+        self.screen_log = Some(log);
+    }
+
+    /// The screen log, for what the caller knows of: ECUs opened and screens read.
+    pub fn screen_log(&mut self) -> Option<&mut ScreenLog> {
+        self.screen_log.as_mut()
+    }
+
+    /// Ends the session, letting its adapter go.
+    pub fn close(mut self) {
+        self.adapter.close();
     }
 
     /// Carries on over `adapter`, such as the same one opened again after it was
@@ -298,8 +403,22 @@ impl<A: Adapter> Session<A> {
         self.connect(&obd)
     }
 
+    /// Runs `job` on the adapter itself, as command macros do. A macro talks to
+    /// other ECUs and changes the adapter's settings, so afterwards the open ECU,
+    /// if any, is connected again, and its session entered again on the next
+    /// request.
+    pub fn run_on_adapter<T>(&mut self, job: impl FnOnce(&mut A) -> T) -> Result<T, Error> {
+        let result = job(&mut self.adapter);
+        if let Some(ecu) = &mut self.ecu {
+            ecu.active_session = None;
+            let obd = ecu.file.obd.clone();
+            self.connect(&obd)?;
+        }
+        Ok(result)
+    }
+
     /// Looks for ECUs at every address in the database, or only those fitted to
-    /// vehicle `project`: CAN first, then K-line. `progress` gets the number of
+    /// vehicle `project`: CAN first, then K-line, then Ethernet. `progress` gets the number of
     /// addresses tried, their total, and the ECU found at the last one.
     pub fn scan<R>(
         &mut self,
@@ -313,19 +432,24 @@ impl<A: Adapter> Session<A> {
         for (done, (bus, address)) in targets.iter().enumerate() {
             let ident = match bus {
                 Protocol::Can => self.identify_on_can(address)?,
+                Protocol::Doip => {
+                    let connected = self.adapter.connect_doip(address);
+                    self.identify(connected)?
+                }
                 _ => self.identify_on_kline(address)?,
             };
             let ecu = ident.map(|ident| Found {
                 address: address.clone(),
                 bus: *bus,
                 definition: db
-                    .identify(*bus, &ident)
+                    .identify(*bus, address, &ident)
                     .map(|(href, how)| (href.to_owned(), how)),
                 ident,
             });
             progress(done + 1, targets.len(), ecu.as_ref());
             found.extend(ecu);
         }
+        self.adapter.close_protocol();
         Ok(found)
     }
 
@@ -481,8 +605,6 @@ impl<A: Adapter> Session<A> {
         Ok(true)
     }
 
-    /// UDS identification, else the KWP2000 identification record (ddt4all
-    /// `identify_new`, `identify_old`).
     fn identify_on_can(&mut self, address: &str) -> Result<Option<AutoIdent>, Error> {
         let addressing = Addressing::builtin();
         let Some((tx, rx)) = addressing
@@ -491,7 +613,15 @@ impl<A: Adapter> Session<A> {
         else {
             return Ok(None);
         };
-        match self.adapter.connect_can(tx, rx, SCAN_RATE) {
+        let connected = self.adapter.connect_can(address, tx, rx, SCAN_RATE);
+        self.identify(connected)
+    }
+
+    /// Once `connected` to a CAN or Ethernet ECU: UDS identification, else the
+    /// KWP2000 identification record (ddt4all `identify_new`, `identify_old`,
+    /// `_identify_doip_ecu`).
+    fn identify(&mut self, connected: Result<(), elm::Error>) -> Result<Option<AutoIdent>, Error> {
+        match connected {
             Err(elm::Error::Io(e)) => return Err(Error::Adapter(elm::Error::Io(e))),
             Err(_) => return Ok(None),
             Ok(()) => {}
@@ -513,7 +643,10 @@ impl<A: Adapter> Session<A> {
     }
 
     /// Like ddt4all, only a missing supplier, garbled frames or a missing diagnostic
-    /// version end it: other silences leave that part empty.
+    /// version end it: other silences leave that part empty. The supplier and
+    /// version are read whole, as ddt4all does over DoIP; over CAN it keeps 63
+    /// characters of the supplier and 16 of the version, which leaves longer ones
+    /// unmatched.
     fn read_uds_ident(&mut self) -> Result<Option<AutoIdent>, Error> {
         let Some(diag) = self.lenient(&[0x22, 0xF1, 0xA0])? else {
             return Ok(None);
@@ -530,8 +663,7 @@ impl<A: Adapter> Session<A> {
         let Some(&diag) = diag.get(3) else {
             return Ok(None);
         };
-        // ddt4all's cuts: supplier up to 63 characters, software without trailing
-        // padding, version up to 16 characters.
+        // Like ddt4all, padding is dropped from the software only.
         let soft = soft.get(3..).unwrap_or_default();
         let end = soft
             .iter()
@@ -539,13 +671,9 @@ impl<A: Adapter> Session<A> {
             .map_or(0, |last| last + 1);
         Ok(Some(AutoIdent {
             diagnostic_version: diag.to_string(),
-            supplier_code: text(supplier.get(3..66).unwrap_or(&supplier[3..])),
+            supplier_code: text(&supplier[3..]),
             soft_version: text(&soft[..end]),
-            version: text(
-                version
-                    .get(3..19)
-                    .unwrap_or(version.get(3..).unwrap_or_default()),
-            ),
+            version: text(version.get(3..).unwrap_or_default()),
         }))
     }
 
@@ -619,36 +747,7 @@ impl<A: Adapter> Session<A> {
 
     /// Connects to the ECU `obd` describes.
     fn connect(&mut self, obd: &Obd) -> Result<(), Error> {
-        if obd.address == "00" {
-            return Err(Error::Unsupported(
-                "an ECU file without a diagnostic address".into(),
-            ));
-        }
-        match obd.protocol {
-            Protocol::Can => {
-                // ECUs are reached at the speed scans find them at. A definition's
-                // speed (250 kbit/s for 250000 or 10400) is that of the cars it was
-                // written for: one from another model can name the wrong speed, and
-                // sending at it fills the bus with errors.
-                // shortcut: one speed for every ECU; keep each ECU's speed when scans
-                // also look at 250 kbit/s.
-                self.adapter
-                    .connect_can(&obd.send_id, &obd.recv_id, SCAN_RATE)?;
-            }
-            Protocol::Kwp2000 => {
-                let init = if obd.fastinit {
-                    KLineInit::Fast
-                } else {
-                    KLineInit::Slow
-                };
-                self.adapter.connect_kline(&obd.address, init)?;
-            }
-            Protocol::Iso8 => self
-                .adapter
-                .connect_kline(&obd.address, KLineInit::Iso9141)?,
-            Protocol::Other => return Err(Error::Unsupported("this ECU's protocol".into())),
-        }
-        Ok(())
+        connect(&mut self.adapter, obd)
     }
 
     /// The open ECU's definition.
@@ -780,10 +879,34 @@ impl<A: Adapter> Session<A> {
         for send in &button.send {
             let request = self.request_bytes(&send.request, inputs)?;
             thread::sleep(delay(&send.delay));
-            let reply = self.send(&request)?;
-            replies.insert(send.request.clone(), self.decode(&send.request, Ok(reply))?);
+            let reply = self.send(&request);
+            self.log_written(&send.request, inputs, &reply);
+            replies.insert(
+                send.request.clone(),
+                self.decode(&send.request, Ok(reply?))?,
+            );
         }
         Ok(replies)
+    }
+
+    /// Logs the inputs request `name` sent, as ddt4all logs a button's writes,
+    /// whatever the ECU made of them.
+    fn log_written(
+        &mut self,
+        name: &str,
+        inputs: &BTreeMap<String, String>,
+        reply: &Result<Vec<u8>, Error>,
+    ) {
+        let (Some(log), Some(ecu)) = (self.screen_log.as_mut(), self.ecu.as_ref()) else {
+            return;
+        };
+        let Some(request) = ecu.file.request(name) else {
+            return;
+        };
+        let values = filled(request, inputs);
+        if !values.is_empty() {
+            log.written(&values, matches!(reply, Err(Error::Blocked(_))));
+        }
     }
 
     /// Reads the ECU's faults, in the after-sales session as ddt4all does.
@@ -847,12 +970,7 @@ impl<A: Adapter> Session<A> {
         let request = file
             .request(name)
             .ok_or_else(|| Error::Missing(format!("request {name:?}")))?;
-        let filled: Vec<(&str, &str)> = inputs
-            .iter()
-            .filter(|(data, _)| request.inputs.contains_key(*data))
-            .map(|(data, value)| (data.as_str(), value.as_str()))
-            .collect();
-        Ok(file.build_request(request, &filled)?)
+        Ok(file.build_request(request, &filled(request, inputs))?)
     }
 
     fn decode(&self, name: &str, reply: Result<Vec<u8>, Error>) -> Result<RequestValues, Error> {
@@ -878,15 +996,15 @@ impl<A: Adapter> Session<A> {
     }
 
     /// Sends a request, refusing services that can change the ECU outside Expert
-    /// mode, and turning a negative reply into an error.
+    /// mode, and turning a negative reply into an error. An ECU that doesn't answer
+    /// may have lost its session with the ignition: the next request starts it again.
     fn send(&mut self, request: &[u8]) -> Result<Vec<u8>, Error> {
-        let service = *request
-            .first()
-            .ok_or_else(|| Error::Missing("request bytes".into()))?;
-        if !self.expert && !SAFE_SERVICES.contains(&service) {
-            return Err(Error::Blocked(service));
+        allowed(request, self.expert)?;
+        let reply = self.adapter.request(request);
+        if let (Err(elm::Error::Adapter(_)), Some(ecu)) = (&reply, &mut self.ecu) {
+            ecu.active_session = None;
         }
-        let reply = self.adapter.request(request)?;
+        let reply = reply?;
         match NegativeResponse::parse(&reply) {
             Some(negative) => Err(Error::Refused(negative)),
             None => Ok(reply),
@@ -940,8 +1058,52 @@ pub fn diagnostic_sessions(file: &EcuFile) -> Vec<(String, Vec<u8>)> {
     sessions
 }
 
+/// Connects `adapter` to the ECU `obd` describes.
+pub fn connect<A: Adapter + ?Sized>(adapter: &mut A, obd: &Obd) -> Result<(), Error> {
+    if obd.address == "00" {
+        return Err(Error::Unsupported(
+            "an ECU file without a diagnostic address".into(),
+        ));
+    }
+    match obd.protocol {
+        Protocol::Can => {
+            // ECUs are reached at the speed scans find them at. A definition's
+            // speed (250 kbit/s for 250000 or 10400) is that of the cars it was
+            // written for: one from another model can name the wrong speed, and
+            // sending at it fills the bus with errors.
+            // shortcut: one speed for every ECU; keep each ECU's speed when scans
+            // also look at 250 kbit/s.
+            adapter.connect_can(&obd.address, &obd.send_id, &obd.recv_id, SCAN_RATE)?;
+        }
+        Protocol::Kwp2000 => {
+            let init = if obd.fastinit {
+                KLineInit::Fast
+            } else {
+                KLineInit::Slow
+            };
+            adapter.connect_kline(&obd.address, init)?;
+        }
+        Protocol::Iso8 => adapter.connect_kline(&obd.address, KLineInit::Iso9141)?,
+        Protocol::Doip => adapter.connect_doip(&obd.address)?,
+        Protocol::Other => return Err(Error::Unsupported("this ECU's protocol".into())),
+    }
+    Ok(())
+}
+
+/// Whether `request` may be sent: services that can change an ECU need Expert
+/// mode.
+pub fn allowed(request: &[u8], expert: bool) -> Result<(), Error> {
+    let service = *request
+        .first()
+        .ok_or_else(|| Error::Missing("request bytes".into()))?;
+    if !expert && !SAFE_SERVICES.contains(&service) {
+        return Err(Error::Blocked(service));
+    }
+    Ok(())
+}
+
 fn has_sessions(protocol: Protocol) -> bool {
-    matches!(protocol, Protocol::Can | Protocol::Kwp2000)
+    matches!(protocol, Protocol::Can | Protocol::Kwp2000 | Protocol::Doip)
 }
 
 /// The session screens are read in: extended diagnostic if the ECU has one, else
@@ -977,7 +1139,8 @@ fn scan_targets<R>(db: &Database<R>, project: Option<&str>) -> Vec<(Protocol, St
     };
     all.into_iter()
         .filter(|(bus, address)| {
-            matches!(bus, Protocol::Can | Protocol::Kwp2000) && !matches!(*address, "00" | "FF")
+            matches!(bus, Protocol::Can | Protocol::Kwp2000 | Protocol::Doip)
+                && !matches!(*address, "00" | "FF")
         })
         .map(|(bus, address)| (bus, address.to_owned()))
         .collect()
@@ -1030,6 +1193,15 @@ fn kwp_ident(reply: &[u8]) -> Option<AutoIdent> {
 /// Text in an ECU reply; invalid UTF-8 is dropped, as in ddt4all.
 fn text(bytes: &[u8]) -> String {
     bytes.utf8_chunks().map(|chunk| chunk.valid()).collect()
+}
+
+/// The `(data, value)` inputs that `request` sends.
+fn filled<'a>(request: &Request, inputs: &'a BTreeMap<String, String>) -> Vec<(&'a str, &'a str)> {
+    inputs
+        .iter()
+        .filter(|(data, _)| request.inputs.contains_key(*data))
+        .map(|(data, value)| (data.as_str(), value.as_str()))
+        .collect()
 }
 
 /// A layout delay in milliseconds; ddt4all's are decimal text.

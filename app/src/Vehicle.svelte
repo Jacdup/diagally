@@ -212,7 +212,7 @@
         <span class="title">{card.name}</span>
         {#if meaning}<span class="small">{meaning}</span>{/if}
         <span class="muted">
-          {card.group} · {card.address}{card.bus === "KWP2000" ? ` · ${s.vehicle.kline}` : ""}
+          {card.group} · {card.address}{card.bus === "CAN" ? "" : ` · ${s.vehicle.buses[card.bus]}`}
         </span>
         <span class="tag {card.matched}">{matchText(card)}</span>
       </button>

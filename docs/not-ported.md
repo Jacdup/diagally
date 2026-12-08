@@ -50,39 +50,27 @@ Not ported:
   - diagally uses one setting for every adapter: 8N1, no flow control.
 - **Reply-count cache:** ddt4all can append the expected number of reply frames to a request, so the adapter answers without waiting out its timeout (`l1_cache`). It is off by default (`opt_n1c`).
 - **Double bit-rate detection:** when an ECU's bit rate is uncertain, ddt4all tries 250k, sends `0210C0`, and switches to 500k on `CAN ERROR` (`set_can_addr`, `brp`). It can also force the CAN line by choice (`canline`). diagally takes the rate from the ECU file.
-- **CAN timeout:**
-  - The user option `cantimeout` sends `AT ST`.
-  - `set_can_timeout` stretches the timeout, e.g. to 1500 ms while clearing faults (`param_widget.py` `clearDTC`).
-- **Pacing and caching:**
-  - Per-request delays (`serviceDelay`) and bus-load gaps (`cmd`).
-  - Replies cached within one screen refresh (`request`, `rsp_cache`).
-- **Logging:** diagally writes `elm_ddt.txt` and `ecu_ddt.txt` in ddt4all's formats, with UTC times. It leaves out:
-  - the screen log
+- **CAN timeout option:** `cantimeout` sends `AT ST`. diagally keeps `AT ST FF`, the most an ELM327 waits (1.02 s), as ddt4all does by default. ddt4all's 1500 ms while clearing faults (`param_widget.py` `clearDTC`) comes to the same `FF`.
+- **Logging:** diagally writes `elm_ddt.txt`, `ecu_ddt.txt` and `screens.txt` in ddt4all's formats, with UTC times, and not in the demo, as ddt4all. It leaves out:
   - adapter init (`ATZ`, `ATI`), which runs before the log is attached
   - the `Connect to: [<ECU>]` markers, so `tools/elm_traces.py` cuts no scan cases from diagally's logs
 - **Error counters:** frame errors, `BUFFER FULL`, `?`, `NO DATA`, timeouts, RX and CAN errors. diagally only uses frame errors and `BUFFER FULL`, to switch to manual flow control.
-- **Closing:** ddt4all sends `ATZ` when it closes the adapter (`ELM.__del__`), and has `ATPC` (`close_protocol`).
-- **Not in milestone 1:**
-  - CAN sniffer (`init_can_sniffer`, `monitor_can_bus` with `ATMA`)
-  - DoIP (`core/doip`)
-  - the custom USB-CAN device (`core/usbdevice`)
+- **Custom USB-CAN device** (`core/usbdevice`).
+- **DoIP settings:** the gateway's address, port and timeout. diagally finds cars itself. Also the entity status and power mode requests, which ddt4all defines but doesn't send, and TLS connections.
 
 ## Session omissions (scanning, screens, faults)
 
 - **Scanning:**
   - other CAN lines and scanning at 250k (`ecu_scanner.py` `scan`, `canline`)
-  - DoIP scanning (`scan_doip`)
-  - `ATPC` at the end of a scan
   - ISO 9141 addresses, which ddt4all doesn't scan either
 - **Writing to the adapter:** raw ELM commands (ddt4all's manual command sends them unchecked), and per-request ELM logging in the UI log.
-- **Screen log:** the log of screen values (`screens.txt`).
 - **Simulation mode:** ddt4all's canned replies (`param_widget.py`, `ecu_scanner.py`).
 
 ## App omissions
 
-- **Pictures in screens:** labels whose text is `::pic:<file>`, drawn from the database's `graphics/` (`ui/displaymod/label_widget.py`). diagally shows an empty frame.
 - **Screen colours:** colours from the layout. diagally uses its own light and dark theme.
 - **Refresh settings:** the refresh-rate setting, and the CAN-line choice per screen (`setCanLine`).
+- **Translations:** diagally is in English only so far; adding a language is one file (see [translating.md](translating.md)). ddt4all's `.po` files weren't converted, as they cover few of diagally's texts.
 
 ## Deliberate differences from ddt4all
 
@@ -93,8 +81,22 @@ Not ported:
 - **Manual flow control:** diagally stops asking for consecutive frames that never come. ddt4all loops forever.
 - **"Response pending":** every such notice is ignored when the real reply also came. ddt4all drops only the first. On CAN, when only the notice came, diagally keeps the adapter listening with tester presents that want no reply (`3E 80`) until the real reply comes, or the ECU stays silent for 5 s. ddt4all returns the notice, and the reply turns up unread during its next tester present. On K-line, where anything sent could collide with the ECU's reply, diagally listens instead with `AT MA`, which sends nothing, and stops it with a space. ELM327s from v2.1 wait by themselves on CAN and KWP2000; clones don't.
 - **K-line replies:** adapter notes such as `BUS INIT: ...OK` aren't mixed into the reply bytes.
+- **Reply cache:** every request goes to the ECU. ddt4all's plugins get the first reply to a request again each time they send it, as its cache (`rsp_cache`) is never cleared. Its screens bypass the cache.
+
+**Ethernet (DoIP)** (`doip.rs`; ddt4all's `core/doip` is marked experimental and off by default)
+- **Finding cars:** a vehicle identification request goes to the network the system prefers for broadcasts and to link-local ones (a cable straight to the car). ddt4all asks one address it is given (192.168.0.12 by default). An address ending in `:13400`, typed as a WiFi adapter's, connects to a gateway too.
+- **ECU addresses:** CAN ECUs are reached through the gateway at logical address 0x1000 + their address, and Ethernet ECUs at their address, as DDT2000's vehicle list (`vehicles/projects.xml`) gives them for every car with a DoIP gateway. ddt4all sends a CAN ECU's requests to the Ethernet ECU it reached last.
+- **Scanning:** a DoIP car's CAN ECUs are scanned through the gateway along with its Ethernet ECUs. ddt4all scans the Ethernet ones only.
+- **Database:** definitions without a protocol are Ethernet ECUs: ddt4all's converter writes no protocol for them, and ddt4all can't open them.
+- **Routing activation:** succeeds on response code 10, as in ISO 13400-2. ddt4all reads the code from the wrong byte.
+- **Protocol version:** 2 (ISO 13400-2:2012), or the gateway's own if it refuses that one. ddt4all sends 2 only.
+- **Replies:** "response pending" notices are waited out, 5 s each, and late replies to an earlier request are skipped. ddt4all returns either as the reply.
+- **Keep-alive:** the session start is sent again after 4 s without requests, as on CAN.
+- **OBD adapter only:** K-line ECUs, the CAN sniffer and adapter commands in macros.
 
 **Session**
+- **Identification:** a UDS ECU's supplier and version are read whole, as ddt4all reads them over DoIP. Over CAN it keeps 63 characters of the supplier and 16 of the version, so it can't identify ECUs with longer ones: 764 of the 6,409 UDS definitions in one `ecu.zip`.
+- **Identification by address:** where several definitions fit an ECU's identity, one at the ECU's address wins. ddt4all takes the first in its database wherever it is: left and right twins share an identity, and some definitions a placeholder one, so it can name an ECU after one at another address.
 - **Scan results:** a scan also lists ECUs that answer but have no definition in the database. ddt4all only logs them.
 - **Closest matches:** ECUs a scan didn't identify exactly can be matched by testing. diagally tries every definition in the database for the ECU's address and bus, sending only its reads (21 and 22). It keeps the definition whose reads the ECU answers the largest share of, and stops at one it answers in full. The search can be cancelled: ECUs searched in full keep their match. ddt4all has no such search.
 - **CAN speed:** ECUs are reached at the speed the scan found them at (500 kbit/s), whatever their definition says. ddt4all uses the definition's (250 kbit/s for 250000 or 10400). A closest match from another model can name the wrong speed, and sending at it fills the car's bus with errors.
@@ -103,12 +105,37 @@ Not ported:
 - **Buttons:** a button's requests stop at the first one the ECU refuses. ddt4all carries on.
 - **Faults refused in the session:** an ECU that refuses a fault read or clear because of its session (codes 7E, 7F) gets it again in the default session (`10 01`). Some UDS ECUs ignore the after-sales session (`10 C0`) and keep their faults to the default one. ddt4all shows the refusal.
 - **After reading faults:** screens go back to their own session. ddt4all stays in the after-sales session without noticing (`readDTC` bypasses `currentsession`).
-- **ECU files with address 00:** these are CAN message lists, not ECUs, and are refused. ddt4all shows their screens without connecting.
+- **ECU files with address 00:** these are CAN message lists, not ECUs, and are refused as ECUs; the CAN sniffer reads them. ddt4all also shows their screens without connecting.
 
 **App**
+- **Utilities:** ddt4all's plugins are in the *Utilities* menu (the wrench in the top bar), in sections, each opening in its own window, as ddt4all's do. Closing a macro's window stops it.
+- **ECU plugins** (`crates/plugins`, one module each: UCH, airbag and EPS resets, Megane/Scenic II card programming, ZOE water pump counters):
+  - They need a connection, and writes need Expert mode, as everywhere in diagally. ddt4all's plugins write without it.
+  - Each loads its ECU definition by name from the database, `.json` or DDT2000 `.xml`. The Clio IV EPS definition isn't in DDT2000 data.
+  - They work through the adapter like command macros: the ECU open in the main window is connected again after each action.
+  - A reset is offered once a check finds data to reset, except airbag resets, which ddt4all allows at any time.
+  - Card programming: the PIN goes out in the order it is worked out, as ddt4all sends it, though its data is little-endian. ddt4all marks the plugin untested.
+  - ZOE water pump: the pump timer is read only. ddt4all's reset of it writes 0x40000000, not 0, and what 0 is for that signed 32-bit data is unclear.
+  - Clio III EPS: writing the VIN works. ddt4all's has failed since its move to Python 3.
+- **Command macros:**
+  - The engine is ddt4all's (`plugins/cmd_macros_lib/cmd_engine.py`, from pyren3's `mod_term.py`), with the same commands and quirks.
+  - Macros run in Expert mode only, and refuse reprogramming (programming sessions, transfers), like typed commands.
+  - `.txt` definitions such as `init.txt` load from the macro's folder and the one above it, and includes are looked up there. ddt4all loads its own bundled library.
+  - ddt4all's bundled macros aren't shipped: their origin and terms are unknown. Its folder can be opened as it is.
+  - `init_can` and `init_iso` do nothing: `can500`, `slow` and the like set the adapter up as diagally connects to an ECU.
+  - Adapter lines (`at …`, `_…`) go to the adapter as typed, after which it is set up again on the next connection.
+  - The open ECU is connected again when a macro ends.
+  - Not ported: the folder browser and macro list, running a single named macro, and logging adapter traffic to a separate file. The adapter session log has it all.
+- **CAN sniffer** (*Utilities*, ddt4all's `ui/sniffer`, `init_can_sniffer`, `monitor_can_bus`): listens for one frame of a message list and shows its values.
+  - 29-bit IDs are listened for as such (`AT SP 7`/`9`, the whole ID in `AT CRA`). ddt4all keeps their last 3 digits as an 11-bit ID.
+  - Lists without frames, which only name a bus speed, are left out, and the vehicle's lists come first.
+  - 125 kbit/s lists are refused. ddt4all listens to them at 500 kbit/s.
+  - Frames shorter than 8 bytes aren't padded with zeros, so values beyond them stay unread. ddt4all pads them.
+  - The adapter is busy while it listens: the main window's requests wait until the sniffer stops. Closing its window stops it.
 - **Recording:** a Live screen's *Record* button records each reading to a CSV file the user names, in ddt4all's format (`prepare_recording`, `export_record`): `;`-separated, a `Time (ms)` column, then `<data>(<unit>)` per value the screen reads. Rows are written as they come, where ddt4all keeps them in memory until exported. A value with no reading is `N/A` in its own column (ddt4all leaves it out, shifting the row), and fields holding `;`, a quote or a line break are quoted. Leaving the screen ends the recording.
 - **Reconnecting:** when the adapter's connection fails (unplugged, say), the app opens it again and reconnects to the open ECU. Reads are retried at once; writes, routines and clears are left for the user to send again. ddt4all reconnects too (`reconnect_elm`).
 - **Button notices:** a button's notices can be cancelled. ddt4all only shows them.
+- **Values on no screen:** the Live tab's search also finds the values the database's screens leave out, up to 200 per category. Those the ECU can read back get a write box if one request writes just that value. ddt4all lists every request in its "Manual request" window instead. Left out here: writes of several values at once, which would send zeros for boxes left empty, and writes of a fixed value. Output controls (`2F`, `30`) are found as "Control: …", each with a button that returns control to the ECU (the identifier, then `00`), added where the definition has none.
 - **Manual commands:** an open ECU's *Command* tab, in Expert mode only, sends a request typed in hex (ddt4all's "Manual command"). It goes through the session like a screen's request:
   - It is sent in the ECU's session; a typed session start becomes that session, which replaces ddt4all's session selector.
   - Anything but a read or a session start asks for confirmation, showing the bytes.
@@ -119,7 +146,7 @@ Not ported:
 
 **Database**
 - **Writes that can't be checked:**
-  - Multi-byte little-endian writes are refused: ddt4all's encoder disagrees with its own decoder.
+  - Little-endian writes are the reverse of reads, bytes swapped; ddt4all writes multi-byte values in big-endian order, which its own decoder reads back swapped. Little-endian values that span bytes without filling them are refused.
   - Values that don't fit the field are rejected instead of written garbled.
 - **Rounding:** typed scaled values are rounded to the nearest step, not truncated.
 - **Faults:**
@@ -133,11 +160,10 @@ Not ported:
 ## ECU database omissions
 
 - **Other database sources:**
-  - DDT2000 data as an unzipped folder: only its zip archive is read
   - user-made ECUs (`json/*.json.targets`)
   - converting `vehicles/projects.xml`
   - building `ecu.zip` with its graphics (`core/parameters/helpers.py`)
-- **Addressing:** DoIP addressing tables, and finding an address from a CAN ID (ambiguous in the tables).
+- **Addressing:** finding an address from a CAN ID (ambiguous in the tables). ddt4all's DoIP address table isn't needed: the database has definitions at all of its addresses, and Ethernet ECUs are scanned at those.
 - **Unused fields:**
   - request `minbytes`, `deny_sds`
   - data item `ref`
@@ -147,9 +173,3 @@ Not ported:
 - **"MoreDTC" follow-up fault reads:** these never worked in ddt4all (`param_widget.py` `readDTC` sends the Python list's text).
 - **Editing:** the data editor, screen designer, JSON export, "Create new ECU" and "Identify ECU".
 - **Simulation mode:** canned replies.
-
-## Application features after milestone 1
-
-- the 14 plugins
-- the sniffer view
-- languages other than English
