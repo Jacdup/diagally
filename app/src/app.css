@@ -93,19 +93,14 @@ h3 {
   border-bottom: 1px solid var(--border);
 }
 
-.brand {
-  font-weight: 700;
-  letter-spacing: 0.01em;
-}
-
-/* The ribbon's menus, left, after the name */
+/* The ribbon's menus, left, after Back */
 .menus {
   display: flex;
   align-items: center;
   gap: 0.5rem;
 }
 
-/* A line between the bar's groups: the app's name, its menus, the open page. */
+/* A line between the bar's groups: Back, the menus, the open page's name. */
 .menus,
 .page {
   margin-left: 0.5rem;
@@ -120,14 +115,7 @@ h3 {
   font-weight: 600;
 }
 
-.page {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-  min-width: 0;
-}
-
-.page strong,
+.page,
 .connection {
   min-width: 0;
   overflow: hidden;
@@ -135,8 +123,10 @@ h3 {
   text-overflow: ellipsis;
 }
 
-.page strong {
+/* As tall as a button, for the line beside it. */
+.page {
   font-weight: 600;
+  line-height: 2.5rem;
 }
 
 .connection {
@@ -1117,8 +1107,14 @@ dialog form {
     bottom: calc(4.5rem + env(safe-area-inset-bottom));
   }
 
-  .brand:has(~ .connection) {
+  .back:disabled {
     display: none;
+  }
+
+  /* Nothing to say before connecting. */
+  .bar:not(:has(> .connection, > .tag)) {
+    padding: 0;
+    border: none;
   }
 
   .page {

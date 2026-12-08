@@ -78,7 +78,7 @@
 </script>
 
 <header class="bar">
-  <span class="brand">diagally</span>
+  <button class="back" onclick={back} disabled={!page}><Icon name="back" />{s.back}</button>
   <nav class="menus">
     <button
       aria-current={view === "diagnostics"}
@@ -104,10 +104,7 @@
     </button>
   </nav>
   {#if page}
-    <div class="page">
-      <button onclick={back}><Icon name="back" />{s.back}</button>
-      <strong title={page}>{page}</strong>
-    </div>
+    <strong class="page" title={page}>{page}</strong>
   {/if}
   <span class="grow"></span>
   {#if expert}
