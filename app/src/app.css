@@ -516,7 +516,7 @@ progress {
 .screens {
   position: sticky;
   top: 0;
-  max-height: calc(100dvh - 9rem);
+  max-height: calc(100dvh - 10.5rem);
   overflow: hidden auto;
 }
 

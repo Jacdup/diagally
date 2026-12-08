@@ -10,6 +10,7 @@ const en = {
   settings: "Settings",
   dismiss: "Dismiss",
   cancel: "Cancel",
+  proceed: "Continue",
   close: "Close",
   disconnect: "Disconnect",
   connect: {
@@ -88,7 +89,6 @@ const en = {
     layout: "Layout",
     list: "List",
     expertOnly: "To change values, turn on Expert mode in Settings.",
-    proceed: "Continue",
     noValue: "—",
     record: "Record",
     stopRecording: (readings: number) => `Stop recording · ${readings}`,

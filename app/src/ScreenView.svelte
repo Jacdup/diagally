@@ -120,7 +120,7 @@
     const button = screen.buttons[index];
     // Most buttons carry an empty notice; ddt4all skips those too.
     for (const message of button.messages.filter((text) => text.trim())) {
-      if (!(await confirm(message, s.live.proceed, button.text))) return;
+      if (!(await confirm(message, s.proceed, button.text))) return;
     }
     busy = true;
     try {
