@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { ask } from "@tauri-apps/plugin-dialog";
   import { api } from "./api";
-  import { report } from "./notice.svelte";
+  import Dialog from "./Dialog.svelte";
+  import { confirm, report } from "./notice.svelte";
   import { s } from "./strings";
 
   let { expert = $bindable(), onclose }: { expert: boolean; onclose: () => void } = $props();
@@ -11,7 +11,7 @@
   async function toggle(event: Event) {
     const box = event.currentTarget as HTMLInputElement;
     const on = box.checked;
-    if (on && !(await ask(s.settingsPanel.confirmExpert, { title: s.settingsPanel.expert, kind: "warning" }))) {
+    if (on && !(await confirm(s.settingsPanel.confirmExpert, s.settingsPanel.turnOn, s.settingsPanel.expert))) {
       box.checked = false;
       return;
     }
@@ -25,11 +25,7 @@
   }
 </script>
 
-<svelte:window onkeydown={(event) => event.key === "Escape" && onclose()} />
-
-<div class="backdrop" role="presentation" onclick={onclose}></div>
-<div class="dialog" role="dialog" aria-modal="true" aria-labelledby="settings-title">
-  <h2 id="settings-title">{s.settings}</h2>
+<Dialog title={s.settings} {onclose}>
   <label class="switch">
     <input type="checkbox" checked={expert} onchange={toggle} />
     <span>
@@ -43,5 +39,4 @@
     {/if}
   {/await}
   <p class="muted small">{s.settingsPanel.about}</p>
-  <button class="primary" onclick={onclose}>{s.settingsPanel.close}</button>
-</div>
+</Dialog>

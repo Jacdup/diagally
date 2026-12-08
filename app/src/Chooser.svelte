@@ -1,5 +1,6 @@
 <script lang="ts">
   import { api, type Card, type Definition } from "./api";
+  import Dialog from "./Dialog.svelte";
   import { explain } from "./glossary";
   import { report } from "./notice.svelte";
   import { s } from "./strings";
@@ -46,18 +47,13 @@
 
   const identity = (ident: Card["ident"]) =>
     [ident.supplier_code, ident.soft_version, ident.version].map((part) => part.trim()).filter(Boolean).join(" · ");
-  const focus = (node: HTMLElement) => node.focus();
 </script>
 
-<svelte:window onkeydown={(event) => event.key === "Escape" && onclose()} />
-
-<div class="backdrop" role="presentation" onclick={onclose}></div>
-<div class="dialog wide" role="dialog" aria-modal="true" aria-labelledby="chooser-title">
-  <h2 id="chooser-title">{card ? s.chooser.titleFor(card) : s.chooser.title}</h2>
+<Dialog title={card ? s.chooser.titleFor(card) : s.chooser.title} wide {onclose}>
   {#if card && identity(card.ident)}
     <p class="small">{s.chooser.reports(identity(card.ident))}</p>
   {/if}
-  <input bind:value={search} placeholder={s.chooser.search} aria-label={s.chooser.search} use:focus />
+  <input type="search" bind:value={search} placeholder={s.chooser.search} aria-label={s.chooser.search} />
   {#if !card}
     <label class="check small">
       <input type="checkbox" bind:checked={every} />
@@ -86,5 +82,4 @@
       <p class="muted small">{s.chooser.more(matching.length - SHOWN)}</p>
     {/if}
   </div>
-  <button class="primary" onclick={onclose}>{s.settingsPanel.close}</button>
-</div>
+</Dialog>

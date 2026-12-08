@@ -83,7 +83,7 @@
         {#each frames as option (option.name)}<option value={option.name}>{option.name} · {option.id}</option>{/each}
       </select>
       {#if running}
-        <button class="secondary" onclick={() => api.stopSniffing().catch(report)}>{s.utilities.stop}</button>
+        <button onclick={() => api.stopSniffing().catch(report)}>{s.utilities.stop}</button>
       {:else}
         <button class="primary" onclick={start} disabled={!frame}>{s.utilities.start}</button>
       {/if}
@@ -93,7 +93,7 @@
     <dl class="list">
       {#each frame.values as value (value.name)}
         <dt>{value.name}</dt>
-        <dd>{values[value.name] ?? "–"} {value.unit}</dd>
+        <dd>{values[value.name] ?? s.live.noValue} {value.unit}</dd>
       {/each}
     </dl>
   {/if}

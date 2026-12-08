@@ -4,20 +4,19 @@
   import { api, type EthernetCar, type Port } from "./api";
   import { report } from "./notice.svelte";
   import { s } from "./strings";
-  import Icon from "./Icon.svelte";
+  import Segmented from "./Segmented.svelte";
 
   let {
     onconnected,
   }: { onconnected: (adapter: string, vehicles: [string, string][], vehicle: string) => void } =
     $props();
 
-  const modes = ["usb", "bluetooth", "wifi", "ethernet", "demo"] as const;
   /** The port of cars' diagnostic gateways. */
   const DOIP_PORT = ":13400";
   /** What the backend opens as the simulated vehicle. */
   const SIMULATOR = "Simulator";
 
-  let mode = $state<(typeof modes)[number]>("usb");
+  let mode = $state<keyof typeof s.connect.modes>("usb");
   let ports = $state<Port[]>([]);
   let port = $state("");
   let wifi = $state("192.168.0.10:35000");
@@ -40,6 +39,10 @@
     if (!listed.some((p) => p.name === port)) port = listed[0]?.name ?? "";
   });
 
+  $effect(() => {
+    if (mode === "ethernet") lookForCars();
+  });
+
   onMount(async () => {
     try {
       const [saved, found] = await Promise.all([api.settings(), api.adapters()]);
@@ -49,7 +52,7 @@
         mode = "demo";
       } else if (saved.adapter.endsWith(DOIP_PORT)) {
         car = saved.adapter;
-        choose("ethernet");
+        mode = "ethernet";
       } else if (saved.adapter.includes(":")) {
         mode = "wifi";
         wifi = saved.adapter;
@@ -69,11 +72,6 @@
     } catch (error) {
       report(error);
     }
-  }
-
-  function choose(option: (typeof modes)[number]) {
-    mode = option;
-    if (option === "ethernet") lookForCars();
   }
 
   async function lookForCars() {
@@ -98,7 +96,8 @@
     if (typeof path === "string") database = path;
   }
 
-  async function connect() {
+  async function connect(event: SubmitEvent) {
+    event.preventDefault();
     busy = true;
     try {
       const done = await api.connect(target, database);
@@ -111,23 +110,13 @@
   }
 </script>
 
-<section class="panel narrow">
+<form class="panel narrow" onsubmit={connect}>
   <h1>{s.connect.title}</h1>
   <p class="muted">{s.connect.hint}</p>
 
   <div class="field">
     <span>{s.connect.connection}</span>
-    <div class="segmented fill" role="radiogroup" aria-label={s.connect.connection}>
-      {#each modes as option (option)}
-        <button
-          role="radio"
-          aria-checked={mode === option}
-          class:active={mode === option}
-          onclick={() => choose(option)}
-          disabled={busy}>{s.connect.modes[option]}</button
-        >
-      {/each}
-    </div>
+    <Segmented label={s.connect.connection} options={s.connect.modes} bind:value={mode} disabled={busy} />
   </div>
 
   {#if (mode === "usb" || mode === "bluetooth") && listed.length}
@@ -141,15 +130,13 @@
             </option>
           {/each}
         </select>
-        <button class="icon" onclick={refresh} disabled={busy} aria-label={s.connect.refresh} title={s.connect.refresh}>
-          <Icon name="refresh" />
-        </button>
+        <button type="button" onclick={refresh} disabled={busy}>{s.connect.refresh}</button>
       </div>
     </div>
   {:else if mode === "usb" || mode === "bluetooth"}
     <div class="field">
       <p class="muted small">{mode === "usb" ? s.connect.noUsb : s.connect.noBluetooth}</p>
-      <button class="secondary" onclick={refresh} disabled={busy}>{s.connect.refresh}</button>
+      <button type="button" onclick={refresh} disabled={busy}>{s.connect.refresh}</button>
     </div>
   {:else if mode === "ethernet" && looking}
     <p class="muted small" role="status">{s.connect.lookingForCar}</p>
@@ -162,15 +149,13 @@
             <option value={option.address}>{option.vin ? `${option.vin} · ${option.address}` : option.address}</option>
           {/each}
         </select>
-        <button class="icon" onclick={lookForCars} disabled={busy} aria-label={s.connect.refresh} title={s.connect.refresh}>
-          <Icon name="refresh" />
-        </button>
+        <button type="button" onclick={lookForCars} disabled={busy}>{s.connect.refresh}</button>
       </div>
     </div>
   {:else if mode === "ethernet"}
     <div class="field">
       <p class="muted small">{s.connect.noCar}</p>
-      <button class="secondary" onclick={lookForCars} disabled={busy}>{s.connect.refresh}</button>
+      <button type="button" onclick={lookForCars} disabled={busy}>{s.connect.refresh}</button>
     </div>
   {:else if mode === "wifi"}
     <label class="field">
@@ -184,12 +169,19 @@
   <div class="field">
     <span>{s.connect.database}</span>
     <div class="row">
-      <input readonly value={database} placeholder={s.connect.databaseHint} title={database} />
-      <button class="secondary" onclick={browse} disabled={busy}>{s.connect.browse}</button>
+      <input
+        readonly
+        value={database}
+        placeholder={s.connect.databaseHint}
+        title={database}
+        aria-label={s.connect.database}
+      />
+      <button type="button" onclick={browse} disabled={busy}>{s.connect.browse}</button>
     </div>
+    {#if !database}<p class="muted small">{s.connect.needDatabase}</p>{/if}
   </div>
 
-  <button class="primary wide" onclick={connect} disabled={busy || !database || !target}>
+  <button class="primary wide" disabled={busy || !database || !target}>
     {busy ? s.connect.connecting : s.connect.connect}
   </button>
-</section>
+</form>

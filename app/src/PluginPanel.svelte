@@ -1,9 +1,9 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { getCurrentWindow } from "@tauri-apps/api/window";
-  import { ask } from "@tauri-apps/plugin-dialog";
   import { api, type PluginAction, type PluginField, type PluginView } from "./api";
-  import { report } from "./notice.svelte";
+  import { confirm, report } from "./notice.svelte";
+  import { s } from "./strings";
 
   /** Shows any ECU plugin's window as the plugin describes it. */
   let { id }: { id: string } = $props();
@@ -54,7 +54,7 @@
   }
 
   async function press(action: PluginAction) {
-    if (action.confirm && !(await ask(action.confirm, { title: action.label, kind: "warning" }))) return;
+    if (action.confirm && !(await confirm(action.confirm, action.label))) return;
     await run(action.id);
   }
 
@@ -73,7 +73,7 @@
 
 {#snippet button(action: PluginAction)}
   <button
-    class={action.danger ? "danger" : "secondary"}
+    class:danger={action.danger}
     disabled={!action.enabled || working}
     onclick={() => press(action)}
   >
@@ -111,7 +111,7 @@
                 onchange={() => changed(field)}
               />
             {:else}
-              <output aria-labelledby="field-{field.id}">{values[field.id] || "–"}</output>
+              <output aria-labelledby="field-{field.id}">{values[field.id] || s.live.noValue}</output>
             {/if}
             {#if field.action}{@render button(field.action)}{/if}
           </div>

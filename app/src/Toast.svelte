@@ -5,9 +5,9 @@
 </script>
 
 {#if notice.message}
-  <div class="toast" role="alert">
+  <div class="toast" class:error={notice.error} role="alert">
     <span>{notice.message}</span>
-    <button class="icon" onclick={() => (notice.message = "")} aria-label={s.dismiss}>
+    <button class="icon" onclick={() => (notice.message = "")} aria-label={s.dismiss} title={s.dismiss}>
       <Icon name="close" />
     </button>
   </div>

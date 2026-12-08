@@ -24,13 +24,11 @@
 </script>
 
 <div class="ecu">
-  <div class="tabs" role="tablist">
+  <nav class="tabs" aria-label={ecu.card.name}>
     {#each tabs as name (name)}
-      <button role="tab" aria-selected={tab === name} class:active={tab === name} onclick={() => (chosen = name)}>
-        {s.ecu[name]}
-      </button>
+      <button aria-current={tab === name} onclick={() => (chosen = name)}>{s.ecu[name]}</button>
     {/each}
-  </div>
+  </nav>
   {#if tab === "live"}
     <Live {ecu} {expert} />
   {:else if tab === "faults"}

@@ -1,10 +1,10 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { ask } from "@tauri-apps/plugin-dialog";
   import { api, type Card, type Definition, type EcuView, type Progress } from "./api";
   import Chooser from "./Chooser.svelte";
   import { explain } from "./glossary";
-  import { notice, report } from "./notice.svelte";
+  import Menu from "./Menu.svelte";
+  import { confirm, report, say } from "./notice.svelte";
   import { matchText, s } from "./strings";
 
   let {
@@ -20,7 +20,7 @@
     cards: Card[];
     /** Closest matches were searched for since the last scan. */
     searched: boolean;
-    onopen: (card: Card) => void;
+    onopen: (card: Card) => Promise<void>;
     /** An ECU opened from a chosen definition. */
     onopened: (ecu: EcuView) => void;
   } = $props();
@@ -28,18 +28,27 @@
   /** Choosing a definition: for this scanned ECU, or null for any; else false. */
   let choosing = $state<Card | null | false>(false);
 
+  async function open(card: Card) {
+    busy = "open";
+    await onopen(card);
+    busy = null;
+  }
+
   async function choose(definition: Definition) {
     choosing = false;
+    busy = "open";
     try {
       const chosen = await api.chooseDefinition(definition.href);
       cards = chosen.cards;
       onopened(chosen.ecu);
     } catch (error) {
       report(error);
+    } finally {
+      busy = null;
     }
   }
 
-  let busy = $state<"scan" | "search" | "load" | null>(null);
+  let busy = $state<"scan" | "search" | "open" | null>(null);
   /** Names of the saved cars. */
   let cars = $state<string[]>([]);
   /** The name being typed while saving the car, else null. */
@@ -89,7 +98,7 @@
     // stays, to search the rest.
     if (!(await run("search", api.findClosest)) || cancelled) return;
     searched = true;
-    if (!cards.some((card) => card.reads)) notice.message = s.vehicle.noneCloser;
+    if (!cards.some((card) => card.reads)) say(s.vehicle.noneCloser);
   }
 
   function cancel() {
@@ -102,10 +111,8 @@
   });
 
   /** Opens a saved car: its ECUs, without scanning. */
-  async function load(event: Event & { currentTarget: HTMLSelectElement }) {
-    const name = event.currentTarget.value;
-    event.currentTarget.value = "";
-    busy = "load";
+  async function load(name: string) {
+    busy = "open";
     try {
       const car = await api.loadCar(name);
       vehicle = car.vehicle;
@@ -124,13 +131,13 @@
     event.preventDefault();
     const name = naming?.trim();
     if (!name) return;
-    if (cars.includes(name) && !(await ask(s.vehicle.replace(name), { title: s.vehicle.save, kind: "warning" }))) {
+    if (cars.includes(name) && !(await confirm(s.vehicle.confirmReplace(name), s.vehicle.replace))) {
       return;
     }
     try {
       cars = await api.saveCar(name);
       naming = null;
-      notice.message = s.vehicle.saved(name);
+      say(s.vehicle.saved(name));
     } catch (error) {
       report(error);
     }
@@ -172,29 +179,36 @@
             use:focus
           />
           <button class="primary" disabled={!naming.trim()}>{s.vehicle.save}</button>
+          <button type="button" onclick={() => (naming = null)}>{s.cancel}</button>
         </form>
       {/if}
     {/if}
     {#if cars.length}
-      <select class="push" aria-label={s.vehicle.savedCars} onchange={load} disabled={!!busy}>
-        <option value="" selected disabled>{s.vehicle.openSaved}</option>
+      <Menu disabled={!!busy}>
+        {#snippet label()}{s.vehicle.openSaved}{/snippet}
         {#each cars as car (car)}
-          <option value={car}>{car}</option>
+          <button onclick={() => load(car)}>{car}</button>
         {/each}
-      </select>
+      </Menu>
     {/if}
   </div>
 
   {#if busy === "scan" || busy === "search"}
     <div class="progress">
-      <progress max={progress.total || 1} value={progress.done}></progress>
+      <progress
+        max={progress.total || 1}
+        value={progress.done}
+        aria-label={busy === "scan" ? s.vehicle.scan : s.vehicle.findClosest}
+      ></progress>
       <span class="muted">{counting[progress.unit](progress.done, progress.total)}</span>
       {#if busy === "search"}
         <button onclick={cancel} disabled={cancelled}>
-          {cancelled ? s.vehicle.cancelling : s.vehicle.cancel}
+          {cancelled ? s.vehicle.cancelling : s.cancel}
         </button>
       {/if}
     </div>
+  {:else if busy}
+    <p class="muted" role="status">{s.vehicle.opening}</p>
   {:else if cards.length}
     <p class="muted">{s.vehicle.found(cards.length)}</p>
   {:else}
@@ -206,7 +220,7 @@
       {@const meaning = explain(`${card.group} ${card.name}`)}
       <button
         class="card"
-        onclick={() => (card.matched === "unknown" ? (choosing = card) : onopen(card))}
+        onclick={() => (card.matched === "unknown" ? (choosing = card) : open(card))}
         disabled={!!busy}
       >
         <span class="title">{card.name}</span>

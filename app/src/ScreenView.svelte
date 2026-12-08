@@ -1,8 +1,8 @@
 <script lang="ts">
-  import { ask } from "@tauri-apps/plugin-dialog";
   import { SvelteMap } from "svelte/reactivity";
   import { api, type Field, type Rect, type RequestValues, type Screen } from "./api";
-  import { report } from "./notice.svelte";
+  import { confirm, report } from "./notice.svelte";
+  import Segmented from "./Segmented.svelte";
   import { s } from "./strings";
 
   let {
@@ -120,7 +120,7 @@
     const button = screen.buttons[index];
     // Most buttons carry an empty notice; ddt4all skips those too.
     for (const message of button.messages.filter((text) => text.trim())) {
-      if (!(await ask(message, { title: button.text, kind: "warning" }))) return;
+      if (!(await confirm(message, s.proceed, button.text))) return;
     }
     busy = true;
     try {
@@ -147,7 +147,7 @@
 
 {#snippet button(index: number, data?: string)}
   <!-- An empty box would be sent as zeros. -->
-  <button class="secondary" disabled={!expert || busy || (!!data && !inputs[data])} onclick={() => press(index)}>{screen.buttons[index].text}</button>
+  <button disabled={!expert || busy || (!!data && !inputs[data])} onclick={() => press(index)}>{screen.buttons[index].text}</button>
 {/snippet}
 
 <div class="screen">
@@ -158,14 +158,11 @@
     </div>
     <div class="row">
       {#if screen.displays.length}
-        <button class="secondary" class:recording={recording !== null} onclick={onrecord}>
+        <button class:recording={recording !== null} onclick={onrecord}>
           {recording === null ? s.live.record : s.live.stopRecording(recording)}
         </button>
       {/if}
-      <div class="segmented" role="group">
-        <button class:active={mode === "list"} onclick={() => (mode = "list")}>{s.live.list}</button>
-        <button class:active={mode === "layout"} onclick={() => (mode = "layout")}>{s.live.layout}</button>
-      </div>
+      <Segmented label={s.live.view} options={{ list: s.live.list, layout: s.live.layout }} bind:value={mode} />
     </div>
   </div>
   {#if !expert && (screen.inputs.length || screen.buttons.length)}
@@ -178,15 +175,13 @@
         <span class="name">{row.data}</span>
         {#if row.read}
           <span class="read" class:missing={value(row.read) === null} title={problem(row.read)}>{shown(row.read)}</span>
-        {:else}
-          <span></span>
         {/if}
-        <span class="write">
-          {#if expert && row.write}
+        {#if expert && row.write}
+          <span class="write">
             {@render input(row.write)}
             {#if row.button !== undefined}{@render button(row.button, row.data)}{/if}
-          {/if}
-        </span>
+          </span>
+        {/if}
       {/each}
     </div>
     {#if expert && list.others.length}
@@ -228,7 +223,6 @@
           {/each}
           {#each screen.buttons as button, index (index)}
             <button
-              class="secondary"
               style="{box(button.rect)};font-size:{fontSize(button.font.size)}"
               disabled={!expert || busy}
               onclick={() => press(index)}>{button.text}</button

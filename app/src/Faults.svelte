@@ -1,13 +1,12 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { ask } from "@tauri-apps/plugin-dialog";
   import { api, type Fault } from "./api";
-  import { report } from "./notice.svelte";
+  import { confirm, report } from "./notice.svelte";
   import { s } from "./strings";
-  import Icon from "./Icon.svelte";
 
+  /** Null when they couldn't be read, which mustn't pass for no faults. */
   let faults = $state<Fault[] | null>(null);
-  let busy = $state(false);
+  let busy = $state(true);
 
   // The field naming the faulty part leads; ECU files call it differently.
   function title(fault: Fault) {
@@ -21,14 +20,14 @@
       faults = await api.readFaults();
     } catch (error) {
       report(error);
-      faults = [];
+      faults = null;
     } finally {
       busy = false;
     }
   }
 
   async function clear() {
-    if (!(await ask(s.faults.confirmClear, { title: s.faults.clear, kind: "warning" }))) return;
+    if (!(await confirm(s.faults.confirmClear, s.faults.clear))) return;
     busy = true;
     try {
       await api.clearFaults();
@@ -43,11 +42,17 @@
 
 <section class="faults">
   <div class="toolbar">
-    <h2>{faults === null ? s.faults.reading : faults.length ? s.faults.count(faults.length) : s.faults.none}</h2>
+    <h2 aria-live="polite">
+      {#if busy}
+        {s.faults.reading}
+      {:else if faults === null}
+        {s.faults.failed}
+      {:else}
+        {faults.length ? s.faults.count(faults.length) : s.faults.none}
+      {/if}
+    </h2>
     <span class="grow"></span>
-    <button class="icon" onclick={read} disabled={busy} aria-label={s.faults.refresh} title={s.faults.refresh}>
-      <Icon name="refresh" />
-    </button>
+    <button onclick={read} disabled={busy}>{s.faults.refresh}</button>
     <button class="danger" onclick={clear} disabled={busy || !faults?.length}>{s.faults.clear}</button>
   </div>
   {#each faults ?? [] as fault, i (i)}
