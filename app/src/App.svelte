@@ -30,6 +30,9 @@
   /** Diagnostics checks the ECUs a scan matched. */
   const diagnosable = $derived(view !== "connect" && cards.some((card) => card.matched !== "unknown"));
 
+  /** The page Back leaves; the first pages have none. */
+  const page = $derived(view === "ecu" ? ecu?.card.name : view === "diagnostics" && (system?.name ?? s.diagnostics.title));
+
   // Each page starts at its top.
   $effect(() => {
     void [view, system];
@@ -75,15 +78,9 @@
 </script>
 
 <header class="bar">
-  {#if view !== "connect"}
-    <button class="quiet" onclick={back}>
-      <Icon name="back" />{view === "vehicle" ? s.disconnect : s.back}
-    </button>
-  {/if}
   <span class="brand">diagally</span>
   <nav class="menus">
     <button
-      class="quiet"
       aria-current={view === "diagnostics"}
       onclick={diagnose}
       disabled={!diagnosable}
@@ -91,7 +88,7 @@
     >
       <Icon name="diagnostics" />{s.diagnostics.title}
     </button>
-    <Menu quiet>
+    <Menu>
       {#snippet label()}<Icon name="tools" />{s.utilities.title}{/snippet}
       {#each bySection(menu) as [group, items] (group)}
         <div role="group" aria-label={group || undefined}>
@@ -102,23 +99,25 @@
         </div>
       {/each}
     </Menu>
-    <button class="quiet" onclick={() => (showSettings = true)}>
+    <button onclick={() => (showSettings = true)}>
       <Icon name="settings" />{s.settings}
     </button>
   </nav>
-  <span class="crumbs">
-    {#if view !== "connect"}
-      <span>{adapter}</span>
-      {#if view === "ecu" && ecu}
-        <span>{ecu.card.name}</span>
-      {:else if view === "diagnostics"}
-        <span>{s.diagnostics.title}</span>
-        {#if system}<span>{system.name}</span>{/if}
-      {/if}
-    {/if}
-  </span>
+  {#if page}
+    <div class="page">
+      <button onclick={back}><Icon name="back" />{s.back}</button>
+      <strong title={page}>{page}</strong>
+    </div>
+  {/if}
+  <span class="grow"></span>
   {#if expert}
     <span class="tag warn">{s.settingsPanel.expert}</span>
+  {/if}
+  {#if view !== "connect"}
+    <span class="connection" title={adapter}>{s.connectedTo(adapter)}</span>
+  {/if}
+  {#if view === "vehicle"}
+    <button onclick={back}>{s.disconnect}</button>
   {/if}
 </header>
 

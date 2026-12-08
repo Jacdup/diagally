@@ -102,8 +102,50 @@ h3 {
 .menus {
   display: flex;
   align-items: center;
-  gap: 0.25rem;
-  margin: 0 0.5rem;
+  gap: 0.5rem;
+}
+
+/* A line between the bar's groups: the app's name, its menus, the open page. */
+.menus,
+.page {
+  margin-left: 0.5rem;
+  padding-left: 1rem;
+  border-left: 1px solid var(--border);
+}
+
+.menus [aria-current="true"] {
+  background: var(--selected);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.page {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.page strong,
+.connection {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.page strong {
+  font-weight: 600;
+}
+
+.connection {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.bar .tag {
+  flex: none;
 }
 
 .menu {
@@ -155,33 +197,14 @@ h3 {
   right: 0;
 }
 
-.crumbs {
-  flex: 1;
-  display: flex;
-  min-width: 0;
-  color: var(--muted);
-  white-space: nowrap;
-}
-
-.crumbs span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.crumbs span + span::before {
-  content: "/";
-  margin: 0 0.4rem;
-  opacity: 0.6;
-}
-
 main {
   flex: 1;
   overflow: auto;
   padding: 1.25rem;
 }
 
-/* Controls. A plain button has an edge; .primary is a page's main step, .danger
-   changes the car, and .quiet is for the top bar, where an icon marks the button. */
+/* Controls. A button has an edge, also in the top bar, where text without one is
+   only text. .primary is a page's main step; .danger changes the car. */
 button {
   font: inherit;
   border-radius: var(--radius);
@@ -192,7 +215,6 @@ button {
   background: var(--surface);
 }
 
-.quiet,
 .icon,
 .tabs button,
 .screens button,
@@ -246,18 +268,12 @@ summary:focus-visible,
   font-weight: 600;
 }
 
-.quiet {
+button:has(> svg) {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 0.4rem;
-  padding: 0.4rem 0.6rem;
   white-space: nowrap;
-}
-
-.quiet[aria-current="true"] {
-  background: var(--selected);
-  color: var(--accent);
-  font-weight: 600;
 }
 
 /* Opens a menu. */
@@ -285,8 +301,6 @@ summary:focus-visible,
 }
 
 .icon {
-  display: inline-grid;
-  place-items: center;
   padding: 0.35rem;
 }
 
@@ -1031,6 +1045,28 @@ dialog form {
   overflow-wrap: anywhere;
 }
 
+/* A window short of room: the page's name comes before the adapter's, and a
+   value's write box goes under it. */
+@media (max-width: 960px) {
+  .page ~ .connection {
+    display: none;
+  }
+
+  .rows {
+    grid-template-columns: minmax(0, 1fr) fit-content(50%);
+  }
+
+  .rows .write {
+    grid-column: 1 / -1;
+  }
+
+  .rows .write select,
+  .rows .write input {
+    flex: 1;
+    min-width: 0;
+  }
+}
+
 /* A phone, or a narrow window */
 @media (max-width: 700px) {
   /* The menus go to the bottom, in thumb's reach; the top says where you are. */
@@ -1039,6 +1075,7 @@ dialog form {
     inset: auto 0 0;
     z-index: 20;
     margin: 0;
+    border-left: none;
     padding: 0.25rem 0.5rem calc(0.25rem + env(safe-area-inset-bottom));
     background: var(--surface);
     border-top: 1px solid var(--border);
@@ -1048,8 +1085,10 @@ dialog form {
     flex: 1;
   }
 
-  .menus .quiet {
+  .menus button:has(> svg) {
     width: 100%;
+    padding: 0;
+    border-color: transparent;
     height: 3.25rem;
     flex-direction: column;
     justify-content: center;
@@ -1078,18 +1117,18 @@ dialog form {
     bottom: calc(4.5rem + env(safe-area-inset-bottom));
   }
 
-  .brand:has(~ .crumbs > span),
-  .crumbs span:not(:last-child) {
+  .brand:has(~ .connection) {
     display: none;
   }
 
-  .crumbs span:last-child {
-    color: var(--text);
-    font-weight: 600;
+  .page {
+    margin: 0;
+    padding: 0;
+    border: none;
   }
 
-  .crumbs span + span::before {
-    content: none;
+  .connection {
+    order: -1;
   }
 
   .panel.narrow {
@@ -1146,20 +1185,6 @@ dialog form {
   .screen-head {
     flex-wrap: wrap;
     gap: 0.5rem;
-  }
-
-  .rows {
-    grid-template-columns: minmax(0, 1fr) fit-content(50%);
-  }
-
-  .rows .write {
-    grid-column: 1 / -1;
-  }
-
-  .rows .write select,
-  .rows .write input {
-    flex: 1;
-    min-width: 0;
   }
 
   .list,

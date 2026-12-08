@@ -4,10 +4,9 @@
   /** A button opening a list of buttons. */
   let {
     label,
-    quiet = false,
     disabled = false,
     children,
-  }: { label: Snippet; quiet?: boolean; disabled?: boolean; children: Snippet } = $props();
+  }: { label: Snippet; disabled?: boolean; children: Snippet } = $props();
 
   let open = $state(false);
   let menu: HTMLElement;
@@ -26,7 +25,7 @@
 />
 
 <div class="menu" bind:this={menu}>
-  <button class={["drop", { quiet }]} bind:this={toggle} aria-expanded={open} {disabled} onclick={() => (open = !open)}>
+  <button class="drop" bind:this={toggle} aria-expanded={open} {disabled} onclick={() => (open = !open)}>
     {@render label()}
   </button>
   {#if open}<div class="menu-list">{@render children()}</div>{/if}

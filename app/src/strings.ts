@@ -13,6 +13,7 @@ const en = {
   proceed: "Continue",
   close: "Close",
   disconnect: "Disconnect",
+  connectedTo: (adapter: string) => `Connected to ${adapter}`,
   connect: {
     title: "Connect your adapter",
     hint: "Plug in the adapter and switch the ignition on.",
@@ -54,8 +55,8 @@ const en = {
     noneCloser: "No better match found.",
     exact: "Identified",
     tested: "Matched by testing",
-    chosen: "Chosen by hand",
-    choose: "Choose ECU by hand",
+    chosen: "Manually selected",
+    choose: "Choose ECU manually",
     closest: "Closest match",
     closestReads: ([answered, total]: [number, number]) =>
       `Closest match: ${answered} of ${total} reads`,
