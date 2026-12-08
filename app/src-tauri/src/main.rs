@@ -25,7 +25,7 @@ use diag::doip::{self, Doip};
 use diag::elm::{self, Elm, SessionLog};
 use diag::session::{self, Adapter, Error, Found, RequestValues, ScreenLog, Session, Stage};
 use diag::sim::Simulator;
-use diag::transport::{self, SerialPortType, Transport};
+use diag::transport::{self, SerialPortType};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -254,13 +254,6 @@ fn session_log(app: &AppHandle) -> Option<SessionLog> {
     log_dir(app).and_then(|dir| SessionLog::in_dir(&dir).ok())
 }
 
-fn logged<T: Transport>(mut elm: Elm<T>, app: &AppHandle) -> Elm<T> {
-    if let Some(log) = session_log(app) {
-        elm.log_to(log);
-    }
-    elm
-}
-
 /// Opens `adapter` (a serial port, "<ip>:<port>", or the simulator of `database`),
 /// returning it and its identity. Port 13400 is a car's DoIP gateway.
 fn open_adapter(
@@ -284,11 +277,11 @@ fn open_adapter(
         return Ok((Box::new(car), identity));
     }
     if adapter.contains(':') {
-        let elm = logged(Elm::open_tcp(adapter).map_err(text)?, app);
+        let elm = Elm::open_tcp(adapter, session_log(app)).map_err(text)?;
         let identity = elm.identity().to_owned();
         Ok((Box::new(elm), identity))
     } else {
-        let elm = logged(Elm::open_serial(adapter, BAUD_RATE).map_err(text)?, app);
+        let elm = Elm::open_serial(adapter, BAUD_RATE, session_log(app)).map_err(text)?;
         let identity = elm.identity().to_owned();
         Ok((Box::new(elm), identity))
     }

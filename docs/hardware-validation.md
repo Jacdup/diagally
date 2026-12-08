@@ -36,6 +36,10 @@ Don't write values in Expert mode during this run.
 
 If the car has an ECU on K-line, scan, then do steps 3, 5 and 7 on that ECU. diagally's K-line connect sequence has never run on hardware, so its logs matter most, especially if it fails.
 
+### CAN at 250 kbit/s
+
+A Laguna II, Vel Satis or Espace IV may have its CAN bus at 250 kbit/s, which diagally finds by itself. Scan with diagally as usual, and with ddt4all on "CAN Line 1@250K". Look in `elm_ddt.txt` for `AT SP 8` soon after the first `CAN ERROR`.
+
 ### OBDLink and other STN adapters
 
 diagally drives these differently: the adapter's chip does the multi-frame work. With one, step 1 shows the device and chip, for example "OBDLink SX r4.2 (STN1110 v4.2.0)", and step 5 reads the full fault list rather than the filtered one. Do every step, and send the logs back even if all pass: nothing STN-specific has run on a real chip yet.

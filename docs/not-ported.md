@@ -50,9 +50,7 @@ Not ported:
   - diagally uses one setting for every adapter: 8N1, no flow control.
 - **Reply-count cache:** ddt4all can append the expected number of reply frames to a request, so the adapter answers without waiting out its timeout (`l1_cache`). It is off by default (`opt_n1c`).
 - **CAN timeout option:** `cantimeout` sends `AT ST`. diagally keeps `AT ST FF`, the most an ELM327 waits (1.02 s), as ddt4all does by default. ddt4all's 1500 ms while clearing faults (`param_widget.py` `clearDTC`) comes to the same `FF`.
-- **Logging:** diagally writes `elm_ddt.txt`, `ecu_ddt.txt` and `screens.txt` in ddt4all's formats, with UTC times, and not in the demo, as ddt4all. It leaves out:
-  - adapter init (`ATZ`, `ATI`), which runs before the log is attached
-  - the `Connect to: [<ECU>]` markers, so `tools/elm_traces.py` cuts no scan cases from diagally's logs
+- **Logging:** diagally writes `elm_ddt.txt`, `ecu_ddt.txt` and `screens.txt` in ddt4all's formats, with UTC times, and not in the demo, as ddt4all. It leaves out the `Connect to: [<ECU>]` markers, so `tools/elm_traces.py` cuts no scan cases from diagally's logs
 - **Error counters:** frame errors, `BUFFER FULL`, `?`, `NO DATA`, timeouts, RX and CAN errors. diagally only uses frame errors and `BUFFER FULL`, to switch to manual flow control.
 - **Custom USB-CAN device** (`core/usbdevice`).
 - **DoIP settings:** the gateway's address, port and timeout. diagally finds cars itself. Also the entity status and power mode requests, which ddt4all defines but doesn't send, and TLS connections.

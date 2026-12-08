@@ -161,8 +161,13 @@ pub struct Elm<T> {
 
 impl Elm<Link<Box<dyn SerialPort>>> {
     /// Opens an ELM327 on a serial port (USB, or a Bluetooth adapter's serial
-    /// port), trying `baud_rate` first and then the usual adapter speeds.
-    pub fn open_serial(path: &str, baud_rate: u32) -> Result<Self, Error> {
+    /// port), trying `baud_rate` first and then the usual adapter speeds. Records
+    /// it all in `log`.
+    pub fn open_serial(
+        path: &str,
+        baud_rate: u32,
+        mut log: Option<SessionLog>,
+    ) -> Result<Self, Error> {
         let rates =
             std::iter::once(baud_rate).chain(BAUD_RATES.into_iter().filter(|&r| r != baud_rate));
         let mut last_error = None;
@@ -174,7 +179,10 @@ impl Elm<Link<Box<dyn SerialPort>>> {
             } else {
                 PROBE_TIMEOUT
             };
-            match Self::init_within(link, timeout) {
+            if let Some(log) = &mut log {
+                log.mark(&format!("Open at {rate} baud"));
+            }
+            match Self::init_within(link, timeout, &mut log) {
                 Err(e @ Error::NotElm(_)) => last_error = Some(e),
                 Ok(mut elm) => {
                     elm.detect_stn()?;
@@ -188,9 +196,10 @@ impl Elm<Link<Box<dyn SerialPort>>> {
 }
 
 impl Elm<Link<Tcp>> {
-    /// Opens a WiFi ELM327, usually at 192.168.0.10:35000.
-    pub fn open_tcp(address: &str) -> Result<Self, Error> {
-        let mut elm = Self::init(transport::open_tcp(address)?)?;
+    /// Opens a WiFi ELM327, usually at 192.168.0.10:35000. Records it all in `log`.
+    pub fn open_tcp(address: &str, mut log: Option<SessionLog>) -> Result<Self, Error> {
+        let link = transport::open_tcp(address)?;
+        let mut elm = Self::init_within(link, PROMPT_TIMEOUT, &mut log)?;
         elm.detect_stn()?;
         Ok(elm)
     }
@@ -199,20 +208,35 @@ impl Elm<Link<Tcp>> {
 impl<T: Transport> Elm<T> {
     /// Resets and identifies the adapter.
     pub fn init(transport: T) -> Result<Self, Error> {
-        Self::init_within(transport, PROMPT_TIMEOUT)
+        Self::init_within(transport, PROMPT_TIMEOUT, &mut None)
     }
 
-    fn init_within(transport: T, timeout: Duration) -> Result<Self, Error> {
+    /// Takes `log`, unless it fails.
+    fn init_within(
+        transport: T,
+        timeout: Duration,
+        log: &mut Option<SessionLog>,
+    ) -> Result<Self, Error> {
         let mut elm = Self::new(transport);
+        elm.log = log.take();
+        if let Err(e) = elm.identify(timeout) {
+            *log = elm.log;
+            return Err(e);
+        }
+        Ok(elm)
+    }
+
+    fn identify(&mut self, timeout: Duration) -> Result<(), Error> {
         // Collect whatever an earlier session left unread; the next write drops it.
-        elm.transport.read_until(b'>', Duration::from_millis(500))?;
-        let reset = elm.raw_within("ATZ", timeout)?;
-        let version = elm.raw_within("ATI", timeout)?;
-        let identity = match elm_line(&version, "ATI").or_else(|| elm_line(&reset, "ATZ")) {
+        self.transport
+            .read_until(b'>', Duration::from_millis(500))?;
+        let reset = self.raw_within("ATZ", timeout)?;
+        let version = self.raw_within("ATI", timeout)?;
+        self.identity = match elm_line(&version, "ATI").or_else(|| elm_line(&reset, "ATZ")) {
             Some(identity) => identity,
             // Some clones only name themselves here.
             None => {
-                let description = elm.raw_within("AT@1", timeout)?;
+                let description = self.raw_within("AT@1", timeout)?;
                 elm_line(&description, "AT@1").ok_or_else(|| {
                     let said = [(&reset, "ATZ"), (&version, "ATI"), (&description, "AT@1")]
                         .into_iter()
@@ -222,8 +246,7 @@ impl<T: Transport> Elm<T> {
                 })?
             }
         };
-        elm.identity = identity;
-        Ok(elm)
+        Ok(())
     }
 
     fn new(transport: T) -> Self {
@@ -245,11 +268,6 @@ impl<T: Transport> Elm<T> {
             changed: false,
             log: None,
         }
-    }
-
-    /// Records the session from here on, in ddt4all's log formats.
-    pub fn log_to(&mut self, log: SessionLog) {
-        self.log = Some(log);
     }
 
     /// Sends a line to the adapter as typed, such as "AT SH 69F", and returns
@@ -1093,6 +1111,21 @@ mod tests {
     }
 
     #[test]
+    fn logs_adapters_that_fail_to_start() {
+        let init = |answer: &str, log: &mut Option<SessionLog>| {
+            let script = ["ATZ", "ATI", "AT@1"].map(|command| says(command, &[answer]));
+            Elm::init_within(ScriptedTransport::new(&script), PROBE_TIMEOUT, log)
+        };
+        let exchanges = log::tests::Captured::default();
+        let mut log = Some(SessionLog::new(exchanges.clone(), std::io::sink()));
+        assert!(init("?", &mut log).is_err());
+        // The log goes on with the next try.
+        assert!(init("ELM327 v1.5", &mut log).unwrap().log.is_some());
+        let text = exchanges.text();
+        assert_eq!(text.matches("] Request: ATZ").count(), 2, "{text}");
+    }
+
+    #[test]
     fn identifies_a_clone_by_its_description() {
         let script = vec![
             says("ATZ", &[]),
@@ -1284,7 +1317,7 @@ mod tests {
             log::tests::Captured::default(),
             log::tests::Captured::default(),
         );
-        elm.log_to(SessionLog::new(exchanges.clone(), requests.clone()));
+        elm.log = Some(SessionLog::new(exchanges.clone(), requests.clone()));
         elm.request(&[0x22, 0x20, 0x01]).unwrap();
         elm.request(&[0x21, 0xA0]).unwrap_err();
 
@@ -1923,7 +1956,7 @@ mod tests {
                 connection.write_all(answer.as_bytes()).unwrap();
             }
         });
-        let elm = Elm::open_tcp(&address).unwrap();
+        let elm = Elm::open_tcp(&address, None).unwrap();
         assert_eq!(elm.identity(), "ELM327 v2.1");
         adapter.join().unwrap();
     }
@@ -1931,7 +1964,7 @@ mod tests {
     #[test]
     fn missing_serial_port_fails_at_once() {
         let started = Instant::now();
-        let result = Elm::open_serial("diagally-no-such-port", 38400);
+        let result = Elm::open_serial("diagally-no-such-port", 38400, None);
         assert!(matches!(result, Err(Error::Io(_))));
         assert!(started.elapsed() < Duration::from_secs(1));
     }
