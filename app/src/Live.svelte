@@ -1,7 +1,7 @@
 <script lang="ts">
   import { save } from "@tauri-apps/plugin-dialog";
   import { api, type EcuView, type RequestValues } from "./api";
-  import { notice, report } from "./notice.svelte";
+  import { report, say } from "./notice.svelte";
   import { explain, meanings } from "./glossary";
   import { s } from "./strings";
   import ScreenView from "./ScreenView.svelte";
@@ -19,6 +19,17 @@
     const fields = [...(screen?.displays ?? []), ...(screen?.inputs ?? [])].map((field) => field.data);
     return [name, ...fields].some((text) => text.toLowerCase().includes(search.trim().toLowerCase()));
   }
+  /** The categories with the screens listed. Values on no screen ("…") run to thousands: only searches list them. */
+  const listed = $derived(
+    categories
+      .map(([category, all]) => {
+        const screens = search.trim() ? all.filter(found).slice(0, 200) : category.startsWith("…") ? [] : all;
+        return [category, screens] as const;
+      })
+      .filter(([, screens]) => screens.length),
+  );
+  /** In a narrow window, which shows the list or the screen: the list. */
+  let browsing = $state(false);
   let values = $state<Record<string, RequestValues>>({});
   /** The open screen's recording to a CSV file, and its readings so far. */
   let recording = $state<{ path: string; readings: number } | null>(null);
@@ -90,12 +101,18 @@
     }
   }
 
+  function show(screen: string) {
+    current = screen;
+    browsing = false;
+    document.querySelector("main")?.scrollTo(0, 0);
+  }
+
   async function stop() {
     const done = recording;
     if (!done) return;
     recording = null;
     try {
-      notice.message = s.live.recorded(await api.stopRecording(), done.path);
+      say(s.live.recorded(await api.stopRecording(), done.path));
     } catch (error) {
       report(error);
     }
@@ -110,20 +127,19 @@
 {#if !ecu.layout || categories.length === 0}
   <p class="muted">{s.live.noScreens}</p>
 {:else}
-  <div class="live">
+  <div class="live" class:browsing>
+    <button class="browse" onclick={() => (browsing = true)}>{s.live.screens}</button>
     <nav class="screens" aria-label={s.live.screens}>
       <input type="search" bind:value={search} placeholder={s.live.search} aria-label={s.live.search} />
-      {#each categories as [category, all] (category)}
-        <!-- Values on no screen ("…") run to thousands: only searches list them. -->
-        {@const screens = search.trim() ? all.filter(found).slice(0, 200) : category.startsWith("…") ? [] : all}
-        {#if screens.length}
+      {#each listed as [category, screens] (category)}
         <details open>
           <summary>{category}{@render caption(category)}</summary>
           {#each screens as name, i (i)}
-            <button class:active={name === current} onclick={() => (current = name)}>{name}{@render caption(name)}</button>
+            <button aria-current={name === current} onclick={() => show(name)}>{name}{@render caption(name)}</button>
           {/each}
         </details>
-        {/if}
+      {:else}
+        <p class="muted small" role="status">{s.live.noneFound}</p>
       {/each}
     </nav>
     {#if ecu.layout.screens[current]}

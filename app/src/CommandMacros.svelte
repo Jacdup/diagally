@@ -64,10 +64,10 @@
 </script>
 
 <div class="row">
-  <button class="secondary" onclick={choose} disabled={running}>{s.utilities.open}</button>
-  <span class="grow muted small file" title={file}>{file ? name(file) : ""}</span>
+  <button onclick={choose} disabled={running}>{s.utilities.open}</button>
+  <span class="grow muted small file" title={file}>{file ? name(file) : s.utilities.noMacro}</span>
   {#if running}
-    <button class="secondary" onclick={() => api.stopMacro().catch(report)}>{s.utilities.stop}</button>
+    <button onclick={() => api.stopMacro().catch(report)}>{s.utilities.stop}</button>
   {:else}
     <button class="primary" onclick={run} disabled={!file}>{s.utilities.run}</button>
   {/if}
@@ -76,6 +76,6 @@
 {#if running}
   <form class="row" onsubmit={send}>
     <input bind:value={key} maxlength="8" placeholder={s.utilities.key} aria-label={s.utilities.key} use:focus />
-    <button class="secondary" disabled={!key}>{s.utilities.sendKey}</button>
+    <button disabled={!key}>{s.utilities.sendKey}</button>
   </form>
 {/if}

@@ -6,6 +6,7 @@
   import Diagnostics from "./Diagnostics.svelte";
   import Ecu from "./Ecu.svelte";
   import Icon from "./Icon.svelte";
+  import Menu from "./Menu.svelte";
   import Settings from "./Settings.svelte";
   import SystemCheck from "./SystemCheck.svelte";
   import Toast from "./Toast.svelte";
@@ -23,21 +24,22 @@
   let system = $state.raw<System | null>(null);
   let expert = $state(false);
   let showSettings = $state(false);
-  let showUtilities = $state(false);
+  let main: HTMLElement;
   let menu = $state.raw(utilities);
   allUtilities().then((all) => (menu = all), report);
   /** Diagnostics checks the ECUs a scan matched. */
   const diagnosable = $derived(view !== "connect" && cards.some((card) => card.matched !== "unknown"));
 
+  // Each page starts at its top.
+  $effect(() => {
+    void [view, system];
+    main.scrollTo(0, 0);
+  });
+
   function diagnose() {
     ecu = null;
     system = null;
     view = "diagnostics";
-  }
-
-  /** Closes the Utilities menu on a click elsewhere. */
-  function outside(event: MouseEvent) {
-    if (!(event.target as Element).closest(".menu")) showUtilities = false;
   }
 
   function connected(identity: string, list: [string, string][], last: string) {
@@ -72,74 +74,55 @@
   }
 </script>
 
-<svelte:window
-  onclick={outside}
-  onkeydown={(event) => event.key === "Escape" && (showUtilities = false)}
-/>
-
 <header class="bar">
   {#if view !== "connect"}
-    <button class="icon" onclick={back} aria-label={s.back} title={s.back}>
-      <Icon name="back" />
+    <button class="quiet" onclick={back}>
+      <Icon name="back" />{view === "vehicle" ? s.disconnect : s.back}
     </button>
   {/if}
   <span class="brand">diagally</span>
   <nav class="menus">
-    <button class:active={view === "diagnostics"} onclick={diagnose} disabled={!diagnosable}>
-      {s.diagnostics.title}
+    <button
+      class="quiet"
+      aria-current={view === "diagnostics"}
+      onclick={diagnose}
+      disabled={!diagnosable}
+      title={diagnosable ? undefined : s.diagnostics.scanFirst}
+    >
+      <Icon name="diagnostics" />{s.diagnostics.title}
     </button>
-    <div class="menu">
-      <button
-        class="icon"
-        aria-haspopup="menu"
-        aria-expanded={showUtilities}
-        aria-label={s.utilities.title}
-        title={s.utilities.title}
-        onclick={() => (showUtilities = !showUtilities)}
-      >
-        <Icon name="tools" />
-      </button>
-      {#if showUtilities}
-        <div class="menu-list" role="menu">
-          {#each bySection(menu) as [group, items] (group)}
-            <div role="group" aria-label={group || undefined}>
-              {#if group}<span class="menu-group" aria-hidden="true">{group}</span>{/if}
-              {#each items as utility (utility.id)}
-                <button
-                  role="menuitem"
-                  onclick={() => {
-                    showUtilities = false;
-                    openUtility(utility).catch(report);
-                  }}>{utility.name}</button
-                >
-              {/each}
-            </div>
+    <Menu quiet>
+      {#snippet label()}<Icon name="tools" />{s.utilities.title}{/snippet}
+      {#each bySection(menu) as [group, items] (group)}
+        <div role="group" aria-label={group || undefined}>
+          {#if group}<span class="menu-group" aria-hidden="true">{group}</span>{/if}
+          {#each items as utility (utility.id)}
+            <button onclick={() => openUtility(utility).catch(report)}>{utility.name}</button>
           {/each}
         </div>
-      {/if}
-    </div>
+      {/each}
+    </Menu>
+    <button class="quiet" onclick={() => (showSettings = true)}>
+      <Icon name="settings" />{s.settings}
+    </button>
   </nav>
-  {#if view !== "connect"}
-    <span class="crumbs">
+  <span class="crumbs">
+    {#if view !== "connect"}
       <span>{adapter}</span>
       {#if view === "ecu" && ecu}
-        <span class="sep">/</span><span>{ecu.card.name}</span>
+        <span>{ecu.card.name}</span>
       {:else if view === "diagnostics"}
-        <span class="sep">/</span><span>{s.diagnostics.title}</span>
-        {#if system}<span class="sep">/</span><span>{system.name}</span>{/if}
+        <span>{s.diagnostics.title}</span>
+        {#if system}<span>{system.name}</span>{/if}
       {/if}
-    </span>
-  {/if}
-  <span class="grow"></span>
+    {/if}
+  </span>
   {#if expert}
     <span class="tag warn">{s.settingsPanel.expert}</span>
   {/if}
-  <button class="icon" onclick={() => (showSettings = true)} aria-label={s.settings} title={s.settings}>
-    <Icon name="settings" />
-  </button>
 </header>
 
-<main>
+<main bind:this={main}>
   {#if view === "connect"}
     <Connect onconnected={connected} />
   {:else if view === "vehicle"}

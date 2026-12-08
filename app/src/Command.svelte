@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { ask } from "@tauri-apps/plugin-dialog";
   import { api } from "./api";
+  import { confirm } from "./notice.svelte";
   import { s } from "./strings";
 
   let { ecu }: { ecu: string } = $props();
@@ -21,7 +21,7 @@
     if (invalid) return;
     const request = digits.match(/../g)!.join(" ");
     const changes = !READS.includes(request.slice(0, 2));
-    if (changes && !(await ask(s.command.confirm(request, ecu), { title: s.command.confirmTitle, kind: "warning" }))) {
+    if (changes && !(await confirm(s.command.confirm(request, ecu), s.command.send, s.command.confirmTitle))) {
       return;
     }
     busy = true;
@@ -37,19 +37,24 @@
 </script>
 
 <section class="command">
-  <form class="row" onsubmit={send}>
-    <input
-      class="hex"
-      bind:value={typed}
-      aria-label={s.command.request}
-      aria-invalid={invalid}
-      placeholder={s.command.placeholder}
-      spellcheck="false"
-      autocomplete="off"
-    />
-    <button class="primary" disabled={busy || !typed.trim()}>{s.command.send}</button>
+  <form class="field" onsubmit={send}>
+    <label for="request">{s.command.request}</label>
+    <div class="row">
+      <input
+        id="request"
+        class="hex"
+        bind:value={typed}
+        aria-invalid={invalid}
+        aria-describedby="request-problem"
+        placeholder={s.command.placeholder}
+        spellcheck="false"
+        autocapitalize="characters"
+        autocomplete="off"
+      />
+      <button class="primary" disabled={busy || !typed.trim()}>{s.command.send}</button>
+    </div>
+    <p id="request-problem" class="problem small" role="status">{invalid ? s.command.invalid : ""}</p>
   </form>
-  {#if invalid}<p class="problem small">{s.command.invalid}</p>{/if}
   <ol class="sent">
     {#each sent as entry, i (sent.length - i)}
       <li>
