@@ -128,7 +128,7 @@ impl<R: Read + Seek> Adapter for Simulator<R> {
         address: &str,
         _: &str,
         _: &str,
-        _: CanBitRate,
+        _: Option<CanBitRate>,
     ) -> Result<(), elm::Error> {
         self.target = Some((Protocol::Can, address.to_ascii_uppercase()));
         Ok(())
@@ -466,9 +466,7 @@ mod tests {
     #[test]
     fn answers_as_definitions_without_screens_where_none_has_any() {
         let mut simulator = Simulator::new(zip(&[("db.json", SHARED)]));
-        simulator
-            .connect_can("04", "", "", CanBitRate::Kbps500)
-            .unwrap();
+        simulator.connect_can("04", "", "", None).unwrap();
         simulator.request(&[0x10, 0x03]).unwrap();
         assert_eq!(simulator.hrefs[&(Protocol::Can, "04".into())], "A_EPS.json");
     }
@@ -508,9 +506,7 @@ mod tests {
     fn unknown_ecus_stay_silent() {
         let mut simulator = Simulator::new(database());
         // Address 01 (ABS) has no ECU in the database.
-        simulator
-            .connect_can("01", "740", "760", CanBitRate::Kbps500)
-            .unwrap();
+        simulator.connect_can("01", "740", "760", None).unwrap();
         assert!(matches!(
             simulator.request(&[0x10, 0x03]),
             Err(elm::Error::Adapter(_))

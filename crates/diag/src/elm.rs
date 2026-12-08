@@ -30,6 +30,9 @@ const PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
 const KEEP_ALIVE: Duration = Duration::from_secs(4);
 /// Longest an ECU may stay silent after "response pending" (UDS P2* server).
 const PENDING_TIMEOUT: Duration = Duration::from_secs(5);
+/// How soon the car's CAN speed may be looked for again, so that scanning a car
+/// without CAN isn't slowed down at every address.
+const LOOK_AGAIN: Duration = Duration::from_secs(10);
 /// How long a bus listener waits for a frame before it may stop.
 const SNIFF_POLL: Duration = Duration::from_millis(100);
 /// Tester present that wants no reply: sent to keep the adapter listening.
@@ -91,6 +94,15 @@ pub enum CanBitRate {
     Kbps250,
 }
 
+impl CanBitRate {
+    fn other(self) -> Self {
+        match self {
+            Self::Kbps500 => Self::Kbps250,
+            Self::Kbps250 => Self::Kbps500,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KLineInit {
     /// KWP2000 fast init.
@@ -107,7 +119,8 @@ enum Bus {
     Can {
         request_id: String,
         response_id: String,
-        rate: CanBitRate,
+        /// `None` for the car's own, `Elm::car_rate`.
+        rate: Option<CanBitRate>,
     },
     KLine {
         address: String,
@@ -119,6 +132,12 @@ pub struct Elm<T> {
     transport: T,
     identity: String,
     bus: Bus,
+    /// The speed of the car's CAN bus, as far as known.
+    car_rate: CanBitRate,
+    /// When `car_rate` was last looked for.
+    looked: Option<Instant>,
+    /// The connected ECU has answered.
+    answered: bool,
     /// The adapter sends no flow control (AT CFC0): set for good after frame errors.
     manual_flow_control: bool,
     /// AT R1: the adapter waits for and shows replies.
@@ -212,6 +231,9 @@ impl<T: Transport> Elm<T> {
             transport,
             identity: String::new(),
             bus: Bus::None,
+            car_rate: CanBitRate::Kbps500,
+            looked: None,
+            answered: false,
             manual_flow_control: false,
             responses_on: true,
             session: None,
@@ -258,12 +280,13 @@ impl<T: Transport> Elm<T> {
         &self.identity
     }
 
-    /// Talks to the ECU with these CAN IDs (hex, 11- or 29-bit) from now on.
+    /// Talks to the ECU with these CAN IDs (hex, 11- or 29-bit) from now on, at
+    /// `rate`, or at the car's own speed, which `start_session` finds.
     pub fn connect_can(
         &mut self,
         request_id: &str,
         response_id: &str,
-        rate: CanBitRate,
+        rate: Option<CanBitRate>,
     ) -> Result<(), Error> {
         let (tx, rx) = (hex_argument(request_id)?, hex_argument(response_id)?);
         let bus = Bus::Can {
@@ -289,7 +312,7 @@ impl<T: Transport> Elm<T> {
             }
             _ => vec![format!("AT SH {tx}")],
         };
-        let protocol = can_protocol(rate, extended);
+        let protocol = can_protocol(rate.unwrap_or(self.car_rate), extended);
         // An STN chip does ISO-TP itself: it adds and strips the frame headers
         // (CAF1), splits and joins messages (STCSEGT, STCSEGR) and answers the
         // ECU's first frames (STCFCPA). Plain ELMs get CAF0 again, as in ddt4all.
@@ -339,7 +362,23 @@ impl<T: Transport> Elm<T> {
         }
         self.responses_on = true;
         self.session = None;
+        self.answered = false;
         self.bus = bus;
+        Ok(())
+    }
+
+    /// Sets the connected CAN ECU up again, keeping the session to keep alive.
+    fn reconnect_can(&mut self) -> Result<(), Error> {
+        if let Bus::Can {
+            request_id,
+            response_id,
+            rate,
+        } = std::mem::replace(&mut self.bus, Bus::None)
+        {
+            let session = self.session.take();
+            self.connect_can(&request_id, &response_id, rate)?;
+            self.session = session;
+        }
         Ok(())
     }
 
@@ -477,10 +516,41 @@ impl<T: Transport> Elm<T> {
     }
 
     /// Opens a diagnostic session with `request` (e.g. 10 C0) and, on CAN, resends
-    /// it after 4 s of silence to keep the session open.
+    /// it after 4 s of silence to keep the session open. Also finds the speed of
+    /// the car's CAN bus, as a session can safely be started twice.
     pub fn start_session(&mut self, request: &[u8]) -> Result<Vec<u8>, Error> {
         self.session = Some(request.to_vec());
-        self.request(request)
+        let reply = self.request(request);
+        let look = is_can_error(&reply)
+            && !self.answered
+            && matches!(self.bus, Bus::Can { rate: None, .. })
+            && self.looked.is_none_or(|at| at.elapsed() > LOOK_AGAIN);
+        if look {
+            self.find_car_rate(request)
+        } else {
+            reply
+        }
+    }
+
+    /// No one on the bus heard `request`. Sends it again, as the first may only
+    /// have woken the bus: at the wrong speed it would disturb one that works.
+    /// Then tries the other speed, and goes back if that is no better. ddt4all
+    /// does so only for ECUs marked as having either speed ("double BRP"), and
+    /// leaves the choice to the user for scans.
+    fn find_car_rate(&mut self, request: &[u8]) -> Result<Vec<u8>, Error> {
+        self.looked = Some(Instant::now());
+        let again = self.request(request);
+        if !is_can_error(&again) {
+            return again;
+        }
+        self.car_rate = self.car_rate.other();
+        self.reconnect_can()?;
+        let reply = self.request(request);
+        if is_can_error(&reply) {
+            self.car_rate = self.car_rate.other();
+            self.reconnect_can()?;
+        }
+        reply
     }
 
     /// Sends a diagnostic request to the connected ECU and returns its reply,
@@ -501,6 +571,7 @@ impl<T: Transport> Elm<T> {
                 .and_then(|()| self.can_request(&payload))
                 .and_then(|reply| self.await_pending(payload[0], reply)),
         };
+        self.answered |= outcome.is_ok();
         if let Some(log) = &mut self.log {
             let target = match &self.bus {
                 Bus::Can { request_id, .. } => request_id,
@@ -885,6 +956,11 @@ fn hex_argument(text: &str) -> Result<String, Error> {
     }
 }
 
+/// Whether the adapter couldn't send: no one is on the bus, or it has another speed.
+fn is_can_error(outcome: &Result<Vec<u8>, Error>) -> bool {
+    matches!(outcome, Err(Error::Adapter(message)) if message.contains("CAN ERROR"))
+}
+
 fn is_pending(reply: &[u8]) -> bool {
     NegativeResponse::parse(reply).is_some_and(|negative| negative.is_pending())
 }
@@ -943,8 +1019,43 @@ mod tests {
         Bus::Can {
             request_id: "745".into(),
             response_id: "765".into(),
-            rate: CanBitRate::Kbps500,
+            rate: Some(CanBitRate::Kbps500),
         }
+    }
+
+    fn at_the_cars_speed() -> Bus {
+        Bus::Can {
+            request_id: "745".into(),
+            response_id: "765".into(),
+            rate: None,
+        }
+    }
+
+    /// Connecting to the ECU at 745 with this protocol.
+    fn can_setup(protocol: &str) -> Script {
+        oks(&[
+            "AT WS",
+            "AT E1",
+            "AT S0",
+            "AT H0",
+            "AT L0",
+            "AT AL",
+            "AT CAF0",
+            "AT CAF0",
+            "AT CFC1",
+            "AT SH 745",
+            "AT FC SH 745",
+            "AT FC SD 30 00 00",
+            "AT FC SM 1",
+            "AT ST FF",
+            "AT AT 0",
+            protocol,
+            "AT CAF0",
+            "AT S0",
+            "AT AL",
+            "AT AT 1",
+            "AT CRA 765",
+        ])
     }
 
     fn kline() -> Bus {
@@ -1005,33 +1116,12 @@ mod tests {
 
     #[test]
     fn connects_to_can_ecu_like_ddt4all() {
-        let script = oks(&[
-            "AT WS",
-            "AT E1",
-            "AT S0",
-            "AT H0",
-            "AT L0",
-            "AT AL",
-            "AT CAF0",
-            "AT CAF0",
-            "AT CFC1",
-            "AT SH 745",
-            "AT FC SH 745",
-            "AT FC SD 30 00 00",
-            "AT FC SM 1",
-            "AT ST FF",
-            "AT AT 0",
-            "AT SP 6",
-            "AT CAF0",
-            "AT S0",
-            "AT AL",
-            "AT AT 1",
-            "AT CRA 765",
-        ]);
-        let mut elm = elm(script, Bus::None);
-        elm.connect_can("745", "765", CanBitRate::Kbps500).unwrap();
+        let mut elm = elm(can_setup("AT SP 6"), Bus::None);
+        elm.connect_can("745", "765", Some(CanBitRate::Kbps500))
+            .unwrap();
         // The same ECU again needs no setup.
-        elm.connect_can("745", "765", CanBitRate::Kbps500).unwrap();
+        elm.connect_can("745", "765", Some(CanBitRate::Kbps500))
+            .unwrap();
         elm.transport.assert_finished();
     }
 
@@ -1062,51 +1152,99 @@ mod tests {
             "AT CRA 18DAF126",
         ]);
         let mut elm = elm(script, Bus::None);
-        elm.connect_can("18da26f1", "18DAF126", CanBitRate::Kbps250)
+        elm.connect_can("18da26f1", "18DAF126", Some(CanBitRate::Kbps250))
             .unwrap();
         elm.transport.assert_finished();
     }
 
     #[test]
     fn sets_everything_again_after_a_command_line() {
-        let setup = [
-            "AT WS",
-            "AT E1",
-            "AT S0",
-            "AT H0",
-            "AT L0",
-            "AT AL",
-            "AT CAF0",
-            "AT CAF0",
-            "AT CFC1",
-            "AT SH 745",
-            "AT FC SH 745",
-            "AT FC SD 30 00 00",
-            "AT FC SM 1",
-            "AT ST FF",
-            "AT AT 0",
-            "AT SP 6",
-            "AT CAF0",
-            "AT S0",
-            "AT AL",
-            "AT AT 1",
-            "AT CRA 765",
-        ];
         let mut script = vec![says("AT SH 69F", &["OK"])];
-        script.extend(oks(&setup));
+        script.extend(can_setup("AT SP 6"));
         let mut elm = elm(script, can());
         assert_eq!(elm.command("AT SH 69F").unwrap(), "OK");
         // The same ECU again: the header may have changed, so all of it is set.
-        elm.connect_can("745", "765", CanBitRate::Kbps500).unwrap();
-        elm.connect_can("745", "765", CanBitRate::Kbps500).unwrap();
+        elm.connect_can("745", "765", Some(CanBitRate::Kbps500))
+            .unwrap();
+        elm.connect_can("745", "765", Some(CanBitRate::Kbps500))
+            .unwrap();
         elm.transport.assert_finished();
+    }
+
+    #[test]
+    fn finds_the_speed_of_a_250k_car() {
+        let mut script = can_setup("AT SP 6");
+        script.push(says("021003", &["CAN ERROR"]));
+        script.push(says("021003", &["CAN ERROR"]));
+        script.extend(can_setup("AT SP 8"));
+        script.push(says("021003", &["0250030000000000"]));
+        script.push(says("023E00", &["027E000000000000"]));
+        script.extend(can_setup("AT SP 8"));
+        let mut elm = elm(script, Bus::None);
+        elm.connect_can("745", "765", None).unwrap();
+        assert_eq!(elm.start_session(&[0x10, 0x03]).unwrap(), [0x50, 0x03]);
+        assert_eq!(elm.session.as_deref(), Some([0x10, 0x03].as_slice()));
+        assert_eq!(elm.request(&[0x3E, 0x00]).unwrap(), [0x7E, 0x00]);
+        // The next ECU is reached at it straight away.
+        elm.changed = true;
+        elm.connect_can("745", "765", None).unwrap();
+        elm.transport.assert_finished();
+    }
+
+    #[test]
+    fn keeps_its_speed_on_a_bus_that_was_asleep() {
+        let script = vec![
+            says("021003", &["CAN ERROR"]),
+            says("021003", &["NO DATA"]),
+            says("0210C0", &["NO DATA"]),
+        ];
+        let mut elm = elm(script, at_the_cars_speed());
+        assert!(elm.start_session(&[0x10, 0x03]).is_err());
+        assert!(elm.start_session(&[0x10, 0xC0]).is_err());
+        elm.transport.assert_finished();
+    }
+
+    #[test]
+    fn looks_for_the_speed_of_a_dead_bus_only_now_and_then() {
+        let mut look = vec![
+            says("021003", &["CAN ERROR"]),
+            says("021003", &["CAN ERROR"]),
+        ];
+        look.extend(can_setup("AT SP 8"));
+        look.push(says("021003", &["CAN ERROR"]));
+        look.extend(can_setup("AT SP 6"));
+        let mut script = look.clone();
+        script.push(says("021003", &["CAN ERROR"]));
+        script.extend(look);
+        let mut elm = elm(script, at_the_cars_speed());
+        assert!(is_can_error(&elm.start_session(&[0x10, 0x03])));
+        assert!(is_can_error(&elm.start_session(&[0x10, 0x03])));
+        elm.looked = Instant::now().checked_sub(LOOK_AGAIN * 2);
+        assert!(is_can_error(&elm.start_session(&[0x10, 0x03])));
+        elm.transport.assert_finished();
+    }
+
+    #[test]
+    fn keeps_the_speed_an_ecu_answered_at_or_a_macro_chose() {
+        let script = vec![
+            says("021003", &["0250030000000000"]),
+            says("021003", &["CAN ERROR"]),
+        ];
+        let mut answered = elm(script, at_the_cars_speed());
+        answered.start_session(&[0x10, 0x03]).unwrap();
+        assert!(is_can_error(&answered.start_session(&[0x10, 0x03])));
+        answered.transport.assert_finished();
+
+        let mut chosen = elm(vec![says("021003", &["CAN ERROR"])], can());
+        assert!(is_can_error(&chosen.start_session(&[0x10, 0x03])));
+        chosen.transport.assert_finished();
     }
 
     #[test]
     fn rejects_ids_that_are_not_hex() {
         let mut elm = elm(vec![], Bus::None);
         assert!(matches!(
-            elm.connect_can("7E0;", "7E8", CanBitRate::Kbps500),
+            elm.connect_can("7E0;", "7E8", Some(CanBitRate::Kbps500)),
             Err(Error::Invalid(_))
         ));
     }
@@ -1288,7 +1426,8 @@ mod tests {
     #[test]
     fn connects_an_obdlink_doing_iso_tp_itself() {
         let mut elm = obdlink(stn_can_setup(), Bus::None);
-        elm.connect_can("745", "765", CanBitRate::Kbps500).unwrap();
+        elm.connect_can("745", "765", Some(CanBitRate::Kbps500))
+            .unwrap();
         assert!(elm.stn_isotp());
         elm.transport.assert_finished();
     }
@@ -1332,7 +1471,8 @@ mod tests {
     #[test]
     fn connects_as_a_plain_elm_when_the_chip_refuses_iso_tp() {
         let mut elm = obdlink(plain_after("STCSEGR 1"), Bus::None);
-        elm.connect_can("745", "765", CanBitRate::Kbps500).unwrap();
+        elm.connect_can("745", "765", Some(CanBitRate::Kbps500))
+            .unwrap();
         assert!(!elm.stn_isotp());
         assert!(elm.mask_fault_reads);
         elm.transport.assert_finished();

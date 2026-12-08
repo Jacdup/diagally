@@ -34,9 +34,6 @@ const UDS_TESTER_PRESENT: [u8; 2] = [0x3E, 0x00];
 const DEFAULT_SESSION: [u8; 2] = [0x10, 0x01];
 /// The only services definitions are tested with: reads, which change nothing.
 const READS: [u8; 2] = [0x21, 0x22];
-/// The CAN speed scans look for ECUs at, as in ddt4all, and so the speed every
-/// ECU found is reached at.
-const SCAN_RATE: CanBitRate = CanBitRate::Kbps500;
 /// ddt4all waits this long before clearing faults.
 const CLEAR_DELAY: Duration = Duration::from_millis(500);
 /// Requests that reprogram an ECU, which commands typed by the user may not start:
@@ -52,13 +49,14 @@ pub(crate) const TRANSFERS: [u8; 4] = [0x34, 0x35, 0x36, 0x37];
 pub trait Adapter {
     /// Reaches the CAN ECU at diagnostic address `address` (hex), which takes
     /// requests on CAN ID `request_id` and answers on `response_id` (hex, 11- or
-    /// 29-bit) at `rate`. Over Ethernet, the car's gateway passes them on.
+    /// 29-bit) at `rate`, or at the car's own speed if `None`. Over Ethernet, the
+    /// car's gateway passes them on.
     fn connect_can(
         &mut self,
         address: &str,
         request_id: &str,
         response_id: &str,
-        rate: CanBitRate,
+        rate: Option<CanBitRate>,
     ) -> Result<(), elm::Error>;
     fn connect_kline(&mut self, address: &str, init: KLineInit) -> Result<(), elm::Error>;
     /// Reaches the ECU at diagnostic address `address` (hex) on the car's
@@ -106,7 +104,7 @@ impl<T: Transport> Adapter for Elm<T> {
         _address: &str,
         request_id: &str,
         response_id: &str,
-        rate: CanBitRate,
+        rate: Option<CanBitRate>,
     ) -> Result<(), elm::Error> {
         Elm::connect_can(self, request_id, response_id, rate)
     }
@@ -152,7 +150,7 @@ impl<A: Adapter + ?Sized> Adapter for Box<A> {
         address: &str,
         request_id: &str,
         response_id: &str,
-        rate: CanBitRate,
+        rate: Option<CanBitRate>,
     ) -> Result<(), elm::Error> {
         (**self).connect_can(address, request_id, response_id, rate)
     }
@@ -613,7 +611,7 @@ impl<A: Adapter> Session<A> {
         else {
             return Ok(None);
         };
-        let connected = self.adapter.connect_can(address, tx, rx, SCAN_RATE);
+        let connected = self.adapter.connect_can(address, tx, rx, None);
         self.identify(connected)
     }
 
@@ -1067,13 +1065,10 @@ pub fn connect<A: Adapter + ?Sized>(adapter: &mut A, obd: &Obd) -> Result<(), Er
     }
     match obd.protocol {
         Protocol::Can => {
-            // ECUs are reached at the speed scans find them at. A definition's
-            // speed (250 kbit/s for 250000 or 10400) is that of the cars it was
-            // written for: one from another model can name the wrong speed, and
-            // sending at it fills the bus with errors.
-            // shortcut: one speed for every ECU; keep each ECU's speed when scans
-            // also look at 250 kbit/s.
-            adapter.connect_can(&obd.address, &obd.send_id, &obd.recv_id, SCAN_RATE)?;
+            // At the car's own speed: the definition's is that of the cars it was
+            // written for, and often a placeholder (10400). Sending at a wrong one
+            // fills the bus with errors.
+            adapter.connect_can(&obd.address, &obd.send_id, &obd.recv_id, None)?;
         }
         Protocol::Kwp2000 => {
             let init = if obd.fastinit {

@@ -507,7 +507,7 @@ impl<A: Adapter + ?Sized, C: Console> Machine<'_, A, C> {
                     self.variables["$txa"].clone(),
                     self.variables["$rxa"].clone(),
                 );
-                self.adapter.connect_can(&address, &tx, &rx, rate)
+                self.adapter.connect_can(&address, &tx, &rx, Some(rate))
             }
             "init_iso_slow" | "slow" | "init_iso_fast" | "fast" => {
                 let init = if name.contains("slow") {

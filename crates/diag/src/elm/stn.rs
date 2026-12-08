@@ -3,7 +3,7 @@
 //! line. Port of ddt4all's STN support (`ELM.__init__`, `init_can`,
 //! `set_can_addr`, `send_can_cfc_caf`).
 
-use super::{Bus, Error, PROBE_TIMEOUT, Reply, reply_lines};
+use super::{Error, PROBE_TIMEOUT, Reply, reply_lines};
 use crate::hex;
 use crate::transport::Transport;
 
@@ -81,17 +81,7 @@ impl<T: Transport> super::Elm<T> {
             stn.isotp = false;
         }
         self.mask_fault_reads = true;
-        if let Bus::Can {
-            request_id,
-            response_id,
-            rate,
-        } = std::mem::replace(&mut self.bus, Bus::None)
-        {
-            let session = self.session.take();
-            self.connect_can(&request_id, &response_id, rate)?;
-            self.session = session;
-        }
-        Ok(())
+        self.reconnect_can()
     }
 
     /// A request the chip frames and whose reply it reassembles: one line of

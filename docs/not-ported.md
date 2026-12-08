@@ -49,7 +49,6 @@ Not ported:
   - ELS27 V5 also gets `ATSP6`, `ATSH81` at connect.
   - diagally uses one setting for every adapter: 8N1, no flow control.
 - **Reply-count cache:** ddt4all can append the expected number of reply frames to a request, so the adapter answers without waiting out its timeout (`l1_cache`). It is off by default (`opt_n1c`).
-- **Double bit-rate detection:** when an ECU's bit rate is uncertain, ddt4all tries 250k, sends `0210C0`, and switches to 500k on `CAN ERROR` (`set_can_addr`, `brp`). It can also force the CAN line by choice (`canline`). diagally takes the rate from the ECU file.
 - **CAN timeout option:** `cantimeout` sends `AT ST`. diagally keeps `AT ST FF`, the most an ELM327 waits (1.02 s), as ddt4all does by default. ddt4all's 1500 ms while clearing faults (`param_widget.py` `clearDTC`) comes to the same `FF`.
 - **Logging:** diagally writes `elm_ddt.txt`, `ecu_ddt.txt` and `screens.txt` in ddt4all's formats, with UTC times, and not in the demo, as ddt4all. It leaves out:
   - adapter init (`ATZ`, `ATI`), which runs before the log is attached
@@ -61,7 +60,7 @@ Not ported:
 ## Session omissions (scanning, screens, faults)
 
 - **Scanning:**
-  - other CAN lines and scanning at 250k (`ecu_scanner.py` `scan`, `canline`)
+  - other CAN lines (`ecu_scanner.py` `scan`, `canline`)
   - ISO 9141 addresses, which ddt4all doesn't scan either
 - **Writing to the adapter:** raw ELM commands (ddt4all's manual command sends them unchecked), and per-request ELM logging in the UI log.
 - **Simulation mode:** ddt4all's canned replies (`param_widget.py`, `ecu_scanner.py`).
@@ -99,7 +98,7 @@ Not ported:
 - **Identification by address:** where several definitions fit an ECU's identity, one at the ECU's address wins. ddt4all takes the first in its database wherever it is: left and right twins share an identity, and some definitions a placeholder one, so it can name an ECU after one at another address.
 - **Scan results:** a scan also lists ECUs that answer but have no definition in the database. ddt4all only logs them.
 - **Closest matches:** ECUs a scan didn't identify exactly can be matched by testing. diagally tries every definition in the database for the ECU's address and bus, sending only its reads (21 and 22). It keeps the definition whose reads the ECU answers the largest share of, and stops at one it answers in full. The search can be cancelled: ECUs searched in full keep their match. ddt4all has no such search.
-- **CAN speed:** ECUs are reached at the speed the scan found them at (500 kbit/s), whatever their definition says. ddt4all uses the definition's (250 kbit/s for 250000 or 10400). A closest match from another model can name the wrong speed, and sending at it fills the car's bus with errors.
+- **CAN speed:** the car's own, which diagally finds itself. It starts at 500 kbit/s. If the adapter can't send the start of a session (`CAN ERROR`), it tries once more and then at 250 kbit/s, the speed of some older cars (Laguna II, Vel Satis, Espace IV), and stays at whichever works. An ECU that has answered keeps its speed. ddt4all scans at 500 kbit/s unless the user picks 250, and then uses the definition's speed (250 for 250000 or 10400, a placeholder most definitions have), or tries both for ECUs marked so ("double BRP"). Sending at the wrong speed fills the car's bus with errors.
 - **Tester present:** if an ECU refuses its definition's tester present as an unsupported sub-function (3E 01 to a UDS ECU), diagally sends the standard 3E 00 from then on. ddt4all keeps sending the refused one, and the ECU's session can lapse.
 - **Opening screens:** a screen's opening requests ("presend") go out once, when the screen opens. ddt4all sends them on every manual refresh and never in continuous refresh.
 - **Buttons:** a button's requests stop at the first one the ECU refuses. ddt4all carries on.

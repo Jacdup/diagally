@@ -150,13 +150,14 @@ fn run(case: &Case) {
             ["manual"] => elm.manual_flow_control = true,
             ["unmasked"] => elm.mask_fault_reads = false,
             ["connect", "can", tx, rx, bit_rate] => {
-                elm.connect_can(tx, rx, rate(bit_rate)).expect("connects");
+                elm.connect_can(tx, rx, Some(rate(bit_rate)))
+                    .expect("connects");
             }
             ["connected", "can", tx, rx, bit_rate, manual @ ..] => {
                 elm.bus = Bus::Can {
                     request_id: tx.to_string(),
                     response_id: rx.to_string(),
-                    rate: rate(bit_rate),
+                    rate: Some(rate(bit_rate)),
                 };
                 elm.manual_flow_control = manual == ["manual"];
             }

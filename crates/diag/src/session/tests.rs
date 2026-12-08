@@ -34,7 +34,7 @@ impl Adapter for Fake {
         _: &str,
         tx: &str,
         rx: &str,
-        rate: CanBitRate,
+        rate: Option<CanBitRate>,
     ) -> Result<(), elm::Error> {
         self.target = tx.into();
         self.log.push(format!("can {tx} {rx} {rate:?}"));
@@ -198,13 +198,13 @@ fn scans_a_vehicle_like_ddt4all() {
     );
     let expected = [
         // EPS refuses UDS: the KWP2000 identification record instead.
-        "can 742 762 Kbps500",
+        "can 742 762 None",
         "1003",
         "10C0",
         "2180",
         "1081",
         // UCH identifies over UDS, then goes back to its default session.
-        "can 745 765 Kbps500",
+        "can 745 765 None",
         "1003",
         "22F1A0",
         "22F18A",
@@ -388,7 +388,7 @@ fn finds_the_definition_an_ecu_answers_in_full() {
     // isn't a read.
     assert_eq!(
         session.adapter.log,
-        ["can 745 765 Kbps500", "10C0", "2101", "2103", "2102"]
+        ["can 745 765 None", "10C0", "2101", "2103", "2102"]
     );
 }
 
@@ -523,7 +523,7 @@ fn screen() -> Screen {
 fn opens_in_the_extended_session_at_the_scans_speed() {
     // The definition says 250 kbit/s, but the scan found the ECU at 500.
     let session = opened();
-    assert_eq!(session.adapter.log, ["can 745 765 Kbps500", "1003"]);
+    assert_eq!(session.adapter.log, ["can 745 765 None", "1003"]);
     let names: Vec<&str> = session
         .sessions()
         .iter()
@@ -713,7 +713,7 @@ fn sends_commands_typed_by_the_user() {
 fn reconnects_the_open_ecu_after_working_on_the_adapter() {
     let mut session = opened();
     session
-        .run_on_adapter(|adapter| adapter.connect_can("7A", "7E0", "7E8", CanBitRate::Kbps500))
+        .run_on_adapter(|adapter| adapter.connect_can("7A", "7E0", "7E8", None))
         .unwrap()
         .unwrap();
     session.read_screen(&screen()).unwrap();

@@ -340,7 +340,13 @@ impl Doip {
 }
 
 impl Adapter for Doip {
-    fn connect_can(&mut self, address: &str, _: &str, _: &str, _: CanBitRate) -> Result<(), Error> {
+    fn connect_can(
+        &mut self,
+        address: &str,
+        _: &str,
+        _: &str,
+        _: Option<CanBitRate>,
+    ) -> Result<(), Error> {
         self.reach(address, CAN_ECUS)
     }
 
@@ -580,8 +586,7 @@ mod tests {
         }]);
         let mut doip = Doip::connect(&address).unwrap();
         assert_eq!(doip.gateway(), 0x00D4);
-        doip.connect_can("26", "745", "765", CanBitRate::Kbps500)
-            .unwrap();
+        doip.connect_can("26", "745", "765", None).unwrap();
         assert_eq!(
             doip.request(&[0x22, 0xF1, 0x90]).unwrap(),
             [0x62, 0xF1, 0x90, 0x41]
@@ -621,13 +626,13 @@ mod tests {
         }]);
         let mut doip = Doip::connect(&address).unwrap();
         doip.reply_timeout = Duration::from_millis(50);
-        doip.connect_can("99", "", "", CanBitRate::Kbps500).unwrap();
+        doip.connect_can("99", "", "", None).unwrap();
         let refused = doip.request(&[0x10, 0x03]).unwrap_err();
         assert_eq!(
             refused.to_string(),
             "the car's gateway refused the request: no such ECU"
         );
-        doip.connect_can("26", "", "", CanBitRate::Kbps500).unwrap();
+        doip.connect_can("26", "", "", None).unwrap();
         assert!(matches!(doip.request(&[0x10, 0x03]), Err(Error::Adapter(m)) if m == "NO DATA"));
         assert!(matches!(
             doip.connect_kline("7A", KLineInit::Slow),
