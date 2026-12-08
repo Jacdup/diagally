@@ -1,7 +1,8 @@
 //! Replays real ELM327 sessions recorded by ddt4all (`tests/fixtures/elm_traces.txt`,
 //! cut from ddt4all logs by `tools/elm_traces.py`). Each case's recorded exchanges
 //! must be used up in order, so diagally sends exactly what ddt4all sent, and its
-//! results must be what ddt4all made of the same replies.
+//! results must be what ddt4all made of the same replies. Reads aren't counted here:
+//! ddt4all doesn't count them by default.
 
 use std::cell::RefCell;
 use std::io::{Cursor, Write};
@@ -146,6 +147,7 @@ fn run(case: &Case) {
             continue;
         }
         let elm = elm.get_or_insert_with(|| Elm::new(adapter.clone()));
+        elm.counting = Counting::Off;
         match words.as_slice() {
             ["manual"] => elm.manual_flow_control = true,
             ["unmasked"] => elm.mask_fault_reads = false,

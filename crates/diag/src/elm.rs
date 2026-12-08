@@ -37,6 +37,9 @@ const LOOK_AGAIN: Duration = Duration::from_secs(10);
 const SNIFF_POLL: Duration = Duration::from_millis(100);
 /// Tester present that wants no reply: sent to keep the adapter listening.
 const LISTEN: &str = "023E80";
+/// Reads that may be counted (`Elm::counted_read`): sessions, identification,
+/// data and tester present. Not faults: ECUs often answer those late.
+const COUNTED: [u8; 5] = [0x10, 0x1A, 0x21, 0x22, 0x3E];
 /// Serial speeds to try after the user's choice, in ddt4all's order.
 const BAUD_RATES: [u32; 8] = [
     38400, 115_200, 230_400, 57600, 9600, 500_000, 1_000_000, 2_000_000,
@@ -128,6 +131,14 @@ enum Bus {
     },
 }
 
+/// Whether the adapter hands over a reply at once when told how many frames it has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Counting {
+    Untried,
+    Works,
+    Off,
+}
+
 pub struct Elm<T> {
     transport: T,
     identity: String,
@@ -140,6 +151,12 @@ pub struct Elm<T> {
     answered: bool,
     /// The adapter sends no flow control (AT CFC0): set for good after frame errors.
     manual_flow_control: bool,
+    counting: Counting,
+    /// Counted replies of the connected ECU don't add up: some ECUs also
+    /// broadcast on their reply ID.
+    uncounted: bool,
+    /// The adapter sends no flow control (AT CFC0) while reads are counted.
+    flow_control_held: bool,
     /// AT R1: the adapter waits for and shows replies.
     responses_on: bool,
     /// Resent after `keep_alive` of silence to keep the ECU's session open.
@@ -258,6 +275,9 @@ impl<T: Transport> Elm<T> {
             looked: None,
             answered: false,
             manual_flow_control: false,
+            counting: Counting::Untried,
+            uncounted: false,
+            flow_control_held: false,
             responses_on: true,
             session: None,
             last_command: Instant::now(),
@@ -274,6 +294,7 @@ impl<T: Transport> Elm<T> {
     /// its reply's lines. As it may change any setting, the next connection sets
     /// everything again.
     pub fn command(&mut self, line: &str) -> Result<String, Error> {
+        self.hold_flow_control(false)?;
         let reply = self.raw(line)?;
         self.changed = true;
         Ok(reply_lines(&reply, line).collect::<Vec<_>>().join("\n"))
@@ -381,6 +402,8 @@ impl<T: Transport> Elm<T> {
         self.responses_on = true;
         self.session = None;
         self.answered = false;
+        self.uncounted = false;
+        self.flow_control_held = false;
         self.bus = bus;
         Ok(())
     }
@@ -629,6 +652,18 @@ impl<T: Transport> Elm<T> {
             }
         }
         if !self.manual_flow_control {
+            if self.may_count(payload)
+                && let Some(reply) = self.counted_read(payload)?
+            {
+                return Ok(reply);
+            }
+            self.hold_flow_control(false)?;
+            if payload.len() > 7 && self.counting == Counting::Works {
+                // Counted reads don't teach the adapter to wait less than 1 s for
+                // a reply, and an ECU drops a request whose frames come that far
+                // apart. So its frames are paced, and only the last waits that long.
+                return self.send_paced(payload, false)?.reassemble(payload[0]);
+            }
             match self.can_request_auto(payload) {
                 Err(Error::Frames(isotp::Error::BadReply(_))) => {}
                 Err(Error::Adapter(message)) if message.contains("BUFFER FULL") => {}
@@ -639,6 +674,61 @@ impl<T: Transport> Elm<T> {
             self.raw("AT CFC0")?;
         }
         self.can_request_manual(payload)
+    }
+
+    /// Whether to send `payload` as a counted read. The first is tried on an ECU
+    /// that has just answered, so silence means the adapter can't do it.
+    fn may_count(&self, payload: &[u8]) -> bool {
+        let trusted = match self.counting {
+            Counting::Untried => self.answered,
+            Counting::Works => !self.uncounted,
+            Counting::Off => false,
+        };
+        // Counts after full 8-byte frames trip an ELM bug (ddt4all).
+        trusted && !self.changed && payload.len() < 7 && COUNTED.contains(&payload[0])
+    }
+
+    /// Sends a read as with manual flow control, where the adapter is told how
+    /// many frames to wait for and so answers at once. Otherwise it waits for
+    /// more: 1 s for each of the first requests to an ECU, until it has learned
+    /// how fast that one is. `None` if the reply doesn't answer `payload`, which
+    /// can then be sent the usual way.
+    fn counted_read(&mut self, payload: &[u8]) -> Result<Option<Vec<u8>>, Error> {
+        self.hold_flow_control(true)?;
+        let reply = self
+            .can_request_manual(payload)
+            .and_then(|reply| self.await_pending(payload[0], reply));
+        let works = self.counting == Counting::Works;
+        let settled = match &reply {
+            Ok(reply) => answers(payload, reply),
+            Err(Error::Io(_)) => true,
+            // No one is there: asking again would only take longer.
+            Err(Error::Timeout(_)) => works,
+            Err(Error::Adapter(note)) => {
+                works && (note.contains("NO DATA") || note.contains("CAN ERROR"))
+            }
+            Err(_) => false,
+        };
+        if settled {
+            if reply.is_ok() {
+                self.counting = Counting::Works;
+            }
+            return reply.map(Some);
+        }
+        if self.counting == Counting::Untried {
+            self.counting = Counting::Off;
+        }
+        self.uncounted = true;
+        Ok(None)
+    }
+
+    /// Stops the adapter's own flow control for counted reads, or lets it go on.
+    fn hold_flow_control(&mut self, hold: bool) -> Result<(), Error> {
+        if self.flow_control_held != hold {
+            self.raw(if hold { "AT CFC0" } else { "AT CFC1" })?;
+            self.flow_control_held = hold;
+        }
+        Ok(())
     }
 
     /// The adapter answers the ECU's first frame with flow control (AT CFC1).
@@ -654,9 +744,18 @@ impl<T: Transport> Elm<T> {
     }
 
     /// ddt4all's `send_can_cfc0`: the adapter sends no flow control (AT CFC0), so
-    /// this paces the request's frames by the ECU's flow control and asks for the
-    /// rest of a multi-frame reply itself.
+    /// this asks for the rest of a multi-frame reply itself.
     fn can_request_manual(&mut self, payload: &[u8]) -> Result<Vec<u8>, Error> {
+        let mut received = self.send_paced(payload, true)?;
+        if let Some(first) = received.frames.iter().find(|f| f[0] >> 4 == 1).cloned() {
+            self.request_consecutive_frames(&first, &mut received)?;
+        }
+        received.reassemble(payload[0])
+    }
+
+    /// Sends a request's frames at the pace of the ECU's flow control. If
+    /// `counted`, the adapter waits for one frame of the reply only.
+    fn send_paced(&mut self, payload: &[u8], counted: bool) -> Result<Reply, Error> {
         let frames: Vec<String> = isotp::frames(payload)
             .map_err(Error::Frames)?
             .iter()
@@ -685,7 +784,7 @@ impl<T: Transport> Elm<T> {
             next += 1;
             // Ask for a single reply frame so the adapter answers at once; not after
             // full 8-byte frames, which trip an ELM bug (ddt4all).
-            let command = if (next == 1 || last) && frame.len() < 16 {
+            let command = if counted && (next == 1 || last) && frame.len() < 16 {
                 format!("{frame}1")
             } else {
                 frame.clone()
@@ -718,10 +817,7 @@ impl<T: Transport> Elm<T> {
                 next += 1;
             }
         }
-        if let Some(first) = received.frames.iter().find(|f| f[0] >> 4 == 1).cloned() {
-            self.request_consecutive_frames(&first, &mut received)?;
-        }
-        received.reassemble(payload[0])
+        Ok(received)
     }
 
     /// After "response pending" (7F xx 78) the adapter stops listening, and the
@@ -732,6 +828,9 @@ impl<T: Transport> Elm<T> {
     fn await_pending(&mut self, service: u8, mut reply: Vec<u8>) -> Result<Vec<u8>, Error> {
         if is_pending(&reply) && matches!(self.bus, Bus::KLine { .. }) {
             return Ok(self.monitor_kline()?.unwrap_or(reply));
+        }
+        if is_pending(&reply) {
+            self.hold_flow_control(false)?;
         }
         let mut deadline = Instant::now() + PENDING_TIMEOUT;
         while is_pending(&reply) && Instant::now() < deadline {
@@ -979,6 +1078,21 @@ fn is_can_error(outcome: &Result<Vec<u8>, Error>) -> bool {
     matches!(outcome, Err(Error::Adapter(message)) if message.contains("CAN ERROR"))
 }
 
+/// Whether `reply` is the ECU's final word on the read `request`: it repeats its
+/// identifier, or refuses it.
+fn answers(request: &[u8], reply: &[u8]) -> bool {
+    if let Some(negative) = NegativeResponse::parse(reply) {
+        return negative.service == request[0] && !negative.is_pending();
+    }
+    let identifier = match request[0] {
+        0x22 => 1..3,
+        0x1A | 0x21 => 1..2,
+        _ => 1..1,
+    };
+    reply.first() == Some(&(request[0] + 0x40))
+        && reply.get(identifier.clone()) == request.get(identifier)
+}
+
 fn is_pending(reply: &[u8]) -> bool {
     NegativeResponse::parse(reply).is_some_and(|negative| negative.is_pending())
 }
@@ -1027,9 +1141,17 @@ mod tests {
         commands.iter().map(|command| ok(command)).collect()
     }
 
+    /// Sends requests as ddt4all does: none are counted.
     fn elm(script: Script, bus: Bus) -> Elm<ScriptedTransport> {
         let mut elm = Elm::new(ScriptedTransport::new(&script));
+        elm.counting = Counting::Off;
         elm.bus = bus;
+        elm
+    }
+
+    fn counting(script: Script, counting: Counting) -> Elm<ScriptedTransport> {
+        let mut elm = elm(script, can());
+        elm.counting = counting;
         elm
     }
 
@@ -1739,6 +1861,140 @@ mod tests {
 
     fn long_reply() -> Vec<u8> {
         [vec![0x61, 0xA0], (1..=30).collect()].concat()
+    }
+
+    #[test]
+    fn counts_reads_once_an_ecu_has_answered() {
+        let mut script = vec![
+            says("021003", &["065003003201F4AA"]),
+            ok("AT CFC0"),
+            says("0322F1A01", &["0462F1A0A5AAAAAA"]),
+            says("0221141", &["1010611400000000"]),
+            says("3002002", &["2100000000000000", "2200000000AAAAAA"]),
+            // Writes go out as before, so a late reply isn't missed.
+            ok("AT CFC1"),
+            says("042E420001", &["037F2E78AAAAAAAA", "036E4200AAAAAAAA"]),
+        ];
+        // The next ECU's are counted from the start, and its silence is believed.
+        script.extend(can_setup("AT SP 6"));
+        script.push(ok("AT CFC0"));
+        script.push(says("0210031", &["NO DATA"]));
+        let mut elm = counting(script, Counting::Untried);
+        elm.start_session(&[0x10, 0x03]).unwrap();
+        assert_eq!(elm.request(&bytes("22F1A0")).unwrap(), bytes("62F1A0A5"));
+        assert_eq!(elm.request(&[0x21, 0x14]).unwrap().len(), 16);
+        assert_eq!(elm.request(&bytes("2E420001")).unwrap(), bytes("6E4200"));
+        elm.connect_can("745", "765", None).unwrap();
+        assert!(matches!(
+            elm.start_session(&[0x10, 0x03]),
+            Err(Error::Adapter(note)) if note == "NO DATA"
+        ));
+        elm.transport.assert_finished();
+    }
+
+    #[test]
+    fn stops_counting_with_an_adapter_that_cant() {
+        for failure in ["?", "NO DATA"] {
+            let script = vec![
+                says("021003", &["065003003201F4AA"]),
+                ok("AT CFC0"),
+                says("0322F1A01", &[failure]),
+                ok("AT CFC1"),
+                says("0322F1A0", &["0462F1A0A5AAAAAA"]),
+                says("0322F1A0", &["0462F1A0A5AAAAAA"]),
+            ];
+            let mut elm = counting(script, Counting::Untried);
+            elm.start_session(&[0x10, 0x03]).unwrap();
+            assert_eq!(elm.request(&bytes("22F1A0")).unwrap(), bytes("62F1A0A5"));
+            assert_eq!(elm.request(&bytes("22F1A0")).unwrap(), bytes("62F1A0A5"));
+            elm.transport.assert_finished();
+        }
+    }
+
+    #[test]
+    fn asks_again_uncounted_when_the_ecu_also_broadcasts() {
+        let script = vec![
+            ok("AT CFC0"),
+            says("0221011", &["0401020304AAAAAA"]),
+            ok("AT CFC1"),
+            says("022101", &["0401020304AAAAAA", "03610140AAAAAAAA"]),
+            says("022101", &["0401020304AAAAAA", "03610140AAAAAAAA"]),
+        ];
+        let mut elm = counting(script, Counting::Works);
+        assert_eq!(elm.request(&[0x21, 0x01]).unwrap(), bytes("610140"));
+        assert_eq!(elm.request(&[0x21, 0x01]).unwrap(), bytes("610140"));
+        elm.transport.assert_finished();
+    }
+
+    #[test]
+    fn waits_for_a_counted_reply_after_response_pending() {
+        let script = vec![
+            ok("AT CFC0"),
+            says("0322F1941", &["037F2278AAAAAAAA"]),
+            // The adapter asks for the rest of a long reply itself again.
+            ok("AT CFC1"),
+            says("023E80", &["100862F194323835", "21303433AAAAAAAA"]),
+        ];
+        let mut elm = counting(script, Counting::Works);
+        assert_eq!(
+            elm.request(&bytes("22F194")).unwrap(),
+            bytes("62F1943238353034")
+        );
+        elm.transport.assert_finished();
+    }
+
+    #[test]
+    fn paces_long_requests_when_reads_are_counted() {
+        let script = vec![
+            ok("AT CFC0"),
+            says("023E001", &["027E00AAAAAAAAAA"]),
+            ok("AT CFC1"),
+            ok("ATST01"),
+            ok("ATAT1"),
+            says("10142EF190000102", &["300000AAAAAAAAAA"]),
+            says("2103040506070809", &["NO DATA"]),
+            ok("ATSTFF"),
+            ok("ATAT1"),
+            says(
+                "220A0B0C0D0E0F10",
+                &["037F2E78AAAAAAAA", "036EF190AAAAAAAA"],
+            ),
+        ];
+        let mut elm = counting(script, Counting::Works);
+        elm.request(&[0x3E, 0x00]).unwrap();
+        let write: Vec<u8> = bytes("2EF190").into_iter().chain(0..17).collect();
+        assert_eq!(elm.request(&write).unwrap(), bytes("6EF190"));
+        elm.transport.assert_finished();
+    }
+
+    #[test]
+    fn a_command_line_finds_flow_control_on() {
+        let script = vec![
+            ok("AT CFC0"),
+            says("023E001", &["027E00AAAAAAAAAA"]),
+            ok("AT CFC1"),
+            ok("AT SH 7E0"),
+            // The line may have changed anything, so nothing is counted on.
+            says("023E00", &["027E00AAAAAAAAAA"]),
+        ];
+        let mut elm = counting(script, Counting::Works);
+        elm.request(&[0x3E, 0x00]).unwrap();
+        elm.command("AT SH 7E0").unwrap();
+        elm.request(&[0x3E, 0x00]).unwrap();
+        elm.transport.assert_finished();
+    }
+
+    #[test]
+    fn tells_replies_to_a_read_from_others() {
+        let answered = |request: &str, reply: &str| answers(&bytes(request), &bytes(reply));
+        assert!(answered("22F190", "62F19041"));
+        assert!(answered("22F1", "7F2231"));
+        assert!(answered("2101", "6101"));
+        assert!(answered("10C0", "50"));
+        assert!(!answered("22F190", "62F18A41"), "another identifier");
+        assert!(!answered("222098", "5902FFC1"), "a late fault list");
+        assert!(!answered("2101", "7F2231"), "another request refused");
+        assert!(!answered("2101", "7F2178"), "pending");
     }
 
     #[test]
