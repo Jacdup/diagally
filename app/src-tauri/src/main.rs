@@ -53,6 +53,8 @@ struct Settings {
     database: String,
     /// Vehicle project code; empty for all.
     vehicle: String,
+    /// The serial speed the last serial adapter answered at, tried first.
+    baud_rate: Option<u32>,
 }
 
 /// A car's ECUs, saved to open them again without scanning.
@@ -281,7 +283,12 @@ fn open_adapter(
         let identity = elm.identity().to_owned();
         Ok((Box::new(elm), identity))
     } else {
-        let elm = Elm::open_serial(adapter, BAUD_RATE, session_log(app)).map_err(text)?;
+        let mut settings = load_settings(app);
+        let first = settings.baud_rate.unwrap_or(BAUD_RATE);
+        let elm = Elm::open_serial(adapter, first, session_log(app)).map_err(text)?;
+        // Trying it first next time saves probing the other speeds.
+        settings.baud_rate = elm.baud_rate();
+        save_settings(app, &settings);
         let identity = elm.identity().to_owned();
         Ok((Box::new(elm), identity))
     }

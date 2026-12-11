@@ -24,7 +24,7 @@ use stn::Stn;
 
 /// Longest wait for the adapter's prompt.
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(5);
-/// Prompt wait when probing a serial port at speeds the user didn't choose.
+/// Prompt wait when probing a serial port at speeds less likely to be right.
 const PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
 /// Silence after which the session request is resent on CAN, as in ddt4all.
 const KEEP_ALIVE: Duration = Duration::from_secs(4);
@@ -191,15 +191,17 @@ impl Elm<Link<Box<dyn SerialPort>>> {
         for (attempt, rate) in rates.enumerate() {
             // A port that won't open fails at every speed.
             let link = transport::open_serial(path, rate)?;
-            let timeout = if attempt == 0 {
+            if let Some(log) = &mut log {
+                log.mark(&format!("Open at {rate} baud"));
+            }
+            // At the likely speed the adapter may still be resetting after the last
+            // session: an OBDLink SX takes 4 s.
+            let wait = if attempt == 0 {
                 PROMPT_TIMEOUT
             } else {
                 PROBE_TIMEOUT
             };
-            if let Some(log) = &mut log {
-                log.mark(&format!("Open at {rate} baud"));
-            }
-            match Self::init_within(link, timeout, &mut log) {
+            match Self::init_within(link, Some(wait), &mut log) {
                 Err(e @ Error::NotElm(_)) => last_error = Some(e),
                 Ok(mut elm) => {
                     elm.detect_stn()?;
@@ -210,13 +212,18 @@ impl Elm<Link<Box<dyn SerialPort>>> {
         }
         Err(last_error.expect("tried at least one speed"))
     }
+
+    /// The serial speed it answered at.
+    pub fn baud_rate(&self) -> Option<u32> {
+        self.transport.get_ref().baud_rate().ok()
+    }
 }
 
 impl Elm<Link<Tcp>> {
     /// Opens a WiFi ELM327, usually at 192.168.0.10:35000. Records it all in `log`.
     pub fn open_tcp(address: &str, mut log: Option<SessionLog>) -> Result<Self, Error> {
         let link = transport::open_tcp(address)?;
-        let mut elm = Self::init_within(link, PROMPT_TIMEOUT, &mut log)?;
+        let mut elm = Self::init_within(link, None, &mut log)?;
         elm.detect_stn()?;
         Ok(elm)
     }
@@ -225,28 +232,39 @@ impl Elm<Link<Tcp>> {
 impl<T: Transport> Elm<T> {
     /// Resets and identifies the adapter.
     pub fn init(transport: T) -> Result<Self, Error> {
-        Self::init_within(transport, PROMPT_TIMEOUT, &mut None)
+        Self::init_within(transport, None, &mut None)
     }
 
-    /// Takes `log`, unless it fails.
+    /// Takes `log`, unless it fails. With `probe`, the serial speed may be wrong,
+    /// and the adapter gets that long to show it's right.
     fn init_within(
         transport: T,
-        timeout: Duration,
+        probe: Option<Duration>,
         log: &mut Option<SessionLog>,
     ) -> Result<Self, Error> {
         let mut elm = Self::new(transport);
         elm.log = log.take();
-        if let Err(e) = elm.identify(timeout) {
+        if let Err(e) = elm.identify(probe) {
             *log = elm.log;
             return Err(e);
         }
         Ok(elm)
     }
 
-    fn identify(&mut self, timeout: Duration) -> Result<(), Error> {
+    fn identify(&mut self, probe: Option<Duration>) -> Result<(), Error> {
         // Collect whatever an earlier session left unread; the next write drops it.
         self.transport
             .read_until(b'>', Duration::from_millis(500))?;
+        // At the wrong speed no prompt comes back. A quick question finds out before
+        // the reset, which an OBDLink SX takes 4 s over.
+        if let Some(wait) = probe {
+            let answer = self.raw_within("ATI", wait)?;
+            if !answer.contains('>') {
+                let said: Vec<_> = reply_lines(&answer, "ATI").collect();
+                return Err(Error::NotElm(said.join(" | ")));
+            }
+        }
+        let timeout = PROMPT_TIMEOUT;
         let reset = self.raw_within("ATZ", timeout)?;
         let version = self.raw_within("ATI", timeout)?;
         self.identity = match elm_line(&version, "ATI").or_else(|| elm_line(&reset, "ATZ")) {
@@ -1236,7 +1254,7 @@ mod tests {
     fn logs_adapters_that_fail_to_start() {
         let init = |answer: &str, log: &mut Option<SessionLog>| {
             let script = ["ATZ", "ATI", "AT@1"].map(|command| says(command, &[answer]));
-            Elm::init_within(ScriptedTransport::new(&script), PROBE_TIMEOUT, log)
+            Elm::init_within(ScriptedTransport::new(&script), None, log)
         };
         let exchanges = log::tests::Captured::default();
         let mut log = Some(SessionLog::new(exchanges.clone(), std::io::sink()));
@@ -1245,6 +1263,28 @@ mod tests {
         assert!(init("ELM327 v1.5", &mut log).unwrap().log.is_some());
         let text = exchanges.text();
         assert_eq!(text.matches("] Request: ATZ").count(), 2, "{text}");
+    }
+
+    #[test]
+    fn probes_each_serial_speed_before_resetting_the_adapter() {
+        let probe = |script: Script| {
+            let elm = Elm::init_within(
+                ScriptedTransport::new(&script),
+                Some(PROBE_TIMEOUT),
+                &mut None,
+            );
+            elm.map(|elm| elm.identity().to_owned())
+        };
+        // A wrong speed: garbage, no prompt, and no reset.
+        let error = probe(vec![("ATI\r".into(), "\u{fe}\u{80}".into())]).unwrap_err();
+        assert!(matches!(error, Error::NotElm(_)), "{error}");
+        // An OBDLink SX: "?" to the first line it gets, and to the first after a reset.
+        let identity = probe(vec![
+            says("ATI", &["?"]),
+            says("ATZ", &["", "ELM327 v1.4b"]),
+            says("ATI", &["?"]),
+        ]);
+        assert_eq!(identity.unwrap(), "ELM327 v1.4b");
     }
 
     #[test]

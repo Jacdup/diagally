@@ -31,6 +31,12 @@ pub struct Link<S> {
     pending: Vec<u8>,
 }
 
+impl<S> Link<S> {
+    pub fn get_ref(&self) -> &S {
+        &self.stream
+    }
+}
+
 impl<S: Read + Write> Link<S> {
     pub fn new(stream: S) -> Self {
         Self {

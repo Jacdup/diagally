@@ -72,7 +72,7 @@ Not ported:
 
 **Adapter**
 - **Separation time:** ISO-TP separation times F1–F9 mean 100–900 µs, as in ISO 15765-2. ddt4all reads them as 100–900 ms, which is only slower.
-- **Speed probing:** speeds the user didn't pick get 1.5 s to answer. ddt4all gives 5 s for `ATZ` and 0.75 s for `ATI`.
+- **Speed probing:** the speed the adapter last answered at is tried first. Each speed is first asked `ATI`: 5 s to answer with a prompt at the first, as the adapter may still be resetting after the last session, and 1.5 s at the others. Only a speed that answers is reset (`ATZ`), with 5 s for it: an OBDLink SX takes 4. ddt4all tries the speed the user picks, and resets at every speed, with 5 s for `ATZ` and 0.75 s for `ATI`.
 - **Connecting:** no bare carriage return is sent, because that repeats the adapter's last command.
 - **Manual flow control:** diagally stops asking for consecutive frames that never come. ddt4all loops forever.
 - **Counted reads:** an ELM327 waits for more frames after a reply: about 1 s for each of the first four requests to an ECU, until it has learned how fast that one is. Told how many frames to expect, it answers at once, so diagally counts its reads (sessions, `1A`, `21`, `22`, tester present) as with manual flow control: one frame, then the rest of a longer reply.
