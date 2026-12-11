@@ -26,6 +26,9 @@ use stn::Stn;
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Prompt wait when probing a serial port at speeds less likely to be right.
 const PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
+/// How long after its prompt an STN chip takes a command intact: sooner, an
+/// OBDLink SX r4.3.1 at 1 Mbaud garbled 1 in 10, at 10 ms 1 in 240.
+const STN_SETTLE: Duration = Duration::from_millis(20);
 /// Silence after which the session request is resent on CAN, as in ddt4all.
 const KEEP_ALIVE: Duration = Duration::from_secs(4);
 /// Longest an ECU may stay silent after "response pending" (UDS P2* server).
@@ -426,6 +429,11 @@ impl<T: Transport> Elm<T> {
             }
             self.mask_fault_reads = true;
             return self.connect_can(&tx, &rx, rate);
+        }
+        if self.stn.is_some() {
+            // AT ST doesn't make an STN chip wait past 0.5 s, and an ABS takes 0.7 s
+            // to change session: this gives it the 1 s of AT ST FF on an ELM327.
+            self.raw("STPTO 1020")?;
         }
         self.responses_on = true;
         self.session = None;
@@ -1018,6 +1026,11 @@ impl<T: Transport> Elm<T> {
     }
 
     fn raw_within(&mut self, command: &str, timeout: Duration) -> Result<String, Error> {
+        if self.stn.is_some()
+            && let Some(wait) = STN_SETTLE.checked_sub(self.last_command.elapsed())
+        {
+            thread::sleep(wait);
+        }
         let (sent_at, started) = (SystemTime::now(), Instant::now());
         self.transport.write(format!("{command}\r").as_bytes())?;
         let reply = self.transport.read_until(b'>', timeout)?;
@@ -1638,7 +1651,9 @@ mod tests {
 
     #[test]
     fn connects_an_obdlink_doing_iso_tp_itself() {
-        let mut elm = obdlink(stn_can_setup(), Bus::None);
+        let mut script = stn_can_setup();
+        script.push(ok("STPTO 1020"));
+        let mut elm = obdlink(script, Bus::None);
         elm.connect_can("745", "765", Some(CanBitRate::Kbps500))
             .unwrap();
         assert!(elm.stn_isotp());
@@ -1683,6 +1698,7 @@ mod tests {
             "AT AL",
             "AT AT 1",
             "AT CRA 765",
+            "STPTO 1020",
         ])
     }
 
