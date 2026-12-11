@@ -29,6 +29,16 @@ Differences from ddt4all:
 - After the protocol is set, diagally sends `AT CAF1` again in chip-side mode.
   ddt4all sends `AT CAF0` there (for clones that reset formatting), which turns the
   chip's ISO-TP off again.
+- An STN chip forgets the header, the filter and formatting on `AT SP`, so diagally
+  sets the protocol before the header and flow control. ddt4all sets the header
+  first, so on an OBDLink SX r4.3.1 (STN2120 v2.0.1) its requests go to `7DF`.
+- A chip without chip-side ISO-TP still adds the length byte to what it sends with
+  `AT CAF0`, and runs the frames of a reply together on one line (STN2120 v2.0.1).
+  diagally sends requests to it without the length byte, cuts replies apart by
+  their frame headers, and doesn't count reads or do flow control itself. Requests
+  must fit one frame (7 bytes); longer ones are refused. ddt4all frames them
+  itself, so the ECU reads the length byte as the service: on an engine ECU, a
+  4-byte request would arrive as OBD service 04, clear fault codes.
 - "Response pending" while the chip does ISO-TP is waited out with
   `STPX D:3E80,R:1`, as on plain ELMs.
 

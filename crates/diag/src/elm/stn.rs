@@ -1,10 +1,11 @@
-//! STN chips, behind OBDLink adapters and other STN-based ones: detection, and
+//! STN chips, behind OBDLink adapters and other STN-based ones: detection,
 //! ISO-TP done by the chip, so a request is one `STPX` command and its reply one
-//! line. Port of ddt4all's STN support (`ELM.__init__`, `init_can`,
-//! `set_can_addr`, `send_can_cfc_caf`).
+//! line, and requests through chips that don't do it. Port of ddt4all's STN
+//! support (`ELM.__init__`, `init_can`, `set_can_addr`, `send_can_cfc_caf`).
 
 use super::{Error, PROBE_TIMEOUT, Reply, reply_lines};
 use crate::hex;
+use crate::proto::isotp;
 use crate::transport::Transport;
 
 /// Firmware from which ddt4all sends requests with STPX (`opt_stpx_full`).
@@ -82,6 +83,24 @@ impl<T: Transport> super::Elm<T> {
         }
         self.mask_fault_reads = true;
         self.reconnect_can()
+    }
+
+    /// A request through a chip that doesn't do ISO-TP. Even with CAF0 it adds the
+    /// length byte to what it sends, so it goes without one, and must fit a frame.
+    /// The frames that come back run together (STN2120 v2.0.1) and are cut apart.
+    pub(super) fn stn_unframed(&mut self, payload: &[u8]) -> Result<Reply, Error> {
+        let [frame] = &isotp::frames(payload).map_err(Error::Frames)?[..] else {
+            return Err(Error::Invalid(
+                "The adapter can't send requests over 7 bytes".into(),
+            ));
+        };
+        let mut reply = self.exchange(&hex::upper(&frame[1..]))?;
+        reply.frames = reply
+            .frames
+            .iter()
+            .flat_map(|run| isotp::split(run))
+            .collect();
+        Ok(reply)
     }
 
     /// A request the chip frames and whose reply it reassembles: one line of

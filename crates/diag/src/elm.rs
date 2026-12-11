@@ -386,17 +386,27 @@ impl<T: Transport> Elm<T> {
         .chain(formatting.iter().copied())
         .chain([flow_control])
         .map(String::from);
+        let addressing: Vec<String> = header
+            .into_iter()
+            .chain([
+                // The adapter's flow control frames: "continue, no block limit, no gap".
+                format!("AT FC SH {tx}"),
+                "AT FC SD 30 00 00".into(),
+                "AT FC SM 1".into(),
+            ])
+            .collect();
+        let protocol: Vec<String> = ["AT ST FF", "AT AT 0", protocol].map(String::from).into();
+        // An STN chip forgets the header on AT SP, so there the protocol goes first.
+        // It forgets the filter and formatting too, which follow anyway.
+        let (first, then) = if self.stn.is_some() {
+            (protocol, addressing)
+        } else {
+            (addressing, protocol)
+        };
         // Some clones reset formatting when the protocol changes. ddt4all sends CAF0
         // here even to an STN chip doing ISO-TP, which turns that off again.
         let formatting_again = if isotp { "AT CAF1" } else { "AT CAF0" };
-        let commands = setup.chain(header).chain([
-            // The adapter's flow control frames: "continue, no block limit, no gap".
-            format!("AT FC SH {tx}"),
-            "AT FC SD 30 00 00".into(),
-            "AT FC SM 1".into(),
-            "AT ST FF".into(),
-            "AT AT 0".into(),
-            protocol.into(),
+        let commands = setup.chain(first).chain(then).chain([
             formatting_again.into(),
             "AT S0".into(),
             "AT AL".into(),
@@ -669,6 +679,10 @@ impl<T: Transport> Elm<T> {
                 result => return result,
             }
         }
+        if self.stn.is_some() {
+            // It can't be given frames: no counted reads or manual flow control.
+            return self.stn_unframed(payload)?.reassemble(payload[0]);
+        }
         if !self.manual_flow_control {
             if self.may_count(payload)
                 && let Some(reply) = self.counted_read(payload)?
@@ -875,7 +889,11 @@ impl<T: Transport> Elm<T> {
             self.raw("AT R1")?;
             self.responses_on = true;
         }
-        let mut heard = self.exchange(LISTEN)?;
+        let mut heard = if self.stn.is_some() {
+            self.stn_unframed(&[0x3E, 0x80])?
+        } else {
+            self.exchange(LISTEN)?
+        };
         heard.frames.retain(|frame| !answers_tester_present(frame));
         if heard.frames.is_empty() {
             return Ok(None);
@@ -1602,13 +1620,13 @@ mod tests {
             "STCSEGR 1",
             "STCSEGT 1",
             "AT CFC1",
+            "AT ST FF",
+            "AT AT 0",
+            "AT SP 6",
             "AT SH 745",
             "AT FC SH 745",
             "AT FC SD 30 00 00",
             "AT FC SM 1",
-            "AT ST FF",
-            "AT AT 0",
-            "AT SP 6",
             "AT CAF1",
             "AT S0",
             "AT AL",
@@ -1637,7 +1655,13 @@ mod tests {
         script.truncate(at);
         script.push(says(refused, &["?"]));
         script.extend(stn_can_setup().into_iter().skip(at + 1));
-        script.extend(oks(&[
+        script.extend(stn_plain_setup());
+        script
+    }
+
+    /// The CAN setup of an STN chip that doesn't do ISO-TP.
+    fn stn_plain_setup() -> Script {
+        oks(&[
             "AT WS",
             "AT E1",
             "AT S0",
@@ -1647,20 +1671,57 @@ mod tests {
             "AT CAF0",
             "AT CAF0",
             "AT CFC1",
+            "AT ST FF",
+            "AT AT 0",
+            "AT SP 6",
             "AT SH 745",
             "AT FC SH 745",
             "AT FC SD 30 00 00",
             "AT FC SM 1",
-            "AT ST FF",
-            "AT AT 0",
-            "AT SP 6",
             "AT CAF0",
             "AT S0",
             "AT AL",
             "AT AT 1",
             "AT CRA 765",
-        ]));
-        script
+        ])
+    }
+
+    /// An OBDLink SX r4.3.1, whose chip doesn't do ISO-TP.
+    fn stn2120(script: Script, bus: Bus) -> Elm<ScriptedTransport> {
+        let mut elm = elm(script, bus);
+        elm.stn = Stn::parse("STN2120 v2.0.1");
+        elm
+    }
+
+    #[test]
+    fn sets_the_header_after_the_protocol_on_an_stn_chip() {
+        let mut elm = stn2120(stn_plain_setup(), Bus::None);
+        elm.connect_can("745", "765", Some(CanBitRate::Kbps500))
+            .unwrap();
+        assert!(!elm.stn_isotp());
+        elm.transport.assert_finished();
+    }
+
+    #[test]
+    fn requests_without_the_length_byte_from_an_stn_chip_without_iso_tp() {
+        // As an OBDLink SX shows replies: frames run together, the prompt straight after.
+        let reply = |command: &str, frames: &str| (format!("{command}\r"), format!("{frames}>"));
+        let script = vec![
+            reply("1003", "037F1012"),
+            reply("2180", "100A6180010203042105060708000000"),
+        ];
+        let mut elm = stn2120(script, can());
+        assert_eq!(elm.request(&[0x10, 0x03]).unwrap(), [0x7F, 0x10, 0x12]);
+        assert_eq!(
+            elm.request(&[0x21, 0x80]).unwrap(),
+            bytes("61800102030405060708")
+        );
+        // A request needing more than one frame isn't sent.
+        assert!(matches!(
+            elm.request(&[0x2E, 0x01, 0, 0, 0, 0, 0, 0]),
+            Err(Error::Invalid(_))
+        ));
+        elm.transport.assert_finished();
     }
 
     #[test]
@@ -1727,30 +1788,8 @@ mod tests {
     fn falls_back_to_plain_elm_requests_when_the_chip_refuses_stpx() {
         let mut script = vec![says("STPX D:22F1A0,R:1", &["?"])];
         // Reconnected without the chip's ISO-TP, the request goes again.
-        script.extend(oks(&[
-            "AT WS",
-            "AT E1",
-            "AT S0",
-            "AT H0",
-            "AT L0",
-            "AT AL",
-            "AT CAF0",
-            "AT CAF0",
-            "AT CFC1",
-            "AT SH 745",
-            "AT FC SH 745",
-            "AT FC SD 30 00 00",
-            "AT FC SM 1",
-            "AT ST FF",
-            "AT AT 0",
-            "AT SP 6",
-            "AT CAF0",
-            "AT S0",
-            "AT AL",
-            "AT AT 1",
-            "AT CRA 765",
-        ]));
-        script.push(says("0322F1A0", &["0462F1A0A5"]));
+        script.extend(stn_plain_setup());
+        script.push(says("22F1A0", &["0462F1A0A5"]));
         let mut elm = obdlink(script, can());
         assert_eq!(
             elm.request(&[0x22, 0xF1, 0xA0]).unwrap(),
