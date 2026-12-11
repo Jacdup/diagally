@@ -14,6 +14,8 @@ npm install
 npm run tauri dev
 ```
 
+`npm run release` starts it the same way from an optimized build: slower to build, but faster to use.
+
 Choose **Demo** as the connection to try diagally without an adapter or a car: a simulated vehicle answers from your `ecu.zip`.
 
 ## Test
