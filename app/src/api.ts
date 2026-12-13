@@ -36,7 +36,8 @@ export type Card = {
   reads: [number, number] | null;
   ident: Ident;
 };
-export type Connected = { adapter: string; vehicles: [string, string][]; vehicle: string };
+/** A database's vehicles as (project code, name), and the one last scanned. */
+export type Vehicles = { vehicles: [string, string][]; vehicle: string };
 export type Rect = { left: number; top: number; width: number; height: number };
 export type Font = { name: string; size: number; bold: boolean; italic: boolean };
 export type Label = { text: string; alignment: string; rect: Rect; font: Font };
@@ -176,6 +177,18 @@ export type Day = {
   max_speed_kmh: number;
 };
 
+/** The engine's emissions faults: codes as written, e.g. "P0420". */
+export type ObdFaults = {
+  /** The fault lamp ("check engine") is on. */
+  lamp: boolean;
+  stored: string[];
+  pending: string[];
+  /** Null where the engine keeps none: only some markets require them. */
+  permanent: string[] | null;
+  /** The engine's self-tests, ready once run since the codes were cleared. */
+  monitors: { name: string; ready: boolean }[];
+};
+
 /** Today's date in the user's time zone, as the history files days: YYYY-MM-DD. */
 const today = () => new Date().toLocaleDateString("sv");
 
@@ -206,8 +219,10 @@ export const api = {
   logFolder: () => invoke<string>("log_folder"),
   adapters: () => invoke<Port[]>("adapters"),
   carsOnEthernet: () => invoke<EthernetCar[]>("cars_on_ethernet"),
-  connect: (adapter: string, database: string, canRate: number | null) =>
-    invoke<Connected>("connect", { adapter, database, canRate }),
+  /** Opens the adapter, on a CAN bus at `canRate` kbit/s or at the speed it finds; its identity. */
+  connect: (adapter: string, canRate: number | null) => invoke<string>("connect", { adapter, canRate }),
+  /** Opens the ECU database ECU Edit needs, forgetting the last scan. */
+  openDatabase: (database: string) => invoke<Vehicles>("open_database", { database }),
   disconnect: () => invoke<void>("disconnect"),
   scan: (vehicle: string) => invoke<Card[]>("scan", { vehicle }),
   onScanProgress: (handle: (progress: Progress) => void): Promise<UnlistenFn> =>
@@ -271,4 +286,7 @@ export const api = {
   obdRead: (pids: number[]) => invoke<ObdReading>("obd_read", { pids, day: today() }),
   /** The days recorded, by date (YYYY-MM-DD). */
   history: () => invoke<Record<string, Day>>("history"),
+  obdFaults: () => invoke<ObdFaults>("obd_faults"),
+  /** Expert mode only. */
+  clearObdFaults: () => invoke<void>("clear_obd_faults"),
 };

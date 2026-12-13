@@ -48,7 +48,7 @@ crates/diag/        core, no UI
   src/elm/log.rs      adapter logs in ddt4all's formats
   src/elm/replay.rs   replays of real ddt4all sessions (tests/fixtures/elm_traces.txt)
   src/doip.rs         DoIP client (ISO 13400-2)
-  src/obd.rs          OBD-II: ISO 15765-4 bus search, ISO 15031-5 service 01 PIDs (Dashboards)
+  src/obd.rs          OBD-II: ISO 15765-4 bus search, ISO 15031-5 PIDs (Dashboards), fault codes (Diagnostics)
   src/sim.rs          simulated car answering from the database ("Demo"), and OBD on a gentle drive
   src/session.rs      Session<A: Adapter>: scan, identify, open ECU, screens, faults, write guard
   src/db/             ecu.zip (JSON) and DDT2000 (XML) reading; data decode/encode; layouts; faults
@@ -85,8 +85,8 @@ DIAGALLY_ECU_ZIP=… cargo test --release -- --ignored   # checks against a real
 CI (`.github/workflows/ci.yml`, Ubuntu and Windows) runs exactly these. Fmt, clippy and
 tests must be clean before a commit.
 
-- **Choose Demo** as the connection to use the app with no hardware. It needs an
-  `ecu.zip`.
+- **Choose Demo** as the connection to use the app with no hardware. Its OBD needs no
+  database; ECU Edit's ECUs need an `ecu.zip`.
 - **A running `tauri dev` or `npm run release` rebuilds and restarts the app on any edit
   to a workspace crate,** and that drops its adapter connection. If the owner has the app
   open on a car, warn them before editing Rust.

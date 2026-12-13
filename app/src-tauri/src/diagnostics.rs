@@ -1,7 +1,8 @@
-//! The Diagnostics menu: checks of a whole system, such as air conditioning, on
-//! the ECUs the scan found (crate `systems`). Systems come built in, and from
-//! JSON files in the user's systems folder; one there replaces the built-in
-//! system of the same name.
+//! The Diagnostics menu: the engine's OBD fault codes, which need no database,
+//! and checks of a whole system, such as air conditioning, on the ECUs the scan
+//! found (crate `systems`). Systems come built in, and from JSON files in the
+//! user's systems folder; one there replaces the built-in system of the same
+//! name.
 //!
 //! Nothing is kept here between commands: the UI holds each ECU's reading and
 //! hands it back, so a check is plain repetition until the user stops it.
@@ -10,11 +11,13 @@ use std::fs;
 use std::path::PathBuf;
 
 use diag::db::Protocol;
+use diag::obd;
+use diag::session::{self, Error};
 use serde::Serialize;
 use systems::{Part, Reading, Report, System};
 use tauri::{AppHandle, Manager};
 
-use crate::{Job, Result, card, on_session, text, work};
+use crate::{Job, NO_DATABASE, Result, card, obd_link, on_session, text, work};
 
 /// The systems to choose from, and where more can be added.
 #[derive(Debug, Serialize)]
@@ -39,6 +42,32 @@ pub struct Taking {
 
 fn folder(app: &AppHandle) -> Option<PathBuf> {
     Some(app.path().app_config_dir().ok()?.join("systems"))
+}
+
+/// The engine's OBD fault codes, and which of its monitors have run.
+#[tauri::command]
+pub async fn obd_faults(app: AppHandle) -> Result<obd::Faults> {
+    work(app, |state, app| {
+        let link = obd_link(state, app)?;
+        on_session(state, app, Job::ReadOnly, |session| {
+            session.run_on_adapter(|adapter| obd::faults(adapter, &link).map_err(Error::from))
+        })
+    })
+    .await
+}
+
+/// Clears the engine's OBD fault codes, in Expert mode only: its monitors go
+/// back to not ready, which fails an emissions inspection until they have run.
+#[tauri::command]
+pub async fn clear_obd_faults(app: AppHandle) -> Result<()> {
+    work(app, |state, app| {
+        session::allowed(&[obd::CLEAR], state.expert).map_err(text)?;
+        let link = obd_link(state, app)?;
+        on_session(state, app, Job::Write, |session| {
+            session.run_on_adapter(|adapter| obd::clear(adapter, &link).map_err(Error::from))
+        })
+    })
+    .await
 }
 
 #[tauri::command]
@@ -82,7 +111,7 @@ pub fn list_systems(app: AppHandle) -> Systems {
 #[tauri::command]
 pub async fn system_ecus(app: AppHandle, system: System) -> Result<Vec<Taking>> {
     work(app, move |state, _| {
-        let db = state.db.as_ref().ok_or("Not connected")?;
+        let db = state.db.as_ref().ok_or(NO_DATABASE)?;
         Ok(systems::participants(&system, &db.ecus, &state.found)
             .into_iter()
             .map(|participant| Taking {
@@ -107,7 +136,7 @@ pub async fn read_system_ecu(
     previous: Option<Reading>,
 ) -> Result<Reading> {
     work(app, move |state, app| {
-        let db = state.db.as_ref().ok_or("Not connected")?;
+        let db = state.db.as_ref().ok_or(NO_DATABASE)?;
         let participant = systems::participants(&system, &db.ecus, &state.found)
             .into_iter()
             .find(|p| p.found.address == address && p.found.bus == bus)
@@ -125,7 +154,7 @@ pub async fn read_system_ecu(
         let file = state
             .db
             .as_mut()
-            .ok_or("Not connected")?
+            .ok_or(NO_DATABASE)?
             .ecu_file(&href)
             .map_err(text)?;
         on_session(state, app, Job::ReadOnly, |session| {

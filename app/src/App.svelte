@@ -15,10 +15,13 @@
   import Toast from "./Toast.svelte";
   import { allUtilities, bySection, openUtility, utilities } from "./utilities";
 
-  // What the screens share: the connection, the last scan, the ECU open, and settings.
+  // What the screens share: the connection, the database, the last scan, the ECU
+  // open, and settings.
   let active = $state<ScreenId>("ecu");
   /** The adapter's identity; empty while not connected. */
   let adapter = $state("");
+  /** The open database's path; empty until ECU Edit opens one. */
+  let database = $state("");
   let vehicles = $state<[string, string][]>([]);
   let vehicle = $state("");
   let cards = $state<Card[]>([]);
@@ -35,7 +38,7 @@
 
   const screen = $derived(screens.find((screen) => screen.id === active) ?? screens[0]);
   const connected = $derived(adapter !== "");
-  /** Diagnostics checks the ECUs a scan matched. */
+  /** Diagnostics checks systems on the ECUs a scan matched. */
   const scanned = $derived(connected && cards.some((card) => card.matched !== "unknown"));
 
   // Each screen, and each ECU opened, starts at its top.
@@ -44,10 +47,10 @@
     main.scrollTo(0, 0);
   });
 
-  function onconnected(identity: string, list: [string, string][], last: string) {
+  function onconnected(identity: string) {
     adapter = identity;
-    vehicles = list;
-    vehicle = last;
+    database = "";
+    vehicles = [];
     cards = [];
     searched = false;
     ecu = null;
@@ -55,6 +58,7 @@
 
   function disconnect() {
     adapter = "";
+    database = "";
     cards = [];
     ecu = null;
     api.disconnect().catch(report);
@@ -91,13 +95,7 @@
 <div class="body">
   <nav class="rail" aria-label={s.screens.label}>
     {#each screens as item (item.id)}
-      {@const waiting = item.needs === "scan" && !scanned}
-      <button
-        aria-current={item.id === active ? "page" : undefined}
-        disabled={waiting}
-        title={waiting ? s.diagnostics.scanFirst : undefined}
-        onclick={() => (active = item.id)}
-      >
+      <button aria-current={item.id === active ? "page" : undefined} onclick={() => (active = item.id)}>
         <Icon name={item.icon} />{s.screens[item.id]}
       </button>
     {/each}
@@ -106,12 +104,10 @@
   <main bind:this={main}>
     {#if screen.needs && !connected}
       <Connect {onconnected} />
-    {:else if screen.needs === "scan" && !scanned}
-      <p class="muted">{s.diagnostics.scanFirst}</p>
     {:else if active === "ecu"}
-      <EcuEdit {vehicles} bind:vehicle bind:cards bind:searched bind:ecu {expert} />
+      <EcuEdit bind:database bind:vehicles bind:vehicle bind:cards bind:searched bind:ecu {expert} />
     {:else if active === "diagnostics"}
-      <Diagnostics />
+      <Diagnostics {scanned} {expert} />
     {:else if active === "dashboards"}
       <Dashboards {units} />
     {:else if active === "logs"}

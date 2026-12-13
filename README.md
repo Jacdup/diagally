@@ -16,7 +16,7 @@ npm run tauri dev
 
 `npm run release` starts it the same way from an optimized build: slower to build, but faster to use.
 
-Choose **Demo** as the connection to try diagally without an adapter or a car: a simulated vehicle answers from your `ecu.zip`.
+Choose **Demo** as the connection to try diagally without an adapter or a car: a simulated vehicle answers OBD-II, and in ECU Edit as the ECUs in your `ecu.zip`.
 
 ## Test
 
@@ -26,9 +26,11 @@ cargo test --workspace
 
 `crates/diag/tests/real_database.rs` explains the extra checks against a real `ecu.zip` and ddt4all's session logs, which aren't in the repository. [docs/hardware-validation.md](docs/hardware-validation.md) is the checklist for trying diagally on a car.
 
-## System diagnostics
+## Diagnostics
 
-**Diagnostics** checks a whole system, such as air conditioning, across the car's ECUs and names the first step that fails. Systems are JSON files, so adding one needs no code: see [docs/systems.md](docs/systems.md).
+**Diagnostics** reads the engine's OBD-II fault codes (stored, pending and permanent), the fault lamp, and which emissions self-tests have run. That needs no ECU database. Clearing the codes needs Expert mode, as it sets the self-tests back to not ready.
+
+Once ECU Edit has scanned the car, Diagnostics also checks a whole system, such as air conditioning, across the car's ECUs and names the first step that fails. Systems are JSON files, so adding one needs no code: see [docs/systems.md](docs/systems.md).
 
 ## Dashboards and Logs
 
@@ -42,7 +44,7 @@ diagally follows the system's language where it has a translation, and English o
 
 ## ECU database
 
-No ECU definitions ship with diagally. Supply your own: ddt4all's `ecu.zip`, or DDT2000's data (its folder, or a zip of it), whose `ecus` folder of XML files diagally reads as ddt4all converts it. To choose the folder, pick `ecus/eculist.xml` in it.
+No ECU definitions ship with diagally. ECU Edit and system checks need them; OBD-II (Diagnostics' fault codes, Dashboards and Logs) doesn't. Choose them in ECU Edit: ddt4all's `ecu.zip`, or DDT2000's data (its folder, or a zip of it), whose `ecus` folder of XML files diagally reads as ddt4all converts it. To choose the folder, pick `ecus/eculist.xml` in it.
 
 ## Licence
 

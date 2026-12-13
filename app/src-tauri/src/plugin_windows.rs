@@ -9,7 +9,7 @@ use plugins::{Ecu, Error, Level, Plugin, Status, View};
 use serde::Serialize;
 use tauri::AppHandle;
 
-use crate::{DiagSession, Result, work};
+use crate::{DiagSession, NO_DATABASE, Result, work};
 
 /// An open plugin window's plugin, and the definition of the ECU it works on.
 pub struct Open {
@@ -42,7 +42,7 @@ pub fn plugin_list() -> Vec<Listed> {
 pub async fn plugin_open(app: AppHandle, id: String) -> Result<View> {
     work(app, move |state, _| {
         let info = plugins::find(&id).ok_or("No such plugin")?;
-        let db = state.db.as_mut().ok_or("Not connected")?;
+        let db = state.db.as_mut().ok_or(NO_DATABASE)?;
         // ecu.zip names definitions .json; DDT2000 data, .xml.
         let file = db
             .ecu_file(&format!("{}.json", info.ecu))

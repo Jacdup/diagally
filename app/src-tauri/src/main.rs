@@ -43,6 +43,8 @@ type DiagSession = Session<Box<dyn Adapter + Send>>;
 
 /// What a command says when the adapter was lost and is back.
 const RECONNECTED: &str = "Adapter reconnected. Check the result before repeating the last action.";
+/// What a command needing ECU definitions says without them.
+const NO_DATABASE: &str = "Choose an ECU database in ECU Edit first.";
 
 /// Remembered between runs. Expert mode isn't: it starts off every time.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -160,9 +162,9 @@ struct Port {
     description: String,
 }
 
+/// A database's vehicles, and the one last scanned.
 #[derive(Debug, Serialize)]
-struct Connected {
-    adapter: String,
+struct Vehicles {
     /// (project code, vehicle name) for vehicles in the database, by name.
     vehicles: Vec<(String, String)>,
     vehicle: String,
@@ -263,17 +265,17 @@ fn session_log(app: &AppHandle) -> Option<SessionLog> {
     log_dir(app).and_then(|dir| SessionLog::in_dir(&dir).ok())
 }
 
-/// Opens `adapter` (a serial port, "<ip>:<port>", or the simulator of `database`),
-/// returning it and its identity. Port 13400 is a car's DoIP gateway.
+/// Opens `adapter` (a serial port, "<ip>:<port>", or the simulator, which has
+/// no ECUs until a database is opened), returning it and its identity. Port
+/// 13400 is a car's DoIP gateway.
 fn open_adapter(
     can_rate: Option<elm::CanBitRate>,
     adapter: &str,
-    database: &str,
     app: &AppHandle,
 ) -> Result<(Box<dyn Adapter + Send>, String)> {
     if adapter == SIMULATOR {
-        let simulated = Database::open(database).map_err(text)?;
-        return Ok((Box::new(Simulator::new(simulated)), SIMULATOR.to_owned()));
+        let simulated = Simulator::new(Database::empty());
+        return Ok((Box::new(simulated), SIMULATOR.to_owned()));
     }
     if adapter
         .rsplit_once(':')
@@ -320,7 +322,7 @@ fn recover(state: &mut State, app: &AppHandle, error: Error) -> String {
         return text(error);
     };
     let resume = old.release_adapter();
-    let reopened = open_adapter(state.can_rate, &state.adapter, "", app)
+    let reopened = open_adapter(state.can_rate, &state.adapter, app)
         .and_then(|(link, _)| resume(link).map_err(text));
     match reopened {
         Ok(session) => {
@@ -392,6 +394,18 @@ fn session(state: &mut State) -> Result<&mut DiagSession> {
         .session
         .as_mut()
         .ok_or_else(|| "Not connected".to_owned())
+}
+
+/// Where the car's engine answers OBD, found the first time it is needed.
+fn obd_link(state: &mut State, app: &AppHandle) -> Result<diag::obd::Link> {
+    if let Some(link) = &state.obd {
+        return Ok(link.clone());
+    }
+    let link = on_session(state, app, Job::ReadOnly, |session| {
+        session.run_on_adapter(|adapter| diag::obd::connect(adapter).map_err(Error::from))
+    })?;
+    state.obd = Some(link.clone());
+    Ok(link)
 }
 
 fn card(db: &Database, ecu: &Found) -> Card {
@@ -496,33 +510,23 @@ async fn cars_on_ethernet() -> Result<Vec<EthernetCar>> {
         .collect())
 }
 
+/// Opens `adapter`, returning its identity. OBD needs nothing more; ECU Edit
+/// opens a database.
 #[tauri::command]
-async fn connect(
-    app: AppHandle,
-    adapter: String,
-    database: String,
-    can_rate: Option<u16>,
-) -> Result<Connected> {
+async fn connect(app: AppHandle, adapter: String, can_rate: Option<u16>) -> Result<String> {
     work(app, move |state, app| {
         reset(state);
-        let db = Database::open(&database).map_err(text)?;
         state.can_rate = match can_rate {
             None => None,
             Some(250) => Some(elm::CanBitRate::Kbps250),
             Some(500) => Some(elm::CanBitRate::Kbps500),
             _ => return Err("Invalid CAN speed".into()),
         };
-        let (link, identity) = open_adapter(state.can_rate, &adapter, &database, app)?;
+        let (link, identity) = open_adapter(state.can_rate, &adapter, app)?;
         state.adapter = adapter.clone();
         let mut settings = load_settings(app);
         settings.adapter = adapter;
-        settings.database = database;
         save_settings(app, &settings);
-        let connected = Connected {
-            adapter: identity,
-            vehicles: vehicles(&db),
-            vehicle: settings.vehicle,
-        };
         let mut session = Session::new(link);
         session.expert = state.expert;
         // As in ddt4all, the demo isn't logged.
@@ -532,8 +536,34 @@ async fn connect(
             session.log_screens_to(log);
         }
         state.session = Some(session);
+        Ok(identity)
+    })
+    .await
+}
+
+/// Opens the ECU database at `database`, forgetting the last scan, whose ECUs
+/// were another's. The simulator then answers as the database's ECUs.
+#[tauri::command]
+async fn open_database(app: AppHandle, database: String) -> Result<Vehicles> {
+    work(app, move |state, app| {
+        let db = Database::open(&database).map_err(text)?;
+        if state.adapter == SIMULATOR {
+            let simulated = Simulator::new(Database::open(&database).map_err(text)?);
+            session(state)?
+                .replace_adapter(Box::new(simulated))
+                .map_err(text)?;
+        }
+        let mut settings = load_settings(app);
+        settings.database = database;
+        save_settings(app, &settings);
+        state.found.clear();
+        state.layout = None;
+        let opened = Vehicles {
+            vehicles: vehicles(&db),
+            vehicle: settings.vehicle,
+        };
         state.db = Some(db);
-        Ok(connected)
+        Ok(opened)
     })
     .await
 }
@@ -678,7 +708,7 @@ async fn load_car(app: AppHandle, name: String) -> Result<Loaded> {
             .into_iter()
             .find(|car| car.name == name)
             .ok_or("That car is no longer saved")?;
-        let db = state.db.as_ref().ok_or("Not connected")?;
+        let db = state.db.as_ref().ok_or(NO_DATABASE)?;
         let cards = car.ecus.iter().map(|ecu| card(db, ecu)).collect();
         state.found = car.ecus;
         // A closest-match search goes by the car's vehicle, as after its scan.
@@ -713,7 +743,7 @@ fn open_found(state: &mut State, app: &AppHandle, found: &Found) -> Result<EcuVi
         .definition
         .clone()
         .ok_or("No definition for this ECU")?;
-    let db = state.db.as_mut().ok_or("Not connected")?;
+    let db = state.db.as_mut().ok_or(NO_DATABASE)?;
     let mut file = db.ecu_file(&href).map_err(text)?;
     let mut layout = db.layout(&href).map_err(text)?.unwrap_or_default();
     layout.add_unlisted(&mut file);
@@ -750,7 +780,7 @@ async fn definitions(
     every: bool,
 ) -> Result<Vec<Definition>> {
     work(app, move |state, app| {
-        let db = state.db.as_ref().ok_or("Not connected")?;
+        let db = state.db.as_ref().ok_or(NO_DATABASE)?;
         let vehicle = load_settings(app).vehicle;
         let project = (!vehicle.is_empty()).then_some(vehicle.as_str());
         let hrefs: Vec<String> = match (address, bus) {
@@ -797,7 +827,7 @@ async fn definitions(
 #[tauri::command]
 async fn choose_definition(app: AppHandle, href: String) -> Result<Chosen> {
     work(app, move |state, app| {
-        let db = state.db.as_ref().ok_or("Not connected")?;
+        let db = state.db.as_ref().ok_or(NO_DATABASE)?;
         let entry = db
             .ecus
             .get(&href)
@@ -819,7 +849,7 @@ async fn choose_definition(app: AppHandle, href: String) -> Result<Chosen> {
         state.found[at].definition = Some((href, Match::Chosen));
         let found = state.found[at].clone();
         let ecu = open_found(state, app, &found)?;
-        let db = state.db.as_ref().ok_or("Not connected")?;
+        let db = state.db.as_ref().ok_or(NO_DATABASE)?;
         let cards = state.found.iter().map(|ecu| card(db, ecu)).collect();
         Ok(Chosen { ecu, cards })
     })
@@ -864,7 +894,7 @@ fn screen_of(state: &State, name: &str) -> Result<diag::db::Screen> {
 #[tauri::command]
 async fn picture(app: AppHandle, name: String) -> Result<tauri::ipc::Response> {
     work(app, move |state, _| {
-        let db = state.db.as_mut().ok_or("Not connected")?;
+        let db = state.db.as_mut().ok_or(NO_DATABASE)?;
         let gif = db.picture(&name).map_err(text)?;
         Ok(tauri::ipc::Response::new(gif.ok_or("No such picture")?))
     })
@@ -1032,6 +1062,7 @@ fn main() {
             adapters,
             cars_on_ethernet,
             connect,
+            open_database,
             disconnect,
             scan,
             find_closest,
@@ -1057,6 +1088,8 @@ fn main() {
             diagnostics::system_ecus,
             diagnostics::read_system_ecu,
             diagnostics::evaluate_system,
+            diagnostics::obd_faults,
+            diagnostics::clear_obd_faults,
             dashboards::obd_pids,
             dashboards::obd_read,
             history::history,

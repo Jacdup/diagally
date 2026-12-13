@@ -1,15 +1,11 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { open } from "@tauri-apps/plugin-dialog";
   import { api, type EthernetCar, type Port } from "./api";
   import { report } from "./notice.svelte";
   import { s } from "./strings";
   import Segmented from "./Segmented.svelte";
 
-  let {
-    onconnected,
-  }: { onconnected: (adapter: string, vehicles: [string, string][], vehicle: string) => void } =
-    $props();
+  let { onconnected }: { onconnected: (adapter: string) => void } = $props();
 
   /** The port of cars' diagnostic gateways. */
   const DOIP_PORT = ":13400";
@@ -24,7 +20,6 @@
   let cars = $state<EthernetCar[]>([]);
   let car = $state("");
   let looking = $state(false);
-  let database = $state("");
   let busy = $state(false);
 
   // Ports the system doesn't say the type of show under both USB and Bluetooth.
@@ -48,7 +43,6 @@
     try {
       const [saved, found] = await Promise.all([api.settings(), api.adapters()]);
       ports = found;
-      database = saved.database;
       if (saved.adapter === SIMULATOR) {
         mode = "demo";
       } else if (saved.adapter.endsWith(DOIP_PORT)) {
@@ -87,23 +81,12 @@
     }
   }
 
-  async function browse() {
-    const path = await open({
-      filters: [
-        { name: s.connect.database, extensions: ["zip"] },
-        { name: s.connect.ddt2000Folder, extensions: ["xml"] },
-      ],
-    });
-    if (typeof path === "string") database = path;
-  }
-
   async function connect(event: SubmitEvent) {
     event.preventDefault();
     busy = true;
     try {
       const automatic = mode === "demo" || mode === "ethernet" || speed === "auto";
-      const done = await api.connect(target, database, automatic ? null : speed === "fast" ? 500 : 250);
-      onconnected(done.adapter, done.vehicles, done.vehicle);
+      onconnected(await api.connect(target, automatic ? null : speed === "fast" ? 500 : 250));
     } catch (error) {
       report(error);
     } finally {
@@ -175,22 +158,7 @@
     </div>
   {/if}
 
-  <div class="field">
-    <span>{s.connect.database}</span>
-    <div class="row">
-      <input
-        readonly
-        value={database}
-        placeholder={s.connect.databaseHint}
-        title={database}
-        aria-label={s.connect.database}
-      />
-      <button type="button" onclick={browse} disabled={busy}>{s.connect.browse}</button>
-    </div>
-    {#if !database}<p class="muted small">{s.connect.needDatabase}</p>{/if}
-  </div>
-
-  <button class="primary wide" disabled={busy || !database || !target}>
+  <button class="primary wide" disabled={busy || !target}>
     {busy ? s.connect.connecting : s.connect.connect}
   </button>
 </form>
