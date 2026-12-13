@@ -177,14 +177,22 @@ export type Day = {
   max_speed_kmh: number;
 };
 
-/** The engine's emissions faults: codes as written, e.g. "P0420". */
+/** A fault code an emissions ECU reports, as written, e.g. "P0420", and how. */
+export type ObdCode = {
+  code: string;
+  /** The ECU, by the ID it is asked on: "7E0" is the engine. */
+  ecu: string;
+  stored: boolean;
+  /** Seen once: the next drive may confirm it. */
+  pending: boolean;
+  /** Kept until its test passes, whatever clears the others. */
+  permanent: boolean;
+};
+/** The emissions ECUs' faults. */
 export type ObdFaults = {
-  /** The fault lamp ("check engine") is on. */
+  /** The engine's fault lamp ("check engine") is on. */
   lamp: boolean;
-  stored: string[];
-  pending: string[];
-  /** Null where the engine keeps none: only some markets require them. */
-  permanent: string[] | null;
+  codes: ObdCode[];
   /** The engine's self-tests, ready once run since the codes were cleared. */
   monitors: { name: string; ready: boolean }[];
 };
@@ -287,6 +295,8 @@ export const api = {
   /** The days recorded, by date (YYYY-MM-DD). */
   history: () => invoke<Record<string, Day>>("history"),
   obdFaults: () => invoke<ObdFaults>("obd_faults"),
+  /** The faults of an ECU the last scan found, as its definition decodes them. */
+  readEcuFaults: (address: string, bus: Card["bus"]) => invoke<Fault[]>("read_ecu_faults", { address, bus }),
   /** Expert mode only. */
   clearObdFaults: () => invoke<void>("clear_obd_faults"),
 };

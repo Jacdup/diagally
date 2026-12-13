@@ -937,18 +937,104 @@ dialog form {
   margin: 0;
 }
 
-.codes {
-  display: grid;
-  grid-template-columns: max-content 1fr;
-  gap: 0.3rem 1.25rem;
+/* A fault a line, opening onto what is known of it */
+.fault-rows {
   margin: 0 0 1rem;
+  padding: 0;
+  list-style: none;
 }
 
-.codes dt {
+.fault-rows > li {
+  border-bottom: 1px solid var(--border);
+}
+
+.fault-rows .fault-rows {
+  margin: 0 0 0.5rem 1.25rem;
+}
+
+.fault-rows .fault-rows > li:last-child {
+  border-bottom: none;
+}
+
+.fault-rows summary,
+.row-plain {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.4rem 0.75rem;
+  padding: 0.5rem 0;
+}
+
+.fault-rows summary {
+  list-style: none;
+  cursor: pointer;
+}
+
+.fault-rows summary::-webkit-details-marker {
+  display: none;
+}
+
+/* Opens onto more, as a card does onto a page. */
+.fault-rows summary::before {
+  content: "";
+  flex: none;
+  align-self: center;
+  width: 0.4rem;
+  height: 0.4rem;
+  margin: 0 0.15rem;
+  border: solid var(--muted);
+  border-width: 2px 2px 0 0;
+  transform: rotate(45deg);
+  transition: transform 0.15s;
+}
+
+.fault-rows details[open] > summary::before {
+  transform: rotate(135deg);
+}
+
+.row-plain {
+  padding-left: 1.15rem;
+}
+
+.fault-rows .code {
+  font-variant-numeric: tabular-nums;
+}
+
+.fault-rows .what {
+  flex: 1 1 14rem;
+}
+
+.fault-rows .about {
+  max-width: 60rem;
+  margin: 0 0 0.75rem 1.15rem;
+}
+
+.about p {
+  margin: 0 0 0.75rem;
+}
+
+.about h4 {
+  margin: 0.75rem 0 0.25rem;
+  font-size: 0.9rem;
+}
+
+.about ul {
+  margin: 0;
+  padding-left: 1.25rem;
+}
+
+dl.about {
+  display: grid;
+  grid-template-columns: minmax(180px, max-content) 1fr;
+  gap: 0.2rem 1.25rem;
+  font-size: 0.9rem;
+}
+
+dl.about dt {
   color: var(--muted);
 }
 
-.codes dd {
+dl.about dd {
   margin: 0;
   overflow-wrap: anywhere;
 }

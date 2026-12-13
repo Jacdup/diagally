@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import { api, type ObdFaults } from "./api";
   import { confirm, report } from "./notice.svelte";
+  import { meanings, type CodeInfo } from "./obdCodes";
   import { s } from "./strings";
 
   let { expert }: { expert: boolean } = $props();
@@ -10,6 +11,10 @@
   /** Why they couldn't be read, which mustn't pass for no faults. */
   let failed = $state("");
   let busy = $state(true);
+  /** The standard codes' meanings, once loaded. */
+  let meaning = $state.raw<Record<string, CodeInfo>>({});
+
+  const kinds = ["stored", "pending", "permanent"] as const;
 
   async function read() {
     busy = true;
@@ -35,7 +40,10 @@
     await read();
   }
 
-  onMount(read);
+  onMount(() => {
+    read();
+    meanings().then((all) => (meaning = all), report);
+  });
 </script>
 
 <section class="panel">
@@ -56,15 +64,49 @@
     </button>
   </div>
   {#if faults}
-    <dl class="codes">
-      {#each ["stored", "pending", "permanent"] as const as kind (kind)}
-        {@const codes = faults[kind]}
-        {#if codes}
-          <dt>{s.obd.kinds[kind]}</dt>
-          <dd>{codes.length ? codes.join(", ") : s.obd.none}</dd>
-        {/if}
-      {/each}
-    </dl>
+    {#if faults.codes.length}
+      <ul class="fault-rows">
+        {#each faults.codes as code (`${code.ecu} ${code.code}`)}
+          {@const info = meaning[code.code]}
+          {#snippet row()}
+            <strong class="code">{code.code}</strong>
+            <span class="what">{info?.title ?? s.obd.ownCode}</span>
+            <span class="muted small">{s.obd.ecu(code.ecu)}</span>
+            {#each kinds.filter((kind) => code[kind]) as kind (kind)}
+              <span class="tag {kind === 'pending' ? 'warn' : 'fail'}">{s.obd.kinds[kind]}</span>
+            {/each}
+          {/snippet}
+          <li>
+            {#if info}
+              <details>
+                <summary>{@render row()}</summary>
+                <div class="about">
+                  <p>{info.description}</p>
+                  {#if info.causes.length}
+                    <h4>{s.obd.causes}</h4>
+                    <ul>
+                      {#each info.causes as cause (cause.text)}
+                        <li>{cause.text} <span class="muted small">{s.obd.likelihoods[cause.likelihood]}</span></li>
+                      {/each}
+                    </ul>
+                  {/if}
+                  {#if info.symptoms.length}
+                    <h4>{s.obd.symptoms}</h4>
+                    <ul>
+                      {#each info.symptoms as symptom (symptom)}<li>{symptom}</li>{/each}
+                    </ul>
+                  {/if}
+                </div>
+              </details>
+            {:else}
+              <div class="row-plain">{@render row()}</div>
+            {/if}
+          </li>
+        {/each}
+      </ul>
+    {:else}
+      <p>{s.obd.none}</p>
+    {/if}
     {#if faults.monitors.length}
       <h3>{s.obd.readiness}</h3>
       <ul class="monitors">

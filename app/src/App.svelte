@@ -38,8 +38,6 @@
 
   const screen = $derived(screens.find((screen) => screen.id === active) ?? screens[0]);
   const connected = $derived(adapter !== "");
-  /** Diagnostics checks systems on the ECUs a scan matched. */
-  const scanned = $derived(connected && cards.some((card) => card.matched !== "unknown"));
 
   // Each screen, and each ECU opened, starts at its top.
   $effect(() => {
@@ -107,7 +105,7 @@
     {:else if active === "ecu"}
       <EcuEdit bind:database bind:vehicles bind:vehicle bind:cards bind:searched bind:ecu {expert} />
     {:else if active === "diagnostics"}
-      <Diagnostics {scanned} {expert} />
+      <Diagnostics {cards} {expert} />
     {:else if active === "dashboards"}
       <Dashboards {units} />
     {:else if active === "logs"}

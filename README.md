@@ -28,9 +28,9 @@ cargo test --workspace
 
 ## Diagnostics
 
-**Diagnostics** reads the engine's OBD-II fault codes (stored, pending and permanent), the fault lamp, and which emissions self-tests have run. That needs no ECU database. Clearing the codes needs Expert mode, as it sets the self-tests back to not ready.
+**Diagnostics** reads the OBD-II fault codes (stored, pending and permanent) of every emissions ECU, such as the engine and the gearbox, the fault lamp, and which emissions self-tests have run. That needs no ECU database. Open a standard code to see what it means, its likely causes and its symptoms. Clearing the codes needs Expert mode, as it sets the self-tests back to not ready.
 
-Once ECU Edit has scanned the car, Diagnostics also checks a whole system, such as air conditioning, across the car's ECUs and names the first step that fails. Systems are JSON files, so adding one needs no code: see [docs/systems.md](docs/systems.md).
+Once ECU Edit has scanned the car, Diagnostics also reads every ECU's own faults, as its definition describes them, and checks a whole system, such as air conditioning, across the car's ECUs, naming the first step that fails. Systems are JSON files, so adding one needs no code: see [docs/systems.md](docs/systems.md).
 
 ## Dashboards and Logs
 

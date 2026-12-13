@@ -142,12 +142,21 @@ const en = {
     more: (count: number) => `${count} more. Refine the search.`,
   },
   obd: {
-    title: "Engine fault codes",
+    title: "OBD fault codes",
     reading: "Reading…",
     lampOn: "Fault lamp on",
     lampOff: "Fault lamp off",
     kinds: { stored: "Stored", pending: "Pending", permanent: "Permanent" },
-    none: "None",
+    none: "No fault codes.",
+    /** The emissions ECU asked on `id`. */
+    ecu: (id: string) =>
+      ({ "7E0": "Engine", "18DA10F1": "Engine", "7E1": "Gearbox", "18DA18F1": "Gearbox" } as Record<string, string>)[
+        id
+      ] ?? `ECU ${id}`,
+    ownCode: "The manufacturer's own code",
+    causes: "Likely causes",
+    symptoms: "Symptoms",
+    likelihoods: { high: "Often", medium: "Sometimes", low: "Rarely" },
     readiness: "Readiness",
     ready: "Ready",
     notReady: "Not ready",
@@ -155,7 +164,7 @@ const en = {
     clear: "Clear codes",
     expertToClear: "Clearing needs Expert mode.",
     confirmClear:
-      "Clear the engine's fault codes? Its self-tests start over, and an emissions test fails until they have run.",
+      "Clear the OBD fault codes? The engine's self-tests start over, and an emissions test fails until they have run.",
     monitors: {
       misfire: "Misfire",
       fuelSystem: "Fuel system",
@@ -174,6 +183,12 @@ const en = {
       exhaustGasSensor: "Exhaust gas sensor",
       particulateFilter: "Particulate filter",
     } as Record<string, string>,
+  },
+  ecuFaults: {
+    title: "ECU faults",
+    scanFirst: "Scan the car in ECU Edit to read every ECU's faults.",
+    reading: (done: number, total: number) => `Reading ${done + 1} of ${total}…`,
+    none: "No faults",
   },
   diagnostics: {
     title: "System checks",

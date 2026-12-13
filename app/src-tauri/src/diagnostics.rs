@@ -1,8 +1,9 @@
-//! The Diagnostics menu: the engine's OBD fault codes, which need no database,
-//! and checks of a whole system, such as air conditioning, on the ECUs the scan
-//! found (crate `systems`). Systems come built in, and from JSON files in the
-//! user's systems folder; one there replaces the built-in system of the same
-//! name.
+//! The Diagnostics menu: the emissions ECUs' OBD fault codes, which need no
+//! database; the faults of every ECU the scan found; and checks of a whole
+//! system, such as air conditioning, on those ECUs (crate `systems`). Systems
+//! come built in, and from JSON files in the user's systems folder; one there
+//! replaces the built-in system of the same name. An ECU open in ECU Edit stays
+//! open throughout.
 //!
 //! Nothing is kept here between commands: the UI holds each ECU's reading and
 //! hands it back, so a check is plain repetition until the user stops it.
@@ -10,14 +11,14 @@
 use std::fs;
 use std::path::PathBuf;
 
-use diag::db::Protocol;
+use diag::db::{Fault, Protocol};
 use diag::obd;
 use diag::session::{self, Error};
 use serde::Serialize;
 use systems::{Part, Reading, Report, System};
 use tauri::{AppHandle, Manager};
 
-use crate::{Job, NO_DATABASE, Result, card, obd_link, on_session, text, work};
+use crate::{Job, NO_DATABASE, Result, card, obd_ecus, obd_link, on_session, text, work};
 
 /// The systems to choose from, and where more can be added.
 #[derive(Debug, Serialize)]
@@ -44,27 +45,56 @@ fn folder(app: &AppHandle) -> Option<PathBuf> {
     Some(app.path().app_config_dir().ok()?.join("systems"))
 }
 
-/// The engine's OBD fault codes, and which of its monitors have run.
+/// The emissions ECUs' OBD fault codes, and which of the engine's monitors
+/// have run.
 #[tauri::command]
 pub async fn obd_faults(app: AppHandle) -> Result<obd::Faults> {
     work(app, |state, app| {
         let link = obd_link(state, app)?;
+        let ecus = obd_ecus(state, app, &link)?;
         on_session(state, app, Job::ReadOnly, |session| {
-            session.run_on_adapter(|adapter| obd::faults(adapter, &link).map_err(Error::from))
+            session
+                .run_on_adapter(|adapter| obd::faults(adapter, &link, &ecus).map_err(Error::from))
         })
     })
     .await
 }
 
-/// Clears the engine's OBD fault codes, in Expert mode only: its monitors go
-/// back to not ready, which fails an emissions inspection until they have run.
+/// Clears the emissions ECUs' OBD fault codes, in Expert mode only: the
+/// engine's monitors go back to not ready, which fails an emissions inspection
+/// until they have run.
 #[tauri::command]
 pub async fn clear_obd_faults(app: AppHandle) -> Result<()> {
     work(app, |state, app| {
         session::allowed(&[obd::CLEAR], state.expert).map_err(text)?;
         let link = obd_link(state, app)?;
+        let ecus = obd_ecus(state, app, &link)?;
         on_session(state, app, Job::Write, |session| {
-            session.run_on_adapter(|adapter| obd::clear(adapter, &link).map_err(Error::from))
+            session.run_on_adapter(|adapter| obd::clear(adapter, &link, &ecus).map_err(Error::from))
+        })
+    })
+    .await
+}
+
+/// The faults of the ECU at `address` on `bus` that the last scan found, as
+/// its definition decodes them.
+#[tauri::command]
+pub async fn read_ecu_faults(app: AppHandle, address: String, bus: Protocol) -> Result<Vec<Fault>> {
+    work(app, move |state, app| {
+        let href = state
+            .found
+            .iter()
+            .find(|found| found.address == address && found.bus == bus)
+            .and_then(|found| found.definition.as_ref())
+            .map(|(href, _)| href.clone())
+            .ok_or("Scan again: that ECU is gone")?;
+        let db = state.db.as_mut().ok_or(NO_DATABASE)?;
+        let file = db.ecu_file(&href).map_err(text)?;
+        on_session(state, app, Job::ReadOnly, |session| {
+            session.aside(|session| {
+                session.open(file.clone())?;
+                session.read_faults()
+            })
         })
     })
     .await
@@ -158,13 +188,15 @@ pub async fn read_system_ecu(
             .ecu_file(&href)
             .map_err(text)?;
         on_session(state, app, Job::ReadOnly, |session| {
-            systems::read(
-                session,
-                file.clone(),
-                &system,
-                part.clone(),
-                previous.clone(),
-            )
+            session.aside(|session| {
+                systems::read(
+                    session,
+                    file.clone(),
+                    &system,
+                    part.clone(),
+                    previous.clone(),
+                )
+            })
         })
     })
     .await

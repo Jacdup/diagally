@@ -1,8 +1,8 @@
 //! A pretend vehicle for working without hardware: each ECU in the database
 //! answers as its definition says, with steady live values, like a parked car,
 //! and two faults until they are cleared. Its OBD values follow a gentle drive
-//! instead, so that dashboards move and the history adds up, and its engine has
-//! an emissions fault until cleared. OBD needs no database.
+//! instead, so that dashboards move and the history adds up, and its engine and
+//! gearbox have emissions faults until cleared. OBD needs no database.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Seek};
@@ -18,6 +18,10 @@ use crate::session::Adapter;
 
 /// A bus (`Can`, `Kwp2000` for K-line, or `Doip`) and a diagnostic address.
 type Target = (Protocol, String);
+
+/// The IDs the engine and the gearbox are asked OBD on.
+const OBD_ENGINE: &str = "7E0";
+const OBD_GEARBOX: &str = "7E1";
 
 pub struct Simulator<R> {
     db: Database<R>,
@@ -159,15 +163,24 @@ impl<R: Read + Seek> Adapter for Simulator<R> {
 
     fn request(&mut self, payload: &[u8]) -> Result<Vec<u8>, elm::Error> {
         let target = self.target.clone();
-        let reply = match (&target, payload) {
-            (Some((Protocol::Can, _)), [0x01, pids @ ..]) => {
+        let obd = match &target {
+            Some((Protocol::Can, address))
+                if [OBD_ENGINE, OBD_GEARBOX].contains(&address.as_str()) =>
+            {
+                Some(address.as_str())
+            }
+            _ => None,
+        };
+        let reply = match (obd, payload) {
+            (Some(OBD_ENGINE), [0x01, pids @ ..]) => {
                 obd_reply(pids, self.started.elapsed(), self.obd_cleared)
             }
-            (
-                Some((Protocol::Can, _)),
-                [service @ (obd::STORED | obd::PENDING | obd::PERMANENT)],
-            ) => Some(obd_codes(*service, self.obd_cleared)),
-            (Some((Protocol::Can, _)), [obd::CLEAR]) => {
+            // The gearbox has PID 01 alone.
+            (Some(_), [0x01, 0x00]) => Some(vec![0x41, 0x00, 0x80, 0x00, 0x00, 0x00]),
+            (Some(ecu), [service @ (obd::STORED | obd::PENDING | obd::PERMANENT)]) => {
+                obd_codes(ecu, *service, self.obd_cleared)
+            }
+            (Some(_), [obd::CLEAR]) => {
                 self.obd_cleared = true;
                 Some(vec![obd::CLEAR + obd::REPLY])
             }
@@ -288,15 +301,19 @@ fn monitor_status(cleared: bool) -> [u8; 4] {
     }
 }
 
-/// The reply to service 03, 07 or 0A: a catalyst fault, stored until cleared
-/// and permanent, as its test never passes here.
-fn obd_codes(service: u8, cleared: bool) -> Vec<u8> {
-    let codes: &[u8] = match service {
-        obd::PERMANENT => &[0x04, 0x20],
-        obd::STORED if !cleared => &[0x04, 0x20],
+/// `ecu`'s reply to service 03, 07 or 0A. The engine has a catalyst fault,
+/// stored until cleared and permanent, as its test never passes here. The
+/// gearbox has a speed sensor fault pending until cleared, and keeps no
+/// permanent codes.
+fn obd_codes(ecu: &str, service: u8, cleared: bool) -> Option<Vec<u8>> {
+    let codes: &[u8] = match (ecu, service) {
+        (OBD_GEARBOX, obd::PERMANENT) => return None,
+        (OBD_ENGINE, obd::PERMANENT) => &[0x04, 0x20],
+        (OBD_ENGINE, obd::STORED) if !cleared => &[0x04, 0x20],
+        (OBD_GEARBOX, obd::PENDING) if !cleared => &[0x07, 0x15],
         _ => &[],
     };
-    [&[service + obd::REPLY, (codes.len() / 2) as u8], codes].concat()
+    Some([&[service + obd::REPLY, (codes.len() / 2) as u8], codes].concat())
 }
 
 /// A UDS identification reply's data, which the scan reads back as `ident`.
@@ -633,14 +650,34 @@ mod tests {
         let mut simulator = Simulator::new(Database::empty());
         let link = obd::connect(&mut simulator).unwrap();
         assert!(link.supported.contains(&obd::MONITOR_STATUS));
-        let before = obd::faults(&mut simulator, &link).unwrap();
+        let ecus = obd::ecus(&mut simulator, &link).unwrap();
+        let ids: Vec<&str> = ecus.iter().map(|ecu| ecu.request_id).collect();
+        assert_eq!(ids, [OBD_ENGINE, OBD_GEARBOX]);
+        let codes = |faults: &obd::Faults| -> Vec<_> {
+            faults
+                .codes
+                .iter()
+                .map(|c| (c.code.clone(), c.ecu, [c.stored, c.pending, c.permanent]))
+                .collect()
+        };
+        let before = obd::faults(&mut simulator, &link, &ecus).unwrap();
         assert!(before.lamp);
-        assert_eq!(before.stored, ["P0420"]);
+        assert_eq!(
+            codes(&before),
+            [
+                ("P0420".to_owned(), OBD_ENGINE, [true, false, true]),
+                ("P0715".to_owned(), OBD_GEARBOX, [false, true, false])
+            ]
+        );
         assert!(before.monitors.iter().all(|monitor| monitor.ready));
-        obd::clear(&mut simulator, &link).unwrap();
-        let after = obd::faults(&mut simulator, &link).unwrap();
-        assert!(!after.lamp && after.stored.is_empty(), "{after:?}");
-        assert_eq!(after.permanent, Some(vec!["P0420".to_owned()]));
+        obd::clear(&mut simulator, &link, &ecus).unwrap();
+        let after = obd::faults(&mut simulator, &link, &ecus).unwrap();
+        assert!(!after.lamp, "{after:?}");
+        assert_eq!(
+            codes(&after),
+            [("P0420".to_owned(), OBD_ENGINE, [false, false, true])],
+            "a permanent code stays until its test passes"
+        );
         assert!(after.monitors.iter().any(|monitor| !monitor.ready));
     }
 

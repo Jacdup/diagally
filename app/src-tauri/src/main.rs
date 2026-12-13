@@ -117,8 +117,10 @@ struct State {
     log_reading: Option<String>,
     /// Open plugin windows' plugins, by plugin id.
     plugins: BTreeMap<String, plugin_windows::Open>,
-    /// Where the car's engine answers OBD, once Dashboards has found it.
+    /// Where the car's engine answers OBD, once Dashboards or Diagnostics found it.
     obd: Option<diag::obd::Link>,
+    /// The emissions ECUs answering OBD, once Diagnostics found them.
+    obd_ecus: Option<Vec<diag::obd::Ecu>>,
     /// When Dashboards last read, to add the time since to the history.
     obd_read_at: Option<Instant>,
 }
@@ -406,6 +408,23 @@ fn obd_link(state: &mut State, app: &AppHandle) -> Result<diag::obd::Link> {
     })?;
     state.obd = Some(link.clone());
     Ok(link)
+}
+
+/// The emissions ECUs answering OBD on `link`'s bus, found the first time they
+/// are needed: asking where none is takes a while.
+fn obd_ecus(
+    state: &mut State,
+    app: &AppHandle,
+    link: &diag::obd::Link,
+) -> Result<Vec<diag::obd::Ecu>> {
+    if let Some(ecus) = &state.obd_ecus {
+        return Ok(ecus.clone());
+    }
+    let ecus = on_session(state, app, Job::ReadOnly, |session| {
+        session.run_on_adapter(|adapter| diag::obd::ecus(adapter, link).map_err(Error::from))
+    })?;
+    state.obd_ecus = Some(ecus.clone());
+    Ok(ecus)
 }
 
 fn card(db: &Database, ecu: &Found) -> Card {
@@ -1090,6 +1109,7 @@ fn main() {
             diagnostics::evaluate_system,
             diagnostics::obd_faults,
             diagnostics::clear_obd_faults,
+            diagnostics::read_ecu_faults,
             dashboards::obd_pids,
             dashboards::obd_read,
             history::history,

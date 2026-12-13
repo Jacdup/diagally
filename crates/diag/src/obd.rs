@@ -1,7 +1,7 @@
 //! OBD-II, the emissions diagnostics every recent car answers whatever its make,
 //! of ISO 15031-5 (SAE J1979) over CAN as ISO 15765-4 sets it up: service 01's
 //! current data, which dashboards show and the app's history adds up, and the
-//! engine's fault codes and readiness.
+//! emissions ECUs' fault codes and readiness.
 
 use std::collections::BTreeMap;
 
@@ -26,14 +26,44 @@ pub(crate) const REPLY: u8 = 0x40;
 /// ISO 15031-5 allows up to 6 PIDs a request: with the service, one CAN frame.
 const PIDS_PER_REQUEST: usize = 6;
 
-/// ISO 15765-4's buses in the order an ELM327 searches them, with the engine
-/// ECU's physical request and reply IDs on each.
-const BUSES: [(CanBitRate, &str, &str); 4] = [
-    (CanBitRate::Kbps500, "7E0", "7E8"),
-    (CanBitRate::Kbps500, "18DA10F1", "18DAF110"),
-    (CanBitRate::Kbps250, "7E0", "7E8"),
-    (CanBitRate::Kbps250, "18DA10F1", "18DAF110"),
+/// ISO 15765-4's buses in the order an ELM327 searches them, with where
+/// emissions ECUs answer on each, the engine first.
+const BUSES: [(CanBitRate, &[Ecu]); 4] = [
+    (CanBitRate::Kbps500, &ELEVEN_BIT),
+    (CanBitRate::Kbps500, &TWENTY_NINE_BIT),
+    (CanBitRate::Kbps250, &ELEVEN_BIT),
+    (CanBitRate::Kbps250, &TWENTY_NINE_BIT),
 ];
+/// With 11-bit IDs, emissions ECUs are asked on 7E0 to 7E7 and answer 8 above.
+const ELEVEN_BIT: [Ecu; 8] = [
+    ecu("7E0", "7E8"),
+    ecu("7E1", "7E9"),
+    ecu("7E2", "7EA"),
+    ecu("7E3", "7EB"),
+    ecu("7E4", "7EC"),
+    ecu("7E5", "7ED"),
+    ecu("7E6", "7EE"),
+    ecu("7E7", "7EF"),
+];
+/// With 29-bit IDs an ECU's address is its own: the engine's is usually 10, the
+/// gearbox's 18.
+// shortcut: other 29-bit addresses go unasked; a request to all (18DB33F1)
+// would find them, once the adapter can take several replies.
+const TWENTY_NINE_BIT: [Ecu; 2] = [ecu("18DA10F1", "18DAF110"), ecu("18DA18F1", "18DAF118")];
+
+/// An emissions ECU: the IDs it is asked and answers on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Ecu {
+    pub request_id: &'static str,
+    response_id: &'static str,
+}
+
+const fn ecu(request_id: &'static str, response_id: &'static str) -> Ecu {
+    Ecu {
+        request_id,
+        response_id,
+    }
+}
 
 /// The fuel the engine runs on: a code (1 petrol, 4 diesel…), not a measure,
 /// so no gauge shows it.
@@ -132,22 +162,21 @@ pub fn find(id: u8) -> Option<&'static Pid> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Link {
     rate: CanBitRate,
-    request_id: &'static str,
-    response_id: &'static str,
+    /// Where emissions ECUs answer on this bus, the engine first.
+    ecus: &'static [Ecu],
     pub supported: Vec<u8>,
 }
 
 /// Finds the bus the engine ECU answers OBD requests on, trying each in turn,
 /// and asks it which values it supports.
 pub fn connect<A: Adapter + ?Sized>(adapter: &mut A) -> Result<Link, elm::Error> {
-    for (rate, request_id, response_id) in BUSES {
-        adapter.connect_can(request_id, request_id, response_id, Some(rate))?;
+    for (rate, ecus) in BUSES {
+        reach(adapter, rate, ecus[0])?;
         match supported(adapter) {
             Ok(supported) => {
                 return Ok(Link {
                     rate,
-                    request_id,
-                    response_id,
+                    ecus,
                     supported,
                 });
             }
@@ -185,15 +214,14 @@ fn supported<A: Adapter + ?Sized>(adapter: &mut A) -> Result<Vec<u8>, elm::Error
     Ok(supported)
 }
 
-/// Connects to the engine ECU's bus, as the adapter may have talked to another
-/// ECU since.
-fn reach<A: Adapter + ?Sized>(adapter: &mut A, link: &Link) -> Result<(), elm::Error> {
-    adapter.connect_can(
-        link.request_id,
-        link.request_id,
-        link.response_id,
-        Some(link.rate),
-    )
+/// Connects to `ecu` on a bus at `rate`, as the adapter may have talked to
+/// another ECU since.
+fn reach<A: Adapter + ?Sized>(
+    adapter: &mut A,
+    rate: CanBitRate,
+    ecu: Ecu,
+) -> Result<(), elm::Error> {
+    adapter.connect_can(ecu.request_id, ecu.request_id, ecu.response_id, Some(rate))
 }
 
 /// Reads those of `pids` that the ECU supports, several to a request.
@@ -202,7 +230,7 @@ pub fn read<A: Adapter + ?Sized>(
     link: &Link,
     pids: &[u8],
 ) -> Result<BTreeMap<u8, f64>, elm::Error> {
-    reach(adapter, link)?;
+    reach(adapter, link.rate, link.ecus[0])?;
     let mut wanted: Vec<u8> = pids
         .iter()
         .copied()
@@ -234,20 +262,31 @@ fn parse(reply: &[u8]) -> Result<BTreeMap<u8, f64>, elm::Error> {
     Ok(values)
 }
 
-/// The engine ECU's emissions faults, and whether its monitors have run.
+/// The emissions ECUs' fault codes, and whether the engine's monitors have run.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Faults {
-    /// The fault lamp ("check engine") is on.
+    /// The engine's fault lamp ("check engine") is on.
     pub lamp: bool,
-    /// Fault codes as written, e.g. "P0420".
-    pub stored: Vec<String>,
-    /// Faults seen once, which the next drive may confirm.
-    pub pending: Vec<String>,
-    /// Faults that only the ECU clears, once its test passes. None when it keeps
-    /// none: only some markets require them.
-    pub permanent: Option<Vec<String>>,
+    /// By ECU, in the order they were asked.
+    pub codes: Vec<Code>,
     /// The monitors the engine has, in ISO 15031-5's order.
     pub monitors: Vec<Monitor>,
+}
+
+/// A fault code an ECU reports, and how.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Code {
+    /// As written, e.g. "P0420".
+    pub code: String,
+    /// The ECU reporting it, by the ID it is asked on: "7E0" is the engine.
+    pub ecu: &'static str,
+    /// Confirmed, and kept until cleared.
+    pub stored: bool,
+    /// Seen once: the next drive may confirm it.
+    pub pending: bool,
+    /// Kept until its test passes, whatever clears the others. Only some
+    /// markets require ECUs to keep these.
+    pub permanent: bool,
 }
 
 /// An emissions self-test, e.g. "catalyst". Ready once it has run since the
@@ -283,24 +322,72 @@ const COMPRESSION: [&str; 8] = [
     "egr",
 ];
 
-/// Reads the engine ECU's fault codes and monitors.
-// shortcut: only the engine ECU's, not a gearbox's; ask 7E1 too if one is missed.
-pub fn faults<A: Adapter + ?Sized>(adapter: &mut A, link: &Link) -> Result<Faults, elm::Error> {
-    reach(adapter, link)?;
+/// The emissions ECUs answering on the engine's bus, the engine first: those
+/// of the others that answer 01 00. Asking where none is costs the adapter's
+/// wait for a reply, so the answer is worth keeping.
+pub fn ecus<A: Adapter + ?Sized>(adapter: &mut A, link: &Link) -> Result<Vec<Ecu>, elm::Error> {
+    let mut answering = vec![link.ecus[0]];
+    for &ecu in &link.ecus[1..] {
+        reach(adapter, link.rate, ecu)?;
+        match adapter.request(&[CURRENT_DATA, 0x00]) {
+            Ok(reply) if reply.starts_with(&[0x41, 0x00]) => answering.push(ecu),
+            Err(e @ elm::Error::Io(_)) => return Err(e),
+            _ => {}
+        }
+    }
+    Ok(answering)
+}
+
+/// Reads the fault codes of `ecus` (from [`ecus`]), and the engine's fault lamp
+/// and monitors.
+pub fn faults<A: Adapter + ?Sized>(
+    adapter: &mut A,
+    link: &Link,
+    ecus: &[Ecu],
+) -> Result<Faults, elm::Error> {
+    reach(adapter, link.rate, link.ecus[0])?;
     let status = adapter.request(&[CURRENT_DATA, MONITOR_STATUS])?;
     let [0x41, MONITOR_STATUS, a, b, c, d] = status[..] else {
         return Err(unexpected(&status));
     };
-    let permanent = match codes(adapter, PERMANENT) {
-        Err(e @ elm::Error::Io(_)) => return Err(e),
-        // Not kept: refused, or left unanswered.
-        unkept => unkept.ok(),
-    };
+    let mut found: Vec<Code> = Vec::new();
+    for &ecu in ecus {
+        reach(adapter, link.rate, ecu)?;
+        for service in [STORED, PENDING, PERMANENT] {
+            let codes = match codes(adapter, service) {
+                // Not kept: refused, or left unanswered.
+                Err(e) if service == PERMANENT && !matches!(e, elm::Error::Io(_)) => continue,
+                codes => codes?,
+            };
+            for code in codes {
+                let at = match found
+                    .iter()
+                    .position(|c| c.ecu == ecu.request_id && c.code == code)
+                {
+                    Some(at) => at,
+                    None => {
+                        found.push(Code {
+                            code,
+                            ecu: ecu.request_id,
+                            stored: false,
+                            pending: false,
+                            permanent: false,
+                        });
+                        found.len() - 1
+                    }
+                };
+                let kind = &mut found[at];
+                match service {
+                    STORED => kind.stored = true,
+                    PENDING => kind.pending = true,
+                    _ => kind.permanent = true,
+                }
+            }
+        }
+    }
     Ok(Faults {
         lamp: a & 0x80 != 0,
-        stored: codes(adapter, STORED)?,
-        pending: codes(adapter, PENDING)?,
-        permanent,
+        codes: found,
         monitors: monitors(b, c, d),
     })
 }
@@ -349,18 +436,27 @@ fn fault_code(high: u8, low: u8) -> String {
     format!("{system}{}{:X}{low:02X}", high >> 4 & 0x3, high & 0xF)
 }
 
-/// Clears the engine ECU's fault codes. The monitors go back to not ready, and
+/// Clears the fault codes of `ecus`. The monitors go back to not ready, and
 /// the permanent codes stay until their tests pass.
-pub fn clear<A: Adapter + ?Sized>(adapter: &mut A, link: &Link) -> Result<(), elm::Error> {
-    reach(adapter, link)?;
-    match adapter.request(&[CLEAR])?[..] {
-        [answer] if answer == CLEAR + REPLY => Ok(()),
-        // Conditions not correct: ECUs clear only with the engine stopped.
-        [0x7F, CLEAR, 0x22] => Err(elm::Error::Invalid(
-            "stop the engine, leaving the ignition on, to clear its codes".into(),
-        )),
-        ref other => Err(unexpected(other)),
+pub fn clear<A: Adapter + ?Sized>(
+    adapter: &mut A,
+    link: &Link,
+    ecus: &[Ecu],
+) -> Result<(), elm::Error> {
+    for &ecu in ecus {
+        reach(adapter, link.rate, ecu)?;
+        match adapter.request(&[CLEAR])?[..] {
+            [answer] if answer == CLEAR + REPLY => {}
+            // Conditions not correct: ECUs clear only with the engine stopped.
+            [0x7F, CLEAR, 0x22] => {
+                return Err(elm::Error::Invalid(
+                    "stop the engine, leaving the ignition on, to clear its codes".into(),
+                ));
+            }
+            ref other => return Err(unexpected(other)),
+        }
     }
+    Ok(())
 }
 
 fn unexpected(reply: &[u8]) -> elm::Error {
@@ -372,22 +468,32 @@ mod tests {
     use super::*;
     use crate::elm::KLineInit;
 
-    /// An engine ECU answering on one bus only; logs what it is sent.
+    type Replies = BTreeMap<&'static str, &'static str>;
+
+    /// ECUs answering on one bus only, each by the ID it is asked on; logs what
+    /// they are sent.
     struct Car {
-        bus: (CanBitRate, &'static str),
+        rate: CanBitRate,
+        ecus: BTreeMap<&'static str, Replies>,
         on: Option<(CanBitRate, String)>,
-        replies: BTreeMap<&'static str, &'static str>,
         log: Vec<String>,
     }
 
     impl Car {
+        /// An engine on `bus`.
         fn on(bus: (CanBitRate, &'static str), replies: &[(&'static str, &'static str)]) -> Self {
             Self {
-                bus,
+                rate: bus.0,
+                ecus: BTreeMap::from([(bus.1, replies.iter().copied().collect())]),
                 on: None,
-                replies: replies.iter().copied().collect(),
                 log: Vec::new(),
             }
+        }
+
+        /// Another ECU on the bus, asked on `id`.
+        fn with(mut self, id: &'static str, replies: &[(&'static str, &'static str)]) -> Self {
+            self.ecus.insert(id, replies.iter().copied().collect());
+            self
         }
     }
 
@@ -415,10 +521,16 @@ mod tests {
         fn request(&mut self, payload: &[u8]) -> Result<Vec<u8>, elm::Error> {
             let request = hex::upper(payload);
             self.log.push(request.clone());
-            if self.on.as_ref().map(|(rate, id)| (*rate, id.as_str())) != Some(self.bus) {
+            let Some((rate, id)) = &self.on else {
+                return Err(elm::Error::NotConnected);
+            };
+            if *rate != self.rate {
                 return Err(elm::Error::Adapter("CAN ERROR".into()));
             }
-            let reply = self.replies.get(request.as_str());
+            let reply = self
+                .ecus
+                .get(id.as_str())
+                .and_then(|ecu| ecu.get(request.as_str()));
             reply
                 .map(|reply| hex::parse(reply).unwrap())
                 .ok_or_else(|| elm::Error::Adapter("NO DATA".into()))
@@ -430,8 +542,7 @@ mod tests {
     fn link(supported: &[u8]) -> Link {
         Link {
             rate: CanBitRate::Kbps500,
-            request_id: "7E0",
-            response_id: "7E8",
+            ecus: &ELEVEN_BIT,
             supported: supported.to_vec(),
         }
     }
@@ -485,8 +596,8 @@ mod tests {
         );
         let link = connect(&mut car).unwrap();
         assert_eq!(
-            (link.rate, link.request_id, link.response_id),
-            (CanBitRate::Kbps250, "18DA10F1", "18DAF110")
+            (link.rate, link.ecus[0]),
+            (CanBitRate::Kbps250, ecu("18DA10F1", "18DAF110"))
         );
         assert_eq!(link.supported, [0x0C, 0x0D]);
         let tried: Vec<&str> = car
@@ -539,25 +650,49 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_faults_and_which_monitors_have_run() {
-        let replies = [
+    fn finds_the_emissions_ecus_on_the_engines_bus() {
+        let mut car = Car::on(ENGINE, &[]).with("7E1", &[("0100", "410080000000")]);
+        let ecus = ecus(&mut car, &link(&[])).unwrap();
+        assert_eq!(ecus, [ELEVEN_BIT[0], ELEVEN_BIT[1]]);
+        let asked = car
+            .log
+            .iter()
+            .filter(|line| line.starts_with("can"))
+            .count();
+        assert_eq!(asked, 7, "the engine is known: {:?}", car.log);
+    }
+
+    #[test]
+    fn reads_every_ecus_codes_and_which_monitors_have_run() {
+        let engine = [
             // Lamp on, 1 code. Spark ignition, with misfire and fuel system
             // monitors, fuel system not ready; catalyst and EGR, EGR not ready.
             ("0101", "410181238180"),
             // One code, then padding.
             ("03", "430104200000"),
             ("07", "4700"),
+            ("0A", "4A010420"),
         ];
-        let mut car = Car::on(ENGINE, &replies);
-        let faults = faults(&mut car, &link(&[0x01])).unwrap();
+        // Keeps no permanent codes, so leaves 0A unanswered.
+        let gearbox = [("03", "4300"), ("07", "47010715")];
+        let mut car = Car::on(ENGINE, &engine).with("7E1", &gearbox);
+        let faults = faults(&mut car, &link(&[0x01]), &ELEVEN_BIT[..2]).unwrap();
         let monitor = |name, ready| Monitor { name, ready };
+        let code = |code: &str, ecu, [stored, pending, permanent]: [bool; 3]| Code {
+            code: code.into(),
+            ecu,
+            stored,
+            pending,
+            permanent,
+        };
         assert_eq!(
             faults,
             Faults {
                 lamp: true,
-                stored: vec!["P0420".into()],
-                pending: vec![],
-                permanent: None,
+                codes: vec![
+                    code("P0420", "7E0", [true, false, true]),
+                    code("P0715", "7E1", [false, true, false]),
+                ],
                 monitors: vec![
                     monitor("misfire", true),
                     monitor("fuelSystem", false),
@@ -582,11 +717,13 @@ mod tests {
     }
 
     #[test]
-    fn clears_the_codes_with_the_engine_stopped() {
-        let mut stopped = Car::on(ENGINE, &[("04", "44")]);
-        clear(&mut stopped, &link(&[])).unwrap();
+    fn clears_every_ecus_codes_with_the_engine_stopped() {
+        let both = &ELEVEN_BIT[..2];
+        let mut stopped = Car::on(ENGINE, &[("04", "44")]).with("7E1", &[("04", "44")]);
+        clear(&mut stopped, &link(&[]), both).unwrap();
+        assert_eq!(stopped.log.iter().filter(|line| *line == "04").count(), 2);
         let mut running = Car::on(ENGINE, &[("04", "7F0422")]);
-        let error = clear(&mut running, &link(&[])).unwrap_err();
+        let error = clear(&mut running, &link(&[]), both).unwrap_err();
         assert!(error.to_string().contains("stop the engine"), "{error}");
     }
 

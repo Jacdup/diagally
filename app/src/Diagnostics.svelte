@@ -1,24 +1,38 @@
 <script lang="ts">
-  import { api, type System } from "./api";
+  import { api, type Card, type System } from "./api";
   import { s } from "./strings";
   import Back from "./Back.svelte";
+  import EcuFaults from "./EcuFaults.svelte";
   import ObdFaults from "./ObdFaults.svelte";
   import SystemCheck from "./SystemCheck.svelte";
 
-  /** `scanned`: ECU Edit's scan matched ECUs, whose systems can be checked. */
-  let { scanned, expert }: { scanned: boolean; expert: boolean } = $props();
+  /** `cards`: the ECUs ECU Edit's last scan found. */
+  let { cards, expert }: { cards: Card[]; expert: boolean } = $props();
 
-  /** The system being checked; while none is, the engine's codes and the list to choose from. */
+  /** The system being checked, over the faults and the list to choose from. */
   let system = $state.raw<System | null>(null);
 
+  /** The ECUs with a definition, whose faults and systems can be read. */
+  const defined = $derived(cards.filter((card) => card.matched !== "unknown"));
+  const scanned = $derived(defined.length > 0);
   const listed = api.systems();
 </script>
 
 {#if system}
   <Back title={system.name} onback={() => (system = null)} />
   <SystemCheck {system} />
-{:else}
+{/if}
+<!-- Kept while a system is checked, so that going back doesn't read every ECU again. -->
+<div hidden={!!system}>
   <ObdFaults {expert} />
+  {#if scanned}
+    <EcuFaults cards={defined} />
+  {:else}
+    <section class="panel">
+      <h2>{s.ecuFaults.title}</h2>
+      <p class="muted">{s.ecuFaults.scanFirst}</p>
+    </section>
+  {/if}
   <section class="panel">
     <h2>{s.diagnostics.title}</h2>
     <p class="muted">{scanned ? s.diagnostics.intro : s.diagnostics.scanFirst}</p>
@@ -41,4 +55,4 @@
       <p class="problem">{String(error)}</p>
     {/await}
   </section>
-{/if}
+</div>
