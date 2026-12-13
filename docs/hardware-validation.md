@@ -44,6 +44,7 @@ Keep the ignition on throughout. For long sessions, put a charger on the battery
 | 6 | Clear faults on an ECU whose stored faults are harmless, then read them again. | The faults clear. Faults that are still present come back. |
 | 7 | Open Info. | The identification matches ddt4all's. |
 | 8 | Unplug the adapter while a screen is open, then connect again. | The error is readable, and connecting again works. |
+| 9 | With an ECU open in ECU Edit and the engine running, open Dashboards for a minute, then go back to ECU Edit. | Speed and engine speed follow the car's own gauges, and Logs shows the drive. Back in ECU Edit, the screen reads again. |
 
 Don't write values in Expert mode during this run.
 

@@ -5,7 +5,9 @@
 // No console window behind the app in release builds on Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod dashboards;
 mod diagnostics;
+mod history;
 mod plugin_windows;
 mod recording;
 mod sniffer;
@@ -18,7 +20,7 @@ use std::io::BufWriter;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use diag::db::{Addressing, AutoIdent, Database, EcuFile, Fault, Layout, Match, Protocol};
 use diag::doip::{self, Doip};
@@ -113,6 +115,10 @@ struct State {
     log_reading: Option<String>,
     /// Open plugin windows' plugins, by plugin id.
     plugins: BTreeMap<String, plugin_windows::Open>,
+    /// Where the car's engine answers OBD, once Dashboards has found it.
+    obd: Option<diag::obd::Link>,
+    /// When Dashboards last read, to add the time since to the history.
+    obd_read_at: Option<Instant>,
 }
 
 /// Stops a closest-match search. Kept apart from `State`, which the search holds.
@@ -1051,6 +1057,9 @@ fn main() {
             diagnostics::system_ecus,
             diagnostics::read_system_ecu,
             diagnostics::evaluate_system,
+            dashboards::obd_pids,
+            dashboards::obd_read,
+            history::history,
         ])
         .build(tauri::generate_context!())
         .expect("the window opens")

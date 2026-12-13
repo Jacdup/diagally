@@ -163,6 +163,22 @@ export type PluginView = {
 /** A line of a running macro's output, or `clear` for its `cls`. */
 export type MacroOutput = { clear: boolean; text: string };
 
+/** An OBD value a gauge can show, in metric units: `min` to `max` is the gauge's range. */
+export type ObdPid = { id: number; unit: string; min: number; max: number };
+/** Values by PID, and why the reading couldn't be added to the day's history, if so. */
+export type ObdReading = { values: Record<number, number>; problem: string | null };
+/** A day's driving, in metric units. `fuel_l` is null where fuel use couldn't be told. */
+export type Day = {
+  distance_km: number;
+  fuel_l: number | null;
+  driving_s: number;
+  engine_s: number;
+  max_speed_kmh: number;
+};
+
+/** Today's date in the user's time zone, as the history files days: YYYY-MM-DD. */
+const today = () => new Date().toLocaleDateString("sv");
+
 export const api = {
   /** The CRC some ECUs keep beside the VIN, low byte first. */
   vinCrc: (vin: string) => invoke<string>("vin_crc", { vin }),
@@ -249,4 +265,10 @@ export const api = {
     invoke<Reading>("read_system_ecu", { system, address: ecu.address, bus: ecu.bus, previous }),
   evaluateSystem: (system: System, readings: Reading[]) =>
     invoke<Report>("evaluate_system", { system, readings }),
+  /** The OBD values the car supports, finding where its engine answers the first time. */
+  obdPids: () => invoke<ObdPid[]>("obd_pids"),
+  /** Reads `pids`, adding the reading to today's history. */
+  obdRead: (pids: number[]) => invoke<ObdReading>("obd_read", { pids, day: today() }),
+  /** The days recorded, by date (YYYY-MM-DD). */
+  history: () => invoke<Record<string, Day>>("history"),
 };

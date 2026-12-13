@@ -48,7 +48,8 @@ crates/diag/        core, no UI
   src/elm/log.rs      adapter logs in ddt4all's formats
   src/elm/replay.rs   replays of real ddt4all sessions (tests/fixtures/elm_traces.txt)
   src/doip.rs         DoIP client (ISO 13400-2)
-  src/sim.rs          simulated car answering from the database ("Demo")
+  src/obd.rs          OBD-II: ISO 15765-4 bus search, ISO 15031-5 service 01 PIDs (Dashboards)
+  src/sim.rs          simulated car answering from the database ("Demo"), and OBD on a gentle drive
   src/session.rs      Session<A: Adapter>: scan, identify, open ECU, screens, faults, write guard
   src/db/             ecu.zip (JSON) and DDT2000 (XML) reading; data decode/encode; layouts; faults
   src/proto/          ISO-TP framing, negative responses
@@ -57,8 +58,9 @@ crates/diag/        core, no UI
   tests/              golden decode tests (from ddt4all), real-database tests (ignored by default)
 crates/plugins/     ECU procedures ported from ddt4all plugins (airbag, UCH, EPS…)
 crates/systems/     whole-system checks; definitions are JSON in data/, embedded by build.rs
-app/src-tauri/      Tauri shell: commands in main.rs (+ diagnostics, sniffer, utilities, plugin_windows)
-app/src/            Svelte 5 (runes) UI; api.ts mirrors the Rust commands; strings.ts holds all text
+app/src-tauri/      Tauri shell: commands in main.rs (+ dashboards, diagnostics, history, sniffer, utilities, plugin_windows)
+app/src/            Svelte 5 (runes) UI; api.ts mirrors the Rust commands; strings.ts holds all text;
+                    screens.ts lists the screens of the rail on the left
 tools/              Python helpers run against a ddt4all checkout: python -I tools/<x>.py …
 docs/               not-ported.md, hardware-validation.md, systems.md, translating.md
 ```
@@ -100,8 +102,9 @@ tests must be clean before a commit.
   use stand-ins.
 - `Elm<T: Transport>` speaks AT commands over the transport and does ISO-TP itself on
   plain ELMs.
-- Settings (`settings.json`) and saved cars (`cars.json`) live in the app config dir. On
-  Windows that's `%APPDATA%\app.diagally`.
+- Settings (`settings.json`) and saved cars (`cars.json`) live in the app config dir, and
+  Logs' daily driving (`history.json`) in the app data dir. On Windows both are
+  `%APPDATA%\app.diagally`.
 - Logs live in the app log dir, on Windows `%LOCALAPPDATA%\app.diagally\logs`. They are
   written in ddt4all's formats, so its tools read them:
   - `elm_ddt.txt`: every adapter command and reply, with timings.
@@ -175,7 +178,8 @@ Found at 1 Mbaud:
 - Never send keystrokes or clicks to the owner's desktop. Only one program can hold a
   serial port, so close your instance or disconnect it when done.
 - Before testing against the owner's setup:
-  - Back up `settings.json`, `cars.json` and the logs, and restore them afterwards.
+  - Back up `settings.json`, `cars.json`, `history.json` and the logs, and restore them
+    afterwards. Demo's drive adds to `history.json` while Dashboards is open.
   - Don't kill processes you didn't start: the owner often runs their own
     `npm run release`.
 

@@ -30,6 +30,12 @@ cargo test --workspace
 
 **Diagnostics** checks a whole system, such as air conditioning, across the car's ECUs and names the first step that fails. Systems are JSON files, so adding one needs no code: see [docs/systems.md](docs/systems.md).
 
+## Dashboards and Logs
+
+**Dashboards** shows gauges of what the engine reports over OBD-II, such as speed, engine speed, temperatures and fuel level. Add a gauge from the values the car supports, or remove one. diagally finds the engine on the car's CAN bus as ISO 15765-4 sets out and reads ISO 15031-5 (SAE J1979) current data; OBD-II over K-line isn't supported.
+
+While Dashboards is open, each day's driving adds up, and **Logs** shows it: distance, driving time, average speed, fuel and economy. Fuel comes from the engine's fuel rate, or from its air flow on petrol engines. The days are kept in `history.json` in the app's data folder (`%APPDATA%\app.diagally` on Windows).
+
 ## Translations
 
 diagally follows the system's language where it has a translation, and English otherwise. Adding a language is one file: see [docs/translating.md](docs/translating.md).

@@ -93,26 +93,66 @@ h3 {
   border-bottom: 1px solid var(--border);
 }
 
-/* The ribbon's menus, left, after Back */
+/* The ribbon's menus, left */
 .menus {
   display: flex;
   align-items: center;
   gap: 0.5rem;
 }
 
-/* A line between the bar's groups: Back, the menus, the open page's name. */
-.menus,
-.page {
-  margin-left: 0.5rem;
-  padding-left: 1rem;
-  border-left: 1px solid var(--border);
+/* The rail beside the open screen */
+.body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
 }
 
-.menus [aria-current="true"] {
+/* The screens to switch between, down the left */
+.rail {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  flex: none;
+  width: 6.5rem;
+  padding: 0.5rem;
+  overflow-y: auto;
+  background: var(--surface);
+  border-right: 1px solid var(--border);
+}
+
+.rail button {
+  flex-direction: column;
+  gap: 0.3rem;
+  padding: 0.75rem 0.25rem;
+  border-color: transparent;
+  background: none;
+  color: var(--muted);
+  font-size: 0.8rem;
+  white-space: normal;
+}
+
+.rail svg {
+  width: 26px;
+  height: 26px;
+}
+
+.rail [aria-current="page"] {
   background: var(--selected);
-  border-color: var(--accent);
   color: var(--accent);
   font-weight: 600;
+}
+
+/* A sub-page's Back and name, a line between them */
+.page-head {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  margin: -0.5rem 0 0.75rem;
+}
+
+.page {
+  padding-left: 1rem;
+  border-left: 1px solid var(--border);
 }
 
 .page,
@@ -189,6 +229,7 @@ h3 {
 
 main {
   flex: 1;
+  min-width: 0;
   overflow: auto;
   /* Room for the scrollbar is kept, so it can't narrow a screen's layout, whose
      height follows its width, and come and go with it. */
@@ -954,6 +995,109 @@ dialog form {
   padding: 0.25rem 0;
 }
 
+/* Dashboards: a gauge a card */
+.gauges {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 0.75rem;
+}
+
+.gauge-card {
+  position: relative;
+  padding: 0.75rem 0.75rem 1rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.gauge-card .icon {
+  position: absolute;
+  top: 0.25rem;
+  right: 0.25rem;
+  color: var(--muted);
+}
+
+.gauge {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.dial {
+  position: relative;
+  width: 100%;
+  max-width: 180px;
+}
+
+.dial svg {
+  display: block;
+  width: 100%;
+  fill: none;
+  stroke-width: 10;
+  stroke-linecap: round;
+}
+
+/* The meter's track: a lighter step of its fill's hue. */
+.dial .track {
+  stroke: color-mix(in srgb, var(--accent) 16%, var(--surface));
+}
+
+.dial .fill {
+  stroke: var(--accent);
+}
+
+/* The figure, at the arc's centre. */
+.reading {
+  position: absolute;
+  inset: 0;
+  top: 18%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.reading strong {
+  font-size: 1.75rem;
+  font-weight: 600;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+
+.gauge .label {
+  margin-top: -0.25rem;
+  font-weight: 600;
+  text-align: center;
+}
+
+/* Logs: a day a row */
+.table-wrap {
+  overflow-x: auto;
+}
+
+.days {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.days th,
+.days td {
+  padding: 0.5rem 0.75rem;
+  text-align: right;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--border);
+}
+
+.days :is(th, td):first-child {
+  text-align: left;
+}
+
+.days thead th {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
 /* Utilities */
 .vin {
   text-transform: uppercase;
@@ -1041,10 +1185,6 @@ dialog form {
 /* A window short of room: the page's name comes before the adapter's, and a
    value's write box goes under it. */
 @media (max-width: 960px) {
-  .page ~ .connection {
-    display: none;
-  }
-
   .rows {
     grid-template-columns: minmax(0, 1fr) fit-content(50%);
   }
@@ -1062,45 +1202,32 @@ dialog form {
 
 /* A phone, or a narrow window */
 @media (max-width: 700px) {
-  /* The menus go to the bottom, in thumb's reach; the top says where you are. */
-  .menus {
+  /* The screens go to the bottom, in thumb's reach. */
+  .rail {
     position: fixed;
     inset: auto 0 0;
     z-index: 20;
-    margin: 0;
-    border-left: none;
+    flex-direction: row;
+    width: auto;
     padding: 0.25rem 0.5rem calc(0.25rem + env(safe-area-inset-bottom));
-    background: var(--surface);
+    border-right: none;
     border-top: 1px solid var(--border);
   }
 
-  .menus > * {
+  .rail button {
     flex: 1;
-  }
-
-  .menus button:has(> svg) {
-    width: 100%;
-    padding: 0;
-    border-color: transparent;
+    min-width: 0;
     height: 3.25rem;
-    flex-direction: column;
-    justify-content: center;
+    padding: 0;
     gap: 0.15rem;
-    font-size: 0.85rem;
   }
 
-  .menus .drop::after {
-    display: none;
+  .rail svg {
+    width: 22px;
+    height: 22px;
   }
 
-  .menus .menu-list {
-    top: auto;
-    bottom: calc(100% + 0.5rem);
-    left: 50%;
-    transform: translateX(-50%);
-  }
-
-  .bar + main {
+  .body > main {
     padding: 1rem;
     margin-bottom: 3.75rem;
   }
@@ -1108,26 +1235,6 @@ dialog form {
   .bar ~ .toast,
   dialog .toast {
     bottom: calc(4.5rem + env(safe-area-inset-bottom));
-  }
-
-  .back:disabled {
-    display: none;
-  }
-
-  /* Nothing to say before connecting. */
-  .bar:not(:has(> .connection, > .tag)) {
-    padding: 0;
-    border: none;
-  }
-
-  .page {
-    margin: 0;
-    padding: 0;
-    border: none;
-  }
-
-  .connection {
-    order: -1;
   }
 
   .panel.narrow {
