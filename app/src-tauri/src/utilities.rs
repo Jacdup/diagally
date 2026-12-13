@@ -110,7 +110,6 @@ pub async fn run_macro(app: AppHandle, path: String) -> Result<()> {
         };
         session(state)?
             .run_on_adapter(|adapter| macros::run(adapter, &definitions, &lines, &mut console))
-            .map_err(text)?
             .map_err(text)
     })
     .await

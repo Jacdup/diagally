@@ -364,6 +364,9 @@ struct OpenEcu {
     session: Vec<u8>,
     state: SessionState,
     tester_present: Vec<u8>,
+    /// The adapter is set up for this ECU: not once it was lent out
+    /// (`run_on_adapter`), until the next request connects again.
+    connected: bool,
 }
 
 pub struct Session<A> {
@@ -428,27 +431,39 @@ impl<A: Adapter> Session<A> {
         self.adapter = adapter;
         self.reconnect_target()
     }
+
     fn reconnect_target(&mut self) -> Result<(), Error> {
-        let Some(ecu) = &mut self.ecu else {
-            return Ok(());
-        };
-        ecu.state = SessionState::Unknown;
-        let obd = ecu.file.obd.clone();
-        self.connect(&obd)
+        self.forget_target();
+        self.reconnect()
     }
 
-    /// Runs `job` on the adapter itself, as command macros do. A macro talks to
-    /// other ECUs and changes the adapter's settings, so afterwards the open ECU,
-    /// if any, is connected again, and its session entered again on the next
-    /// request.
-    pub fn run_on_adapter<T>(&mut self, job: impl FnOnce(&mut A) -> T) -> Result<T, Error> {
-        let result = job(&mut self.adapter);
+    /// The adapter is no longer set up for the open ECU, nor the ECU in its session.
+    fn forget_target(&mut self) {
         if let Some(ecu) = &mut self.ecu {
             ecu.state = SessionState::Unknown;
-            let obd = ecu.file.obd.clone();
-            self.connect(&obd)?;
+            ecu.connected = false;
         }
-        Ok(result)
+    }
+
+    /// Runs `job` on the adapter itself, as command macros and OBD reads do. A
+    /// job may talk to other ECUs and change the adapter's settings, so the open
+    /// ECU, if any, is connected again, and its session entered again, before its
+    /// next request. A job run over and over, such as a dashboard's reads, doesn't
+    /// pay for that each time.
+    pub fn run_on_adapter<T>(&mut self, job: impl FnOnce(&mut A) -> T) -> T {
+        self.forget_target();
+        job(&mut self.adapter)
+    }
+
+    /// Connects to the open ECU again if the adapter was lent out since.
+    fn reconnect(&mut self) -> Result<(), Error> {
+        let Some(ecu) = self.ecu.as_ref().filter(|ecu| !ecu.connected) else {
+            return Ok(());
+        };
+        let obd = ecu.file.obd.clone();
+        self.connect(&obd)?;
+        self.open_ecu_mut()?.connected = true;
+        Ok(())
     }
 
     /// Looks for ECUs at every address in the database, or only those fitted to
@@ -787,6 +802,7 @@ impl<A: Adapter> Session<A> {
             session,
             state: SessionState::Unknown,
             tester_present,
+            connected: true,
         });
         self.enter_session(None)
     }
@@ -831,6 +847,7 @@ impl<A: Adapter> Session<A> {
                 Err(Error::Unsupported("reprogramming".into()))
             }
             [0x10, ..] => {
+                self.reconnect()?;
                 // Through the adapter's session start, so it keeps this session alive.
                 self.open_ecu_mut()?.state = SessionState::Unconfirmed(request.to_vec());
                 let reply = elm::validate(request, self.adapter.start_session(request)?)?;
@@ -998,6 +1015,7 @@ impl<A: Adapter> Session<A> {
     /// Enters `session`, or the screens' session, unless already in it. ISO 9141
     /// ECUs have none (ddt4all `startDiagnosticSession`).
     fn enter_session(&mut self, session: Option<&[u8]>) -> Result<(), Error> {
+        self.reconnect()?;
         let ecu = self.open_ecu()?;
         let wanted = session.map_or_else(|| ecu.session.clone(), <[u8]>::to_vec);
         if !has_sessions(ecu.file.obd.protocol)
@@ -1056,6 +1074,7 @@ impl<A: Adapter> Session<A> {
     /// may have lost its session with the ignition: the next request starts it again.
     fn send(&mut self, request: &[u8]) -> Result<Vec<u8>, Error> {
         allowed(request, self.expert)?;
+        self.reconnect()?;
         let reply = self.adapter.request(request);
         if let (Err(error), Some(ecu)) = (&reply, &mut self.ecu)
             && (error.requires_reconnect() || matches!(error, elm::Error::Adapter(_)))

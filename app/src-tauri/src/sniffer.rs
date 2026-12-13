@@ -155,7 +155,6 @@ pub async fn sniff(app: AppHandle, href: String, frame: String) -> Result<()> {
         };
         session(state)?
             .run_on_adapter(|adapter| adapter.sniff(&request.sent_bytes, rate, &mut each))
-            .map_err(text)?
             .map_err(text)
     })
     .await

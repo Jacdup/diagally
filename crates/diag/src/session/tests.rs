@@ -730,13 +730,31 @@ fn reconnects_the_open_ecu_after_working_on_the_adapter() {
     let mut session = opened();
     session
         .run_on_adapter(|adapter| adapter.connect_can("7A", "7E0", "7E8", None))
-        .unwrap()
         .unwrap();
     session.read_screen(&screen()).unwrap();
     let log = &session.adapter.log;
     let macro_at = log.iter().position(|l| l.starts_with("can 7E0")).unwrap();
     assert!(log[macro_at + 1].starts_with("can 745 "), "{log:?}");
     assert_eq!(log[macro_at + 2], "1003", "the session is entered again");
+}
+
+#[test]
+fn lends_the_adapter_over_and_over_without_reconnecting_the_open_ecu() {
+    let mut session = opened();
+    session.adapter.log.clear();
+    for _ in 0..2 {
+        session
+            .run_on_adapter(|adapter| adapter.connect_can("7E0", "7E0", "7E8", None))
+            .unwrap();
+    }
+    assert!(
+        session.adapter.log.iter().all(|l| l.starts_with("can 7E0")),
+        "{:?}",
+        session.adapter.log
+    );
+    session.send_command(&[0x10, 0x03]).unwrap();
+    assert!(session.adapter.log[2].starts_with("can 745 "));
+    assert_eq!(session.adapter.log[3], "1003");
 }
 
 #[test]
