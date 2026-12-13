@@ -758,6 +758,23 @@ fn lends_the_adapter_over_and_over_without_reconnecting_the_open_ecu() {
 }
 
 #[test]
+fn puts_back_the_open_ecu_after_working_on_others() {
+    let mut session = opened();
+    session.aside(|session| {
+        assert!(session.read_faults().is_err(), "no ECU is open meanwhile");
+        session
+            .adapter
+            .connect_can("7E0", "7E0", "7E8", None)
+            .unwrap();
+    });
+    session.adapter.log.clear();
+    session.read_screen(&screen()).unwrap();
+    let log = &session.adapter.log;
+    assert!(log[0].starts_with("can 745 "), "{log:?}");
+    assert_eq!(log[1], "1003", "the session is entered again");
+}
+
+#[test]
 fn starts_the_session_again_after_the_ignition_was_off() {
     let mut session = opened();
     let awake = std::mem::take(&mut session.adapter.replies);

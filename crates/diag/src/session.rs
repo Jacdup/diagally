@@ -455,6 +455,19 @@ impl<A: Adapter> Session<A> {
         job(&mut self.adapter)
     }
 
+    /// Runs `job`, which may open other ECUs, as Diagnostics does reading them all,
+    /// then puts back the ECU that was open. That one is connected again, and
+    /// its session entered again, before its next request.
+    pub fn aside<T>(&mut self, job: impl FnOnce(&mut Self) -> T) -> T {
+        let open = self.ecu.take();
+        let done = job(self);
+        if open.is_some() {
+            self.ecu = open;
+            self.forget_target();
+        }
+        done
+    }
+
     /// Connects to the open ECU again if the adapter was lent out since.
     fn reconnect(&mut self) -> Result<(), Error> {
         let Some(ecu) = self.ecu.as_ref().filter(|ecu| !ecu.connected) else {
