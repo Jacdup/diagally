@@ -1,6 +1,21 @@
 # Hardware validation
 
-diagally is tested against recorded ddt4all sessions and a simulated vehicle, but has not yet driven a real adapter. This checklist puts it on a real car, with ddt4all as the reference.
+diagally is tested against recorded ddt4all sessions and a simulated vehicle, and has run on one car with two adapters. This checklist puts it on a real car, with ddt4all as the reference.
+
+## Tested so far
+
+On a 2021 Dacia Duster, with CAN at 500 kbit/s and 11-bit IDs, in December 2026. These are the steps below that have run. Whether the values matched ddt4all's wasn't recorded.
+
+| Adapter | Ran | Not yet |
+|---|---|---|
+| ELM327 v1.5 clone | Steps 1 to 7: scans, long sessions on live screens, faults read and cleared. Also counted reads, and writes in Expert mode. | Step 8 |
+| OBDLink SX r4.3.1 (STN2120 v2.0.1), USB at 1 Mbaud | Steps 1 to 5. The scan found 8 of the car's 9 ECUs before the fix that gives slow ECUs 1 s to answer. | Steps 6 to 8, and a scan since that fix |
+
+Not covered yet:
+- WiFi and Bluetooth adapters.
+- K-line, 29-bit CAN and 250 kbit/s: tried on this car, but no ECU answered.
+- DoIP.
+- An STN chip that does the multi-frame work itself (firmware 4.2 and later).
 
 ## You need
 
@@ -46,7 +61,7 @@ A Laguna II, Vel Satis or Espace IV may have its CAN bus at 250 kbit/s, which di
 
 ### OBDLink and other STN adapters
 
-diagally drives these differently: the adapter's chip does the multi-frame work. With one, step 1 shows the device and chip, for example "OBDLink SX r4.2 (STN1110 v4.2.0)", and step 5 reads the full fault list rather than the filtered one. Do every step, and send the logs back even if all pass. Only an OBDLink SX r4.3.1 (STN2120 v2.0.1), whose chip doesn't do the multi-frame work, has scanned a car and read live data so far.
+diagally drives these differently. From firmware 4.2 the adapter's chip does the multi-frame work: step 1 shows the device and chip, for example "OBDLink SX r4.2 (STN1110 v4.2.0)", and step 5 reads the full fault list rather than the filtered one. Do every step, and send the logs back even if all pass: no such chip has run yet. With older firmware, requests over 7 bytes, such as some writes, are refused.
 
 With a plain ELM327, check that step 1 still works. diagally now asks every adapter whether it is STN-based, and a clone has to answer that it doesn't know the question.
 
