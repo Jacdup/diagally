@@ -6,6 +6,7 @@ pub mod doip;
 pub mod elm;
 pub mod hex;
 pub mod macros;
+pub mod obd;
 pub mod proto;
 pub mod session;
 pub mod sim;

@@ -1,16 +1,18 @@
 //! A pretend vehicle for working without hardware: each ECU in the database
 //! answers as its definition says, with steady live values, like a parked car,
-//! and two faults until they are cleared.
+//! and two faults until they are cleared. Its OBD values follow a gentle drive
+//! instead, so that dashboards move and the history adds up.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Seek};
 use std::ops::ControlFlow;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::db::{AutoIdent, Database, EcuEntry, EcuFile, Protocol, Request};
 use crate::elm::{self, CanBitRate, KLineInit};
 use crate::hex;
+use crate::obd;
 use crate::session::Adapter;
 
 /// A bus (`Can`, `Kwp2000` for K-line, or `Doip`) and a diagnostic address.
@@ -27,6 +29,8 @@ pub struct Simulator<R> {
     file: Option<(String, EcuFile)>,
     /// Targets whose faults were cleared.
     cleared: BTreeSet<Target>,
+    /// When the drive its OBD values follow began.
+    started: Instant,
 }
 
 impl<R: Read + Seek> Simulator<R> {
@@ -47,6 +51,7 @@ impl<R: Read + Seek> Simulator<R> {
             target: None,
             file: None,
             cleared: BTreeSet::new(),
+            started: Instant::now(),
         }
     }
 
@@ -150,9 +155,13 @@ impl<R: Read + Seek> Adapter for Simulator<R> {
 
     fn request(&mut self, payload: &[u8]) -> Result<Vec<u8>, elm::Error> {
         let target = self.target.clone();
-        target
-            .and_then(|target| self.reply(&target, payload))
-            .ok_or_else(|| elm::Error::Adapter("NO DATA".into()))
+        let reply = match (&target, payload) {
+            (Some((Protocol::Can, _)), [0x01, pids @ ..]) => {
+                obd_reply(pids, self.started.elapsed())
+            }
+            _ => target.and_then(|target| self.reply(&target, payload)),
+        };
+        reply.ok_or_else(|| elm::Error::Adapter("NO DATA".into()))
     }
 
     /// The frame ddt4all's simulation hears, every 100 ms, whatever the ID.
@@ -190,6 +199,64 @@ fn identifiable_on(ecu: &EcuEntry) -> Option<Protocol> {
         }
         _ => None,
     }
+}
+
+/// The simulated drive's OBD value of `pid`, `at` into it: the speed swings
+/// between 20 and 80 km/h every two minutes, the engine follows, and the rest
+/// holds steady. A petrol engine, which reports its fuel rate.
+fn driving(pid: u8, at: Duration) -> Option<f64> {
+    let speed = 50.0 + 30.0 * (at.as_secs_f64() * std::f64::consts::TAU / 120.0).sin();
+    Some(match pid {
+        0x04 => 20.0 + speed / 2.0,
+        0x05 => 88.0,
+        0x06 => 1.6,
+        0x07 => -2.3,
+        0x0B => 30.0 + speed / 2.0,
+        0x0C => 800.0 + 25.0 * speed,
+        0x0D => speed,
+        0x0F => 24.0,
+        0x10 => 2.0 + speed / 8.0,
+        0x11 => 12.0 + speed / 5.0,
+        0x2F => 62.0,
+        0x33 => 101.0,
+        0x42 => 14.1,
+        0x46 => 17.0,
+        obd::FUEL_TYPE => 1.0,
+        0x5C => 92.0,
+        0x5E => 1.0 + 0.06 * speed,
+        _ => return None,
+    })
+}
+
+/// The bitmap answering 01 `block`: the simulated PIDs among the next 32, the
+/// last bit set while more follow.
+fn support(block: u8) -> [u8; 4] {
+    let simulated =
+        |pid: u32| u8::try_from(pid).is_ok_and(|pid| driving(pid, Duration::ZERO).is_some());
+    let next = u32::from(block) + 32;
+    let bits = (1..=32u32)
+        .filter(|i| {
+            let pid = u32::from(block) + i;
+            simulated(pid) || (pid == next && (next + 1..=0xFF).any(simulated))
+        })
+        .fold(0u32, |bits, i| bits | 1 << (32 - i));
+    bits.to_be_bytes()
+}
+
+/// A reply to service 01 for `pids`, `at` into the drive. Like an ECU, it leaves
+/// out the PIDs it doesn't have, and says nothing if it has none of them.
+fn obd_reply(pids: &[u8], at: Duration) -> Option<Vec<u8>> {
+    let mut reply = vec![0x41];
+    for &pid in pids {
+        if pid % 0x20 == 0 {
+            reply.push(pid);
+            reply.extend(support(pid));
+        } else if let (Some(value), Some(known)) = (driving(pid, at), obd::find(pid)) {
+            reply.push(pid);
+            reply.extend(known.encode(value));
+        }
+    }
+    (reply.len() > 1).then_some(reply)
 }
 
 /// A UDS identification reply's data, which the scan reads back as `ident`.
@@ -500,6 +567,25 @@ mod tests {
         assert_eq!(devices, ["Battery voltage", "Door switch"]);
         session.clear_faults().unwrap();
         assert!(session.read_faults().unwrap().is_empty());
+    }
+
+    #[test]
+    fn answers_obd_as_a_car_on_the_move() {
+        let mut simulator = Simulator::new(database());
+        let link = obd::connect(&mut simulator).unwrap();
+        let simulated: Vec<u8> = (1..=0xFF)
+            .filter(|&pid| driving(pid, Duration::ZERO).is_some())
+            .collect();
+        assert!(
+            simulated.iter().all(|pid| link.supported.contains(pid)),
+            "{:?}",
+            link.supported
+        );
+        let values = obd::read(&mut simulator, &link, &simulated).unwrap();
+        assert_eq!(values.len(), simulated.len());
+        assert!((20.0..=80.0).contains(&values[&0x0D]), "{values:?}");
+        assert_eq!(values[&0x05], 88.0);
+        assert_eq!(values[&obd::FUEL_TYPE], 1.0);
     }
 
     #[test]
