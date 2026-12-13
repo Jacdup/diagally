@@ -197,6 +197,16 @@ impl Database {
         }
         Self::from_reader(BufReader::new(File::open(path)?))
     }
+
+    /// One without ECUs: the simulator's before a database is chosen, when only
+    /// OBD answers.
+    pub fn empty() -> Self {
+        Self {
+            files: Files::None,
+            ddt2000: false,
+            ecus: BTreeMap::new(),
+        }
+    }
 }
 
 impl<R: Read + Seek> Database<R> {
@@ -407,6 +417,7 @@ impl<R> Database<R> {
 enum Files<R> {
     Zip(ZipArchive<R>),
     Folder(PathBuf),
+    None,
 }
 
 impl<R: Read + Seek> Files<R> {
@@ -432,6 +443,7 @@ impl<R: Read + Seek> Files<R> {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
                 Err(e) => Err(e.into()),
             },
+            Self::None => Ok(None),
         }
     }
 
@@ -466,6 +478,7 @@ impl<R: Read + Seek> Files<R> {
                 }
                 Ok(names)
             }
+            Self::None => Ok(Vec::new()),
         }
     }
 }

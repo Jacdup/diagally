@@ -1,8 +1,11 @@
-//! OBD-II, the emissions diagnostics every recent car answers whatever its make:
-//! service 01, current data, of ISO 15031-5 (SAE J1979), over CAN as ISO 15765-4
-//! sets it up. Dashboards show these values, and the app's history adds them up.
+//! OBD-II, the emissions diagnostics every recent car answers whatever its make,
+//! of ISO 15031-5 (SAE J1979) over CAN as ISO 15765-4 sets it up: service 01's
+//! current data, which dashboards show and the app's history adds up, and the
+//! engine's fault codes and readiness.
 
 use std::collections::BTreeMap;
+
+use serde::Serialize;
 
 use crate::elm::{self, CanBitRate};
 use crate::hex;
@@ -10,6 +13,16 @@ use crate::session::Adapter;
 
 /// Service 01: current data.
 const CURRENT_DATA: u8 = 0x01;
+/// PID 01: the fault lamp, and the readiness monitors.
+pub(crate) const MONITOR_STATUS: u8 = 0x01;
+/// Services 03, 07 and 0A: the stored, pending and permanent fault codes.
+pub(crate) const STORED: u8 = 0x03;
+pub(crate) const PENDING: u8 = 0x07;
+pub(crate) const PERMANENT: u8 = 0x0A;
+/// Service 04: clears the fault codes, which sets the monitors back to not ready.
+pub const CLEAR: u8 = 0x04;
+/// What a positive reply's first byte adds to the service.
+pub(crate) const REPLY: u8 = 0x40;
 /// ISO 15031-5 allows up to 6 PIDs a request: with the service, one CAN frame.
 const PIDS_PER_REQUEST: usize = 6;
 
@@ -172,19 +185,24 @@ fn supported<A: Adapter + ?Sized>(adapter: &mut A) -> Result<Vec<u8>, elm::Error
     Ok(supported)
 }
 
-/// Reads those of `pids` that the ECU supports, several to a request. Connects
-/// to its bus first, as the adapter may have talked to another ECU since.
-pub fn read<A: Adapter + ?Sized>(
-    adapter: &mut A,
-    link: &Link,
-    pids: &[u8],
-) -> Result<BTreeMap<u8, f64>, elm::Error> {
+/// Connects to the engine ECU's bus, as the adapter may have talked to another
+/// ECU since.
+fn reach<A: Adapter + ?Sized>(adapter: &mut A, link: &Link) -> Result<(), elm::Error> {
     adapter.connect_can(
         link.request_id,
         link.request_id,
         link.response_id,
         Some(link.rate),
-    )?;
+    )
+}
+
+/// Reads those of `pids` that the ECU supports, several to a request.
+pub fn read<A: Adapter + ?Sized>(
+    adapter: &mut A,
+    link: &Link,
+    pids: &[u8],
+) -> Result<BTreeMap<u8, f64>, elm::Error> {
+    reach(adapter, link)?;
     let mut wanted: Vec<u8> = pids
         .iter()
         .copied()
@@ -214,6 +232,135 @@ fn parse(reply: &[u8]) -> Result<BTreeMap<u8, f64>, elm::Error> {
         rest = &data[pid.len..];
     }
     Ok(values)
+}
+
+/// The engine ECU's emissions faults, and whether its monitors have run.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Faults {
+    /// The fault lamp ("check engine") is on.
+    pub lamp: bool,
+    /// Fault codes as written, e.g. "P0420".
+    pub stored: Vec<String>,
+    /// Faults seen once, which the next drive may confirm.
+    pub pending: Vec<String>,
+    /// Faults that only the ECU clears, once its test passes. None when it keeps
+    /// none: only some markets require them.
+    pub permanent: Option<Vec<String>>,
+    /// The monitors the engine has, in ISO 15031-5's order.
+    pub monitors: Vec<Monitor>,
+}
+
+/// An emissions self-test, e.g. "catalyst". Ready once it has run since the
+/// faults were last cleared, as an emissions inspection wants.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Monitor {
+    pub name: &'static str,
+    pub ready: bool,
+}
+
+/// The monitors that run all the time, in bits 0 to 2 of PID 01's byte B.
+const CONTINUOUS: [&str; 3] = ["misfire", "fuelSystem", "components"];
+/// The others, in bits 0 to 7 of bytes C and D, for a spark or compression
+/// ignition engine. Unnamed bits are reserved.
+const SPARK: [&str; 8] = [
+    "catalyst",
+    "heatedCatalyst",
+    "evaporativeSystem",
+    "secondaryAir",
+    "acRefrigerant",
+    "oxygenSensor",
+    "oxygenSensorHeater",
+    "egr",
+];
+const COMPRESSION: [&str; 8] = [
+    "nmhcCatalyst",
+    "noxAftertreatment",
+    "",
+    "boostPressure",
+    "",
+    "exhaustGasSensor",
+    "particulateFilter",
+    "egr",
+];
+
+/// Reads the engine ECU's fault codes and monitors.
+// shortcut: only the engine ECU's, not a gearbox's; ask 7E1 too if one is missed.
+pub fn faults<A: Adapter + ?Sized>(adapter: &mut A, link: &Link) -> Result<Faults, elm::Error> {
+    reach(adapter, link)?;
+    let status = adapter.request(&[CURRENT_DATA, MONITOR_STATUS])?;
+    let [0x41, MONITOR_STATUS, a, b, c, d] = status[..] else {
+        return Err(unexpected(&status));
+    };
+    let permanent = match codes(adapter, PERMANENT) {
+        Err(e @ elm::Error::Io(_)) => return Err(e),
+        // Not kept: refused, or left unanswered.
+        unkept => unkept.ok(),
+    };
+    Ok(Faults {
+        lamp: a & 0x80 != 0,
+        stored: codes(adapter, STORED)?,
+        pending: codes(adapter, PENDING)?,
+        permanent,
+        monitors: monitors(b, c, d),
+    })
+}
+
+/// The monitors PID 01's bytes B, C and D say the engine has: B's bits 0 to 2
+/// are the continuous ones it has and bits 4 to 6 those not ready; bit 3 is set
+/// for compression ignition. C and D are the same for the others.
+fn monitors(b: u8, c: u8, d: u8) -> Vec<Monitor> {
+    let others = if b & 0x08 == 0 { SPARK } else { COMPRESSION };
+    let continuous = CONTINUOUS.iter().enumerate().map(|(i, name)| {
+        let has = b & 1 << i != 0;
+        (has, *name, b & 0x10 << i == 0)
+    });
+    let periodic = others
+        .iter()
+        .enumerate()
+        .map(|(i, name)| (c & 1 << i != 0 && !name.is_empty(), *name, d & 1 << i == 0));
+    continuous
+        .chain(periodic)
+        .filter(|(has, ..)| *has)
+        .map(|(_, name, ready)| Monitor { name, ready })
+        .collect()
+}
+
+/// The fault codes a reply to `service` (03, 07 or 0A) holds: on CAN, their
+/// count, then two bytes each.
+fn codes<A: Adapter + ?Sized>(adapter: &mut A, service: u8) -> Result<Vec<String>, elm::Error> {
+    let reply = adapter.request(&[service])?;
+    match reply[..] {
+        [answer, count, ref rest @ ..]
+            if answer == service + REPLY && rest.len() >= 2 * usize::from(count) =>
+        {
+            Ok(rest.as_chunks::<2>().0[..count.into()]
+                .iter()
+                .map(|&[high, low]| fault_code(high, low))
+                .collect())
+        }
+        _ => Err(unexpected(&reply)),
+    }
+}
+
+/// A fault code as written: the top two bits pick the system (Powertrain,
+/// Chassis, Body or network, U), the rest are its digits. 04 20 is P0420.
+fn fault_code(high: u8, low: u8) -> String {
+    let system = ['P', 'C', 'B', 'U'][usize::from(high >> 6)];
+    format!("{system}{}{:X}{low:02X}", high >> 4 & 0x3, high & 0xF)
+}
+
+/// Clears the engine ECU's fault codes. The monitors go back to not ready, and
+/// the permanent codes stay until their tests pass.
+pub fn clear<A: Adapter + ?Sized>(adapter: &mut A, link: &Link) -> Result<(), elm::Error> {
+    reach(adapter, link)?;
+    match adapter.request(&[CLEAR])?[..] {
+        [answer] if answer == CLEAR + REPLY => Ok(()),
+        // Conditions not correct: ECUs clear only with the engine stopped.
+        [0x7F, CLEAR, 0x22] => Err(elm::Error::Invalid(
+            "stop the engine, leaving the ignition on, to clear its codes".into(),
+        )),
+        ref other => Err(unexpected(other)),
+    }
 }
 
 fn unexpected(reply: &[u8]) -> elm::Error {
@@ -381,6 +528,66 @@ mod tests {
         assert_eq!(values[&0x0C], 1726.0);
         assert_eq!(values[&0x0D], 50.0);
         assert_eq!(values.len(), 7, "{values:?}");
+    }
+
+    #[test]
+    fn writes_fault_codes_as_on_the_car() {
+        assert_eq!(fault_code(0x04, 0x20), "P0420");
+        assert_eq!(fault_code(0x41, 0x23), "C0123");
+        assert_eq!(fault_code(0x9A, 0xBC), "B1ABC");
+        assert_eq!(fault_code(0xC1, 0x00), "U0100");
+    }
+
+    #[test]
+    fn reads_the_faults_and_which_monitors_have_run() {
+        let replies = [
+            // Lamp on, 1 code. Spark ignition, with misfire and fuel system
+            // monitors, fuel system not ready; catalyst and EGR, EGR not ready.
+            ("0101", "410181238180"),
+            // One code, then padding.
+            ("03", "430104200000"),
+            ("07", "4700"),
+        ];
+        let mut car = Car::on(ENGINE, &replies);
+        let faults = faults(&mut car, &link(&[0x01])).unwrap();
+        let monitor = |name, ready| Monitor { name, ready };
+        assert_eq!(
+            faults,
+            Faults {
+                lamp: true,
+                stored: vec!["P0420".into()],
+                pending: vec![],
+                permanent: None,
+                monitors: vec![
+                    monitor("misfire", true),
+                    monitor("fuelSystem", false),
+                    monitor("catalyst", true),
+                    monitor("egr", false),
+                ],
+            }
+        );
+    }
+
+    #[test]
+    fn names_a_compression_engines_monitors() {
+        // Reserved bit 2 is set too.
+        let names: Vec<_> = monitors(0x08, 0x46, 0x40)
+            .into_iter()
+            .map(|m| (m.name, m.ready))
+            .collect();
+        assert_eq!(
+            names,
+            [("noxAftertreatment", true), ("particulateFilter", false)]
+        );
+    }
+
+    #[test]
+    fn clears_the_codes_with_the_engine_stopped() {
+        let mut stopped = Car::on(ENGINE, &[("04", "44")]);
+        clear(&mut stopped, &link(&[])).unwrap();
+        let mut running = Car::on(ENGINE, &[("04", "7F0422")]);
+        let error = clear(&mut running, &link(&[])).unwrap_err();
+        assert!(error.to_string().contains("stop the engine"), "{error}");
     }
 
     #[test]
