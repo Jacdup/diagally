@@ -51,3 +51,5 @@ No ECU definitions ship with diagally. ECU Edit and system checks need them; OBD
 GPL-3.0-or-later; see [LICENSE](LICENSE).
 
 diagally is a Rust rewrite of [ddt4all](https://github.com/cedricp/ddt4all) (GPL-3.0) and ports its protocol and database logic. Parts of ddt4all's ELM327 handling come from the [pyren](https://gitlab.com/py_ren/pyren) project, which states no licence: as of December 2026 neither of its branches has a licence file or statement, and GitLab records none for it. Its terms for that code need settling before a release. What isn't ported yet, and where diagally deliberately differs, is listed in [docs/not-ported.md](docs/not-ported.md).
+
+OBD-II code data: [obdex](https://github.com/foerbsnavi/obdex) (CC0-1.0), in `app/public/obd-codes.json`; `tools/gen_obd_codes.py` updates it.

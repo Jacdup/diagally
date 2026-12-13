@@ -61,7 +61,8 @@ crates/systems/     whole-system checks; definitions are JSON in data/, embedded
 app/src-tauri/      Tauri shell: commands in main.rs (+ dashboards, diagnostics, history, sniffer, utilities, plugin_windows)
 app/src/            Svelte 5 (runes) UI; api.ts mirrors the Rust commands; strings.ts holds all text;
                     screens.ts lists the screens of the rail on the left
-tools/              Python helpers run against a ddt4all checkout: python -I tools/<x>.py …
+app/public/         obd-codes.json: what standard OBD codes mean, from obdex (tools/gen_obd_codes.py)
+tools/              Python helpers run against a ddt4all checkout (or obdex's data): python -I tools/<x>.py …
 docs/               not-ported.md, hardware-validation.md, systems.md, translating.md
 ```
 
