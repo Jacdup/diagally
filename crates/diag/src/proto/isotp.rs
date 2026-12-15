@@ -57,23 +57,6 @@ pub fn frames(payload: &[u8]) -> Result<Vec<Vec<u8>>, Error> {
     }
 }
 
-/// Frames that came run together, cut apart by their first byte: a single frame
-/// as long as its length says, any other 8 bytes, or what is left.
-pub fn split(run: &[u8]) -> Vec<Vec<u8>> {
-    let mut frames = Vec::new();
-    let mut rest = run;
-    while let Some(&first) = rest.first() {
-        let len = match first >> 4 {
-            0 => 1 + usize::from(first & 0x0F),
-            _ => 8,
-        };
-        let (frame, after) = rest.split_at(len.min(rest.len()));
-        frames.push(frame.to_vec());
-        rest = after;
-    }
-    frames
-}
-
 /// Reassembles the reply to a request for `service` from the frames received,
 /// as ddt4all does. Flow control frames are ignored, and so are "response
 /// pending" notices when something else arrived too. If several single frames
@@ -239,23 +222,6 @@ mod tests {
     fn short_payload_is_one_frame() {
         assert_eq!(frames_hex("3E"), ["013E"]);
         assert_eq!(frames_hex("2EF19011223344"), ["072EF19011223344"]);
-    }
-
-    #[test]
-    fn cuts_apart_frames_that_came_run_together() {
-        let split_hex = |run: &str| -> Vec<String> {
-            split(&hex::parse(run).unwrap())
-                .iter()
-                .map(|frame| hex::upper(frame))
-                .collect()
-        };
-        // As an OBDLink SX (STN2120) shows a multi-frame reply.
-        assert_eq!(
-            split_hex("101461800102030421050607080910112212"),
-            ["1014618001020304", "2105060708091011", "2212"]
-        );
-        // "Response pending", then the reply.
-        assert_eq!(split_hex("037F21780462F1A0A5"), ["037F2178", "0462F1A0A5"]);
     }
 
     #[test]

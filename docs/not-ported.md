@@ -29,18 +29,31 @@ Differences from ddt4all:
 - After the protocol is set, diagally sends `AT CAF1` again in chip-side mode.
   ddt4all sends `AT CAF0` there (for clones that reset formatting), which turns the
   chip's ISO-TP off again.
-- An STN chip forgets the header, the filter and formatting on `AT SP`, so diagally
-  sets the protocol before the header and flow control. ddt4all sets the header
-  first, so on an OBDLink SX r4.3.1 (STN2120 v2.0.1) its requests go to `7DF`.
-- A chip without chip-side ISO-TP still adds the length byte to what it sends with
-  `AT CAF0`, and runs the frames of a reply together on one line (STN2120 v2.0.1).
-  diagally sends requests to it without the length byte, cuts replies apart by
-  their frame headers, and doesn't count reads or do flow control itself. Requests
-  must fit one frame (7 bytes); longer ones are refused. ddt4all frames them
-  itself, so the ECU reads the length byte as the service: on an engine ECU, a
-  4-byte request would arrive as OBD service 04, clear fault codes.
 - "Response pending" while the chip does ISO-TP is waited out with
   `STPX D:3E80,R:1`, as on plain ELMs.
+
+### The Renolink cable
+
+The OBDLink SX copy sold for Renolink is a special case (`elm/renolink.rs`). It says
+"OBDLink SX r4.3.1" and "STN2120 v2.0.1", and diagally takes any STN2xxx chip with
+firmware before 4.2 for one: ScanTool's oldest firmware for these chips is 4.5. Other
+STN chips before 4.2 are driven as plain ELM327s, as in ddt4all. ddt4all doesn't know
+the cable, and can't reach an ECU through it:
+
+- **Header:** the cable forgets the header, the filter and formatting on `AT SP`, so
+  diagally sets the protocol before the header and flow control. ddt4all sets the
+  header first, so its requests go to `7DF`.
+- **Framing:** even with `AT CAF0` the cable adds the length byte to what it sends, and
+  runs the frames of a reply together on one line. diagally sends requests without the
+  length byte, cuts replies apart by their frame headers, and doesn't count reads or
+  do flow control itself. Requests must fit one frame (7 bytes); longer ones, such as
+  writing a VIN, are refused. ddt4all frames requests itself, so the ECU reads the
+  length byte as the service: on an engine ECU, a 4-byte request would arrive as OBD
+  service 04, clear fault codes.
+- **Timing:** it garbles commands sent soon after its prompt, so diagally waits 20 ms
+  before each. About 1 in 250 is still garbled: the setting is lost, and what is left
+  of the command can go to the ECU as a request. `AT ST` can't make it wait past
+  0.5 s for a reply, so diagally sends `STPTO 1020`.
 
 Not ported:
 
@@ -82,7 +95,7 @@ Not ported:
 
 **Adapter**
 - **Separation time:** ISO-TP separation times F1–F9 mean 100–900 µs, as in ISO 15765-2. ddt4all reads them as 100–900 ms, which is only slower.
-- **Speed probing:** the speed the adapter last answered at is tried first. Each speed is first asked `ATI`: 5 s to answer with a prompt at the first, as the adapter may still be resetting after the last session, and 1.5 s at the others. Only a speed that answers is reset (`ATZ`), with 5 s for it: an OBDLink SX takes 4. ddt4all tries the speed the user picks, and resets at every speed, with 5 s for `ATZ` and 0.75 s for `ATI`.
+- **Speed probing:** the speed the adapter last answered at is tried first. Each speed is first asked `ATI`: 5 s to answer with a prompt at the first, as the adapter may still be resetting after the last session, and 1.5 s at the others. Only a speed that answers is reset (`ATZ`), with 5 s for it: the Renolink cable takes 4. ddt4all tries the speed the user picks, and resets at every speed, with 5 s for `ATZ` and 0.75 s for `ATI`.
 - **Connecting:** no bare carriage return is sent, because that repeats the adapter's last command.
 - **Manual flow control:** diagally stops asking for consecutive frames that never come. ddt4all loops forever.
 - **Counted reads:** an ELM327 waits for more frames after a reply: about 1 s for each of the first four requests to an ECU, until it has learned how fast that one is. Told how many frames to expect, it answers at once, so diagally counts its reads (sessions, `1A`, `21`, `22`, tester present) as with manual flow control: one frame, then the rest of a longer reply.

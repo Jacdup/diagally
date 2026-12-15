@@ -5,7 +5,7 @@ A briefing for agents picking up work here. Read it whole before the first chang
 diagally diagnoses Renault and Nissan cars, porting [ddt4all](https://github.com/cedricp/ddt4all)
 (Python/PyQt) to Rust, with a Tauri 2 and Svelte 5 UI. It runs over an ELM327-compatible
 adapter (USB, Bluetooth, WiFi) or a car's Ethernet (DoIP). It has scanned a real car and
-read live data through an ELM327 clone and an OBDLink SX: see
+read live data through an ELM327 clone and a Renolink cable (an OBDLink SX copy): see
 `docs/hardware-validation.md`. README still says it hasn't. Licence: GPL-3.0-or-later, as a
 derivative of ddt4all.
 
@@ -22,7 +22,7 @@ derivative of ddt4all.
   bytes in tests. The database isn't ours to publish, and users supply their own.
 - **Safety.** Services that change an ECU need Expert mode (`session::allowed`).
   Programming sessions and data transfers are never sent. Never send a request through
-  an adapter whose framing you haven't verified: see the STN notes below for how a
+  an adapter whose framing you haven't verified: see the Renolink cable below for how a
   wrong length byte turns a read into "clear fault codes".
 - **UI text** is short and plain. It names no implementation details and makes no
   comparisons with ddt4all. All of it lives in `app/src/strings.ts`. The interface stays
@@ -43,7 +43,8 @@ derivative of ddt4all.
 crates/diag/        core, no UI
   src/transport.rs    Transport trait (write, read_until); serial/TCP Link; ScriptedTransport for tests
   src/elm.rs          ELM327 driver: AT set-up, CAN and K-line, ISO-TP, counted reads, speed probing
-  src/elm/stn.rs      STN chips (OBDLink etc.): detection, chip-side ISO-TP, quirks
+  src/elm/stn.rs      STN chips (OBDLink etc.): detection, chip-side ISO-TP
+  src/elm/renolink.rs the OBDLink SX copy sold for Renolink: its framing and timing
   src/elm/log.rs      adapter logs in ddt4all's formats
   src/elm/replay.rs   replays of real ddt4all sessions (tests/fixtures/elm_traces.txt)
   src/doip.rs         DoIP client (ISO 13400-2)
@@ -111,14 +112,14 @@ tests must be clean before a commit.
 ## Testing conventions
 
 - Tests sit in `mod tests` beside the code, named as sentences
-  (`requests_without_the_length_byte_from_an_stn_chip_without_iso_tp`).
+  (`requests_without_the_length_byte_through_the_renolink_cable`).
 - Adapter tests script the exact exchange. `says(command, &[reply lines])`, `ok(..)` and
   `oks(&[..])` build a script, and `ScriptedTransport` fails on any unexpected command.
   `transport.assert_finished()` checks the whole script was used.
 - **Replay tests require byte-exact ddt4all command sequences for plain ELMs.** Changing
   the order or content of commands to plain ELMs breaks them. That's intended: they prove
   the port matches what ddt4all sent to real adapters. Adapter-specific behaviour is
-  gated, for example on `self.stn`.
+  gated, for example on `is_renolink()`.
 - **Golden tests** (`tests/golden.rs`) compare data decoding with values ddt4all
   produced (`tools/gen_golden.py`).
 
@@ -134,16 +135,21 @@ tests must be clean before a commit.
 - CAN is 500 kbit/s on most cars and 250 on some older ones. On a wrong speed the adapter
   answers `CAN ERROR` within about 20 ms, and diagally then tries the other speed.
 
-**STN chips (OBDLink).** Firmware ≥ 4.2 makes the chip do ISO-TP (`STPX`); that path has
-never run on hardware. Below 4.2 the chip behaves differently from an ELM. These findings
-come from an OBDLink SX r4.3.1 (STN2120 v2.0.1) at 1 Mbaud:
+**STN chips (OBDLink).** Firmware ≥ 4.2 makes the chip do ISO-TP (`STPX`). Below 4.2 it is
+driven as a plain ELM327, as in ddt4all. Neither has run on hardware.
+
+**The Renolink cable**, the owner's, is a Chinese copy of the OBDLink SX, not a genuine one:
+`STDI` says "OBDLink SX r4.3.1" and `STI` "STN2120 v2.0.1", a firmware ScanTool never
+listed. Its quirks are its own (`elm/renolink.rs`): don't apply them to other STN chips.
+Found at 1 Mbaud:
 - `AT SP` resets the header, the receive filter and formatting, so the protocol is set
   first.
 - With `AT CAF0` it still adds the length byte when sending, so requests go without one,
   limited to a single frame (7 bytes). Replies come back raw but with frames run together
   on one line, which `isotp::split` cuts apart.
-- It garbles about 1 command in 10 sent within 20 ms of its prompt, so diagally waits
-  20 ms.
+- It garbles about 1 command in 10 sent straight after its prompt, so diagally waits
+  20 ms. About 1 in 250 is still garbled. Set-up replies go unchecked, so the ECU's
+  replies can then be misread until the next connection: a scan lost the ABS that way.
 - `AT ST` can't make it wait past about 0.5 s, so diagally sends `STPTO 1020`. A
   slow-answering ABS needs that.
 - It doesn't echo even with `ATE1`. `ATZ` takes about 3.8 s, and the first command after
@@ -172,16 +178,14 @@ come from an OBDLink SX r4.3.1 (STN2120 v2.0.1) at 1 Mbaud:
 ## Where things stand (December 2026)
 
 - **`main`** has milestone 1 and the system-diagnostics, utilities and ui-polish branches.
-- **`can-speed`** is local only, not pushed or merged. It holds:
+- **`can-speed`** is pushed, not merged. It holds:
   - CAN speed detection, counted reads, start-up logging, `npm run release`, and a
     screen-flicker fix.
-  - The OBDLink SX fixes: speed probing, then the STN set-up order, unframed requests,
-    and the pause plus `STPTO`.
+  - Serial speed probing, and support for the Renolink cable.
 - **Not yet verified:**
-  - A full scan in the app since the last STN commit. The ABS should now appear.
-  - STN chip-side ISO-TP (firmware ≥ 4.2).
-  - K-line through an STN chip.
-  - Requests over 7 bytes on STN chips below 4.2, which are refused.
+  - A scan through the Renolink cable that finds all 9 of the car's ECUs.
+  - A genuine OBDLink or other STN adapter, with any firmware.
+  - K-line through the Renolink cable.
   - DoIP: there's no record of it running on a real car.
 - **Before a release:** the licence of the pyren-derived ELM code (via ddt4all) needs
   settling. See README.
