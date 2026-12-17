@@ -2,8 +2,12 @@
 //! of ISO 15031-5 (SAE J1979) over CAN as ISO 15765-4 sets it up: service 01's
 //! current data, which dashboards show and the app's history adds up, and the
 //! emissions ECUs' fault codes and readiness.
+//!
+//! Some engines answer service 01 for PID 00 alone and serve the rest through
+//! UDS (ISO 14229), as SAE J1979-2 and ISO 27145 map it: those are read that way.
 
 use std::collections::BTreeMap;
+use std::iter;
 
 use serde::Serialize;
 
@@ -25,6 +29,16 @@ pub const CLEAR: u8 = 0x04;
 pub(crate) const REPLY: u8 = 0x40;
 /// ISO 15031-5 allows up to 6 PIDs a request: with the service, one CAN frame.
 const PIDS_PER_REQUEST: usize = 6;
+
+/// UDS's read by data identifier, through which PID xx is identifier F4xx.
+const READ_DATA: u8 = 0x22;
+const PID_IDENTIFIER: u8 = 0xF4;
+/// 3 identifiers keep a UDS request in one CAN frame, which some adapters need.
+const UDS_PIDS_PER_REQUEST: usize = 3;
+/// UDS's fault list by status: those confirmed (stored) or pending.
+const READ_FAULTS: [u8; 3] = [0x19, 0x02, 0x0C];
+/// UDS's clear, of the emissions-related faults (group FFFF33).
+const CLEAR_EMISSIONS: [u8; 4] = [0x14, 0xFF, 0xFF, 0x33];
 
 /// ISO 15765-4's buses in the order an ELM327 searches them, with where
 /// emissions ECUs answer on each, the engine first.
@@ -164,6 +178,8 @@ pub struct Link {
     rate: CanBitRate,
     /// Where emissions ECUs answer on this bus, the engine first.
     ecus: &'static [Ecu],
+    /// The engine serves OBD through UDS: see the module's doc.
+    uds: bool,
     pub supported: Vec<u8>,
 }
 
@@ -172,16 +188,20 @@ pub struct Link {
 pub fn connect<A: Adapter + ?Sized>(adapter: &mut A) -> Result<Link, elm::Error> {
     for (rate, ecus) in BUSES {
         reach(adapter, rate, ecus[0])?;
-        match supported(adapter) {
-            Ok(supported) => {
-                return Ok(Link {
-                    rate,
-                    ecus,
-                    supported,
-                });
+        // UDS first: an engine that has it may answer 01 00 and no more.
+        for uds in [true, false] {
+            match supported(adapter, uds) {
+                Ok(supported) => {
+                    return Ok(Link {
+                        rate,
+                        ecus,
+                        uds,
+                        supported,
+                    });
+                }
+                Err(e @ elm::Error::Io(_)) => return Err(e),
+                Err(_) => {}
             }
-            Err(e @ elm::Error::Io(_)) => return Err(e),
-            Err(_) => {}
         }
     }
     Err(elm::Error::Invalid(
@@ -191,10 +211,10 @@ pub fn connect<A: Adapter + ?Sized>(adapter: &mut A) -> Result<Link, elm::Error>
 
 /// The PIDs the connected ECU supports. Each 01 xx (xx = 00, 20, 40…) answers
 /// with a bitmap of the next 32, whose last says whether the next block exists.
-fn supported<A: Adapter + ?Sized>(adapter: &mut A) -> Result<Vec<u8>, elm::Error> {
+fn supported<A: Adapter + ?Sized>(adapter: &mut A, uds: bool) -> Result<Vec<u8>, elm::Error> {
     let mut supported = Vec::new();
     for block in (0..=0xE0u8).step_by(0x20) {
-        let bits = match support_bitmap(adapter, block) {
+        let bits = match support_bitmap(adapter, uds, block) {
             Ok(bits) => bits,
             // Some engines flag a next block, then leave it unanswered: keep what they said.
             Err(e) if block > 0 && !matches!(e, elm::Error::Io(_)) => break,
@@ -213,11 +233,38 @@ fn supported<A: Adapter + ?Sized>(adapter: &mut A) -> Result<Vec<u8>, elm::Error
 }
 
 /// Which of the 32 PIDs after `block` the ECU supports, a bit each.
-fn support_bitmap<A: Adapter + ?Sized>(adapter: &mut A, block: u8) -> Result<u32, elm::Error> {
-    let reply = adapter.request(&[CURRENT_DATA, block])?;
-    match reply[..] {
-        [0x41, echoed, a, b, c, d] if echoed == block => Ok(u32::from_be_bytes([a, b, c, d])),
-        _ => Err(unexpected(&reply)),
+fn support_bitmap<A: Adapter + ?Sized>(
+    adapter: &mut A,
+    uds: bool,
+    block: u8,
+) -> Result<u32, elm::Error> {
+    match ask(adapter, uds, block)?[..] {
+        [a, b, c, d] => Ok(u32::from_be_bytes([a, b, c, d])),
+        ref other => Err(unexpected(other)),
+    }
+}
+
+/// What the connected ECU answers for `pid`, without the echo of the request.
+fn ask<A: Adapter + ?Sized>(adapter: &mut A, uds: bool, pid: u8) -> Result<Vec<u8>, elm::Error> {
+    let request = pid_request(uds, &[pid]);
+    let reply = adapter.request(&request)?;
+    let echo: Vec<u8> = iter::once(request[0] + REPLY)
+        .chain(request[1..].iter().copied())
+        .collect();
+    match reply.strip_prefix(&echo[..]) {
+        Some(data) => Ok(data.to_vec()),
+        None => Err(unexpected(&reply)),
+    }
+}
+
+/// Service 01 for `pids`, or UDS's read of their identifiers.
+fn pid_request(uds: bool, pids: &[u8]) -> Vec<u8> {
+    if uds {
+        iter::once(READ_DATA)
+            .chain(pids.iter().flat_map(|&pid| [PID_IDENTIFIER, pid]))
+            .collect()
+    } else {
+        [&[CURRENT_DATA], pids].concat()
     }
 }
 
@@ -245,21 +292,36 @@ pub fn read<A: Adapter + ?Sized>(
         .collect();
     wanted.sort_unstable();
     wanted.dedup();
+    let per_request = if link.uds {
+        UDS_PIDS_PER_REQUEST
+    } else {
+        PIDS_PER_REQUEST
+    };
     let mut values = BTreeMap::new();
-    for chunk in wanted.chunks(PIDS_PER_REQUEST) {
-        let request = [&[CURRENT_DATA], chunk].concat();
-        values.extend(parse(&adapter.request(&request)?)?);
+    for chunk in wanted.chunks(per_request) {
+        let reply = adapter.request(&pid_request(link.uds, chunk))?;
+        values.extend(parse(&reply, link.uds)?);
     }
     Ok(values)
 }
 
-/// The values in a service 01 reply: 41, then each PID followed by its data.
-fn parse(reply: &[u8]) -> Result<BTreeMap<u8, f64>, elm::Error> {
-    let Some((0x41, mut rest)) = reply.split_first() else {
+/// The values in a reply to [`pid_request`]: 41 (or 62), then each PID (after
+/// F4) followed by its data.
+fn parse(reply: &[u8], uds: bool) -> Result<BTreeMap<u8, f64>, elm::Error> {
+    let (answer, before_id): (u8, &[u8]) = if uds {
+        (READ_DATA + REPLY, &[PID_IDENTIFIER])
+    } else {
+        (CURRENT_DATA + REPLY, &[])
+    };
+    let Some(mut rest) = reply.strip_prefix(&[answer]) else {
         return Err(unexpected(reply));
     };
     let mut values = BTreeMap::new();
-    while let Some((&id, data)) = rest.split_first() {
+    while !rest.is_empty() {
+        let (&id, data) = rest
+            .strip_prefix(before_id)
+            .and_then(<[u8]>::split_first)
+            .ok_or_else(|| unexpected(reply))?;
         let pid = find(id)
             .filter(|pid| data.len() >= pid.len)
             .ok_or_else(|| unexpected(reply))?;
@@ -336,10 +398,10 @@ pub fn ecus<A: Adapter + ?Sized>(adapter: &mut A, link: &Link) -> Result<Vec<Ecu
     let mut answering = vec![link.ecus[0]];
     for &ecu in &link.ecus[1..] {
         reach(adapter, link.rate, ecu)?;
-        match adapter.request(&[CURRENT_DATA, 0x00]) {
-            Ok(reply) if reply.starts_with(&[0x41, 0x00]) => answering.push(ecu),
+        match ask(adapter, link.uds, 0x00) {
+            Ok(_) => answering.push(ecu),
             Err(e @ elm::Error::Io(_)) => return Err(e),
-            _ => {}
+            Err(_) => {}
         }
     }
     Ok(answering)
@@ -353,42 +415,40 @@ pub fn faults<A: Adapter + ?Sized>(
     ecus: &[Ecu],
 ) -> Result<Faults, elm::Error> {
     reach(adapter, link.rate, link.ecus[0])?;
-    let status = adapter.request(&[CURRENT_DATA, MONITOR_STATUS])?;
-    let [0x41, MONITOR_STATUS, a, b, c, d] = status[..] else {
+    let status = ask(adapter, link.uds, MONITOR_STATUS)?;
+    let [a, b, c, d] = status[..] else {
         return Err(unexpected(&status));
     };
     let mut found: Vec<Code> = Vec::new();
     for &ecu in ecus {
         reach(adapter, link.rate, ecu)?;
-        for service in [STORED, PENDING, PERMANENT] {
-            let codes = match codes(adapter, service) {
-                // Not kept: refused, or left unanswered.
-                Err(e) if service == PERMANENT && !matches!(e, elm::Error::Io(_)) => continue,
-                codes => codes?,
-            };
-            for code in codes {
-                let at = match found
-                    .iter()
-                    .position(|c| c.ecu == ecu.request_id && c.code == code)
-                {
-                    Some(at) => at,
-                    None => {
-                        found.push(Code {
-                            code,
-                            ecu: ecu.request_id,
-                            stored: false,
-                            pending: false,
-                            permanent: false,
-                        });
-                        found.len() - 1
-                    }
-                };
-                let kind = &mut found[at];
-                match service {
-                    STORED => kind.stored = true,
-                    PENDING => kind.pending = true,
-                    _ => kind.permanent = true,
+        let listed = if link.uds {
+            uds_codes(adapter)?
+        } else {
+            obd_codes(adapter)?
+        };
+        for (code, service) in listed {
+            let at = match found
+                .iter()
+                .position(|c| c.ecu == ecu.request_id && c.code == code)
+            {
+                Some(at) => at,
+                None => {
+                    found.push(Code {
+                        code,
+                        ecu: ecu.request_id,
+                        stored: false,
+                        pending: false,
+                        permanent: false,
+                    });
+                    found.len() - 1
                 }
+            };
+            let kind = &mut found[at];
+            match service {
+                STORED => kind.stored = true,
+                PENDING => kind.pending = true,
+                _ => kind.permanent = true,
             }
         }
     }
@@ -417,6 +477,45 @@ fn monitors(b: u8, c: u8, d: u8) -> Vec<Monitor> {
         .filter(|(has, ..)| *has)
         .map(|(_, name, ready)| Monitor { name, ready })
         .collect()
+}
+
+/// The connected ECU's stored, pending and permanent codes, each with the
+/// service (03, 07 or 0A) that listed it.
+fn obd_codes<A: Adapter + ?Sized>(adapter: &mut A) -> Result<Vec<(String, u8)>, elm::Error> {
+    let mut listed = Vec::new();
+    for service in [STORED, PENDING, PERMANENT] {
+        let codes = match codes(adapter, service) {
+            // Not kept: refused, or left unanswered.
+            Err(e) if service == PERMANENT && !matches!(e, elm::Error::Io(_)) => continue,
+            codes => codes?,
+        };
+        listed.extend(codes.into_iter().map(|code| (code, service)));
+    }
+    Ok(listed)
+}
+
+/// The connected ECU's codes from UDS's fault list, as stored (03), pending (07)
+/// or both. Each fault is the code's two bytes, a failure type, and a status
+/// whose bit 3 is confirmed and bit 2 pending.
+// shortcut: lists all of the engine's faults, not only those of emissions;
+// 19 42 33 would, once an engine is seen answering it.
+fn uds_codes<A: Adapter + ?Sized>(adapter: &mut A) -> Result<Vec<(String, u8)>, elm::Error> {
+    let reply = adapter.request(&READ_FAULTS)?;
+    let [0x59, 0x02, _, ref faults @ ..] = reply[..] else {
+        return Err(unexpected(&reply));
+    };
+    let (faults, []) = faults.as_chunks::<4>() else {
+        return Err(unexpected(&reply));
+    };
+    Ok(faults
+        .iter()
+        .flat_map(|&[high, low, _, status]| {
+            [(0x08, STORED), (0x04, PENDING)]
+                .into_iter()
+                .filter(move |(bit, _)| status & bit != 0)
+                .map(move |(_, service)| (fault_code(high, low), service))
+        })
+        .collect())
 }
 
 /// The fault codes a reply to `service` (03, 07 or 0A) holds: on CAN, their
@@ -450,12 +549,13 @@ pub fn clear<A: Adapter + ?Sized>(
     link: &Link,
     ecus: &[Ecu],
 ) -> Result<(), elm::Error> {
+    let request: &[u8] = if link.uds { &CLEAR_EMISSIONS } else { &[CLEAR] };
     for &ecu in ecus {
         reach(adapter, link.rate, ecu)?;
-        match adapter.request(&[CLEAR])?[..] {
-            [answer] if answer == CLEAR + REPLY => {}
+        match adapter.request(request)?[..] {
+            [answer] if answer == request[0] + REPLY => {}
             // Conditions not correct: ECUs clear only with the engine stopped.
-            [0x7F, CLEAR, 0x22] => {
+            [0x7F, service, 0x22] if service == request[0] => {
                 return Err(elm::Error::Invalid(
                     "stop the engine, leaving the ignition on, to clear its codes".into(),
                 ));
@@ -550,6 +650,7 @@ mod tests {
         Link {
             rate: CanBitRate::Kbps500,
             ecus: &ELEVEN_BIT,
+            uds: false,
             supported: supported.to_vec(),
         }
     }
@@ -747,9 +848,73 @@ mod tests {
 
     #[test]
     fn refuses_a_reply_it_cannot_split() {
-        assert!(parse(&[0x41, 0x0C, 0x1A]).is_err());
-        assert!(parse(&[0x41, 0x99, 0x00]).is_err());
-        assert!(parse(&[0x7F, 0x01, 0x12]).is_err());
-        assert_eq!(parse(&[0x41]).unwrap(), BTreeMap::new());
+        assert!(parse(&[0x41, 0x0C, 0x1A], false).is_err());
+        assert!(parse(&[0x41, 0x99, 0x00], false).is_err());
+        assert!(parse(&[0x7F, 0x01, 0x12], false).is_err());
+        assert_eq!(parse(&[0x41], false).unwrap(), BTreeMap::new());
+        assert!(parse(&[0x62, 0x0D, 0x32], true).is_err(), "no F4");
+        assert!(parse(&[0x41, 0x0D, 0x32], true).is_err());
+    }
+
+    #[test]
+    fn reads_through_uds_where_the_engine_serves_obd_that_way() {
+        let replies = [
+            // PIDs 04, 05, 0C and 0D; 01 00 answers too, alone of service 01.
+            ("22F400", "62F40018180000"),
+            ("0100", "410018180000"),
+            ("22F404F405F40C", "62F40433F40546F40C1AF8"),
+            ("22F40D", "62F40D32"),
+        ];
+        let mut car = Car::on(ENGINE, &replies);
+        let link = connect(&mut car).unwrap();
+        assert!(link.uds);
+        assert_eq!(link.supported, [0x04, 0x05, 0x0C, 0x0D]);
+        let values = read(&mut car, &link, &[0x0D, 0x0C, 0x05, 0x04]).unwrap();
+        assert_eq!(
+            (values[&0x04], values[&0x05], values[&0x0C], values[&0x0D]),
+            (20.0, 30.0, 1726.0, 50.0)
+        );
+        assert!(!car.log.contains(&"0100".to_owned()), "{:?}", car.log);
+    }
+
+    #[test]
+    fn reads_codes_and_monitors_through_uds() {
+        let engine = [
+            // As 01 01 in the test above.
+            ("22F401", "62F40181238180"),
+            // P0420 confirmed, then with another failure type pending; U0100 both.
+            ("19020C", "5902FF0420000804201104C100870C"),
+        ];
+        let mut car = Car::on(ENGINE, &engine);
+        let link = Link {
+            uds: true,
+            ..link(&[0x01])
+        };
+        let faults = faults(&mut car, &link, &ELEVEN_BIT[..1]).unwrap();
+        let codes: Vec<_> = faults
+            .codes
+            .iter()
+            .map(|c| (c.code.as_str(), c.stored, c.pending, c.permanent))
+            .collect();
+        assert_eq!(
+            codes,
+            [("P0420", true, true, false), ("U0100", true, true, false)]
+        );
+        assert!(faults.lamp);
+        assert_eq!(faults.monitors.len(), 4);
+        assert!(uds_codes(&mut Car::on(ENGINE, &[("19020C", "5902FF0420")])).is_err());
+    }
+
+    #[test]
+    fn clears_emissions_codes_through_uds() {
+        let link = Link {
+            uds: true,
+            ..link(&[])
+        };
+        let mut stopped = Car::on(ENGINE, &[("14FFFF33", "54")]);
+        clear(&mut stopped, &link, &ELEVEN_BIT[..1]).unwrap();
+        let mut running = Car::on(ENGINE, &[("14FFFF33", "7F1422")]);
+        let error = clear(&mut running, &link, &ELEVEN_BIT[..1]).unwrap_err();
+        assert!(error.to_string().contains("stop the engine"), "{error}");
     }
 }
