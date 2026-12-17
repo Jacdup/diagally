@@ -2,7 +2,7 @@
   import { onMount } from "svelte";
   import { api, type ObdPid } from "./api";
   import { savedGauges } from "./dashboards";
-  import { interrupted, sample, type Live } from "./live";
+  import { interrupted, sample, visibleSample, type Live } from "./live";
   import { s } from "./strings";
   import { convert, type Units } from "./units";
   import Gauge from "./Gauge.svelte";
@@ -18,6 +18,7 @@
   let chosen = $state.raw(savedGauges(localStorage.getItem("gauges")));
   let live = $state.raw<Live>({ reading: null, last: null, error: "" });
   let now = $state(Date.now());
+  const visible = $derived(visibleSample(live, now));
   /** The value picked to add a gauge for. */
   let adding = $state("");
   /** While the screen is shown. */
@@ -39,7 +40,7 @@
   function inUnits(pid: ObdPid) {
     const [min, unit] = convert(pid.min, pid.unit, units);
     const [max] = convert(pid.max, pid.unit, units);
-    const read = live.reading?.values[pid.id];
+    const read = visible.reading?.values[pid.id];
     return { unit, min, max, value: read === undefined ? null : convert(read, pid.unit, units)[0] };
   }
 
@@ -71,6 +72,15 @@
         if (!shown) break;
         live = interrupted(live, error);
         await pause(1000);
+        if (!shown) break;
+        // A replacement may reject every PID selected on the previous car.
+        try {
+          const supported = await api.obdPids();
+          pids = supported.pids;
+          generation = supported.generation;
+        } catch (discoveryError) {
+          live = interrupted(live, discoveryError);
+        }
       }
       await pause(250);
     }
@@ -110,8 +120,8 @@
         </select>
       </label>
       <button onclick={add} disabled={!addable.length}>{s.dashboards.add}</button>
-      {#if live.reading}
-        {@const reading = live.reading}
+      {#if visible.reading}
+        {@const reading = visible.reading}
         <span class={reading.problem ? "problem small" : "muted small"}>
           {reading.problem ? s.dashboards.notRecorded(reading.problem) : reading.demo ? s.logs.demo : s.dashboards.recording}
         </span>
@@ -120,7 +130,7 @@
         {/if}
       {/if}
     </div>
-    {#if live.error}
+    {#if live.error || (live.last !== null && !visible.reading)}
       <p class="problem" role="status">
         {s.dashboards.paused} {live.error}
         {#if live.last !== null}{s.dashboards.age(Math.max(0, Math.floor((now - live.last) / 1000)))}{/if}
