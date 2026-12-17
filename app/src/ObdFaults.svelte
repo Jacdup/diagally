@@ -48,7 +48,6 @@
 
 <section class="panel">
   <div class="toolbar">
-    <h2>{s.obd.title}</h2>
     {#if faults}
       <span class="tag {faults.lamp ? 'fail' : 'ok'}">{faults.lamp ? s.obd.lampOn : s.obd.lampOff}</span>
     {/if}
@@ -106,17 +105,6 @@
       </ul>
     {:else}
       <p>{s.obd.none}</p>
-    {/if}
-    {#if faults.monitors.length}
-      <h3>{s.obd.readiness}</h3>
-      <ul class="monitors">
-        {#each faults.monitors as monitor (monitor.name)}
-          <li>
-            {s.obd.monitors[monitor.name] ?? monitor.name}
-            <span class="tag {monitor.ready ? 'ok' : 'warn'}">{monitor.ready ? s.obd.ready : s.obd.notReady}</span>
-          </li>
-        {/each}
-      </ul>
     {/if}
   {:else if busy}
     <p class="muted" role="status">{s.obd.reading}</p>

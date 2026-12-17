@@ -46,7 +46,7 @@ Keep the ignition on throughout. For long sessions, put a charger on the battery
 | 8 | Unplug the adapter while a screen is open, then connect again. | The error is readable, and connecting again works. |
 | 9 | With an ECU open in ECU Edit and the engine running, open Dashboards for a minute, then go back to ECU Edit. | Speed and engine speed follow the car's own gauges, and Logs shows the drive. Back in ECU Edit, the screen reads again. |
 | 10 | Connect, and open Diagnostics before ECU Edit, so no database is open. | The fault codes of every emissions ECU, the fault lamp and readiness match a generic OBD-II scanner's. |
-| 11 | Scan in ECU Edit and open an ECU, then open Diagnostics, then go back to the ECU. | Every ECU's faults match those its Faults tab shows. Back in ECU Edit, the ECU's screens read as before. |
+| 11 | Scan in ECU Edit and open an ECU, then open Diagnostics' ECU faults tab, then go back to the ECU. | Every ECU's faults match those its Faults tab shows. Back in ECU Edit, the ECU's screens read as before. |
 
 Don't write values in Expert mode during this run.
 

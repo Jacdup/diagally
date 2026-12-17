@@ -142,7 +142,6 @@ const en = {
     more: (count: number) => `${count} more. Refine the search.`,
   },
   obd: {
-    title: "OBD fault codes",
     reading: "Reading…",
     lampOn: "Fault lamp on",
     lampOff: "Fault lamp off",
@@ -157,9 +156,9 @@ const en = {
     causes: "Likely causes",
     symptoms: "Symptoms",
     likelihoods: { high: "Often", medium: "Sometimes", low: "Rarely" },
-    readiness: "Readiness",
     ready: "Ready",
     notReady: "Not ready",
+    noMonitors: "The engine reports no self-tests.",
     refresh: "Read again",
     clear: "Clear codes",
     expertToClear: "Clearing needs Expert mode.",
@@ -185,13 +184,12 @@ const en = {
     } as Record<string, string>,
   },
   ecuFaults: {
-    title: "ECU faults",
     scanFirst: "Scan the car in ECU Edit to read every ECU's faults.",
     reading: (done: number, total: number) => `Reading ${done + 1} of ${total}…`,
     none: "No faults",
   },
   diagnostics: {
-    title: "System checks",
+    tabs: { obd: "OBD faults", ecu: "ECU faults", readiness: "Readiness", systems: "System checks" },
     intro: "Check a system across ECUs. Read only.",
     scanFirst: "Scan the car in ECU Edit to check its systems.",
     checkpoints: (count: number) => (count === 1 ? "1 checkpoint" : `${count} checkpoints`),

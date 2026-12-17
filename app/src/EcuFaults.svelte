@@ -4,7 +4,7 @@
   import { title } from "./faults";
   import { s } from "./strings";
 
-  /** The ECUs the last scan matched to a definition. */
+  /** The ECUs the last scan matched to a definition, if it has run. */
   let { cards }: { cards: Card[] } = $props();
 
   /** An ECU's faults, or why they couldn't be read. */
@@ -39,11 +39,14 @@
 </script>
 
 <section class="panel">
-  <div class="toolbar">
-    <h2>{s.ecuFaults.title}</h2>
-    <span class="grow"></span>
-    <button onclick={readAll} disabled={busy}>{s.obd.refresh}</button>
-  </div>
+  {#if !cards.length}
+    <p class="muted">{s.ecuFaults.scanFirst}</p>
+  {:else}
+    <div class="toolbar">
+      <span class="grow"></span>
+      <button onclick={readAll} disabled={busy}>{s.obd.refresh}</button>
+    </div>
+  {/if}
   {#if busy}
     <p class="muted" role="status">{s.ecuFaults.reading(reads.length, cards.length)}</p>
   {/if}
