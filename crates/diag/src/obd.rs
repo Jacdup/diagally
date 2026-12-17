@@ -637,13 +637,8 @@ pub(crate) fn faults<A: Adapter + ?Sized>(
         targets: vec![],
         confirmation: String::new(),
     };
-    // Once a complete pass has located DTC responders, refresh their
-    // services (including previously silent ones) without probing empty IDs.
-    let scanned = link.profiles.values().any(|p| !p.services.is_empty());
+    // A manual read must include ECUs that woke since the previous pass.
     for &ecu in link.ecus {
-        if scanned && !link.profiles.contains_key(ecu.request_id) {
-            continue;
-        }
         reach(adapter, link.rate, ecu)?;
         let id = ecu.request_id;
         let mut states = BTreeMap::new();
@@ -1119,6 +1114,17 @@ mod tests {
         let mut negative = Car::on(ENGINE, &[("0100", "7F0111"), ("03", "7F0311")]);
         assert!(discover(&mut negative, None, true).is_err());
         assert!(!negative.log.iter().any(|line| line.contains("Kbps250")));
+    }
+
+    #[test]
+    fn refresh_finds_an_ecu_that_woke_after_discovery() {
+        let mut car = Car::on(ENGINE, &[("0100", "410000180000"), ("03", "4300")]);
+        let mut link = connect(&mut car, None).unwrap();
+        assert_eq!(faults(&mut car, &mut link).unwrap().targets, ["7E0"]);
+        car = car.with("7E1", &[("03", "43010420")]);
+        let fresh = faults(&mut car, &mut link).unwrap();
+        assert_eq!(fresh.targets, ["7E0", "7E1"]);
+        assert_eq!(fresh.codes[0].ecu, "7E1");
     }
 
     #[test]
