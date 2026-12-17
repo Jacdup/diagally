@@ -9,7 +9,7 @@ use plugins::{Ecu, Error, Level, Plugin, Status, View};
 use serde::Serialize;
 use tauri::AppHandle;
 
-use crate::{DiagSession, Result, text, work};
+use crate::{DiagSession, NO_DATABASE, Result, work};
 
 /// An open plugin window's plugin, and the definition of the ECU it works on.
 pub struct Open {
@@ -42,7 +42,7 @@ pub fn plugin_list() -> Vec<Listed> {
 pub async fn plugin_open(app: AppHandle, id: String) -> Result<View> {
     work(app, move |state, _| {
         let info = plugins::find(&id).ok_or("No such plugin")?;
-        let db = state.db.as_mut().ok_or("Not connected")?;
+        let db = state.db.as_mut().ok_or(NO_DATABASE)?;
         // ecu.zip names definitions .json; DDT2000 data, .xml.
         let file = db
             .ecu_file(&format!("{}.json", info.ecu))
@@ -89,25 +89,21 @@ pub async fn plugin_close(app: AppHandle, id: String) -> Result<()> {
     .await
 }
 
-/// Runs `job` on the plugin with its ECU, then reconnects the ECU open in the
-/// main window. The view after it, any error its status.
-// shortcut: a K-line ECU open in the main window is woken again after every
-// plugin action; keep the plugin's ECU connected while its window has focus if
-// that proves slow.
+/// Runs `job` on the plugin with its ECU; the ECU open in the main window is
+/// connected again before its next request. The view after it, any error its
+/// status.
 fn run(
     session: &mut DiagSession,
     expert: bool,
     open: &mut Open,
     job: impl FnOnce(&mut dyn Plugin, &mut Ecu) -> std::result::Result<(), Error>,
 ) -> Result<View> {
-    let done = session
-        .run_on_adapter(|adapter| {
-            job(
-                open.plugin.as_mut(),
-                &mut Ecu::new(adapter, &open.file, expert),
-            )
-        })
-        .map_err(text)?;
+    let done = session.run_on_adapter(|adapter| {
+        job(
+            open.plugin.as_mut(),
+            &mut Ecu::new(adapter, &open.file, expert),
+        )
+    });
     let mut view = open.plugin.view();
     if let Err(error) = done {
         view.status = Some(Status::new(error.to_string(), Level::Bad));

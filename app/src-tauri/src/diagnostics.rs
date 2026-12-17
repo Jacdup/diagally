@@ -1,7 +1,9 @@
-//! The Diagnostics menu: checks of a whole system, such as air conditioning, on
-//! the ECUs the scan found (crate `systems`). Systems come built in, and from
-//! JSON files in the user's systems folder; one there replaces the built-in
-//! system of the same name.
+//! The Diagnostics menu: the emissions ECUs' OBD fault codes, which need no
+//! database; the faults of every ECU the scan found; and checks of a whole
+//! system, such as air conditioning, on those ECUs (crate `systems`). Systems
+//! come built in, and from JSON files in the user's systems folder; one there
+//! replaces the built-in system of the same name. An ECU open in ECU Edit stays
+//! open throughout.
 //!
 //! Nothing is kept here between commands: the UI holds each ECU's reading and
 //! hands it back, so a check is plain repetition until the user stops it.
@@ -9,12 +11,14 @@
 use std::fs;
 use std::path::PathBuf;
 
-use diag::db::Protocol;
+use diag::db::{Fault, Protocol};
+use diag::obd;
+use diag::session::{Error, Session};
 use serde::Serialize;
 use systems::{Part, Reading, Report, System};
 use tauri::{AppHandle, Manager};
 
-use crate::{Job, Result, card, on_session, text, work};
+use crate::{Job, NO_DATABASE, Result, card, on_session, recover, session, text, work};
 
 /// The systems to choose from, and where more can be added.
 #[derive(Debug, Serialize)]
@@ -29,6 +33,7 @@ pub struct Systems {
 /// One of the car's ECUs taking part in a system.
 #[derive(Debug, Serialize)]
 pub struct Taking {
+    generation: u64,
     address: String,
     bus: Protocol,
     name: String,
@@ -39,6 +44,61 @@ pub struct Taking {
 
 fn folder(app: &AppHandle) -> Option<PathBuf> {
     Some(app.path().app_config_dir().ok()?.join("systems"))
+}
+
+#[tauri::command]
+pub async fn obd_faults(app: AppHandle) -> Result<obd::Faults> {
+    work(app, |state, app| {
+        on_session(state, app, Job::ReadOnly, Session::obd_faults)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn obd_readiness(app: AppHandle) -> Result<Vec<obd::Readiness>> {
+    work(app, |state, app| {
+        on_session(state, app, Job::ReadOnly, Session::readiness)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn clear_obd_faults(
+    app: AppHandle,
+    confirmation: String,
+) -> Result<Vec<obd::ClearResult>> {
+    work(app, move |state, app| {
+        let (results, lost) = session(state)?.clear_obd(&confirmation).map_err(text)?;
+        if lost {
+            recover(state, app, Error::Adapter(diag::elm::Error::Desynchronized));
+        }
+        Ok(results)
+    })
+    .await
+}
+
+/// The faults of the ECU at `address` on `bus` that the last scan found, as
+/// its definition decodes them.
+#[tauri::command]
+pub async fn read_ecu_faults(app: AppHandle, address: String, bus: Protocol) -> Result<Vec<Fault>> {
+    work(app, move |state, app| {
+        let href = state
+            .found()
+            .iter()
+            .find(|found| found.address == address && found.bus == bus)
+            .and_then(|found| found.definition.as_ref())
+            .map(|(href, _)| href.clone())
+            .ok_or("Scan again: that ECU is gone")?;
+        let db = state.db.as_mut().ok_or(NO_DATABASE)?;
+        let file = db.ecu_file(&href).map_err(text)?;
+        on_session(state, app, Job::Definition, |session| {
+            session.aside(|session| {
+                session.open(file.clone())?;
+                session.read_faults()
+            })
+        })
+    })
+    .await
 }
 
 #[tauri::command]
@@ -82,10 +142,12 @@ pub fn list_systems(app: AppHandle) -> Systems {
 #[tauri::command]
 pub async fn system_ecus(app: AppHandle, system: System) -> Result<Vec<Taking>> {
     work(app, move |state, _| {
-        let db = state.db.as_ref().ok_or("Not connected")?;
-        Ok(systems::participants(&system, &db.ecus, &state.found)
+        let db = state.db.as_ref().ok_or(NO_DATABASE)?;
+        let generation = state.session.as_ref().ok_or("Not connected")?.generation();
+        Ok(systems::participants(&system, &db.ecus, state.found())
             .into_iter()
             .map(|participant| Taking {
+                generation,
                 address: participant.found.address.clone(),
                 bus: participant.found.bus,
                 name: card(db, participant.found).name,
@@ -104,11 +166,15 @@ pub async fn read_system_ecu(
     system: System,
     address: String,
     bus: Protocol,
+    generation: u64,
     previous: Option<Reading>,
 ) -> Result<Reading> {
     work(app, move |state, app| {
-        let db = state.db.as_ref().ok_or("Not connected")?;
-        let participant = systems::participants(&system, &db.ecus, &state.found)
+        if session(state)?.generation() != generation {
+            return Err("Connection changed. Scan again.".into());
+        }
+        let db = state.db.as_ref().ok_or(NO_DATABASE)?;
+        let participant = systems::participants(&system, &db.ecus, state.found())
             .into_iter()
             .find(|p| p.found.address == address && p.found.bus == bus)
             .ok_or("Scan again: that ECU is gone")?;
@@ -125,17 +191,19 @@ pub async fn read_system_ecu(
         let file = state
             .db
             .as_mut()
-            .ok_or("Not connected")?
+            .ok_or(NO_DATABASE)?
             .ecu_file(&href)
             .map_err(text)?;
-        on_session(state, app, Job::ReadOnly, |session| {
-            systems::read(
-                session,
-                file.clone(),
-                &system,
-                part.clone(),
-                previous.clone(),
-            )
+        on_session(state, app, Job::Definition, |session| {
+            session.aside(|session| {
+                systems::read(
+                    session,
+                    file.clone(),
+                    &system,
+                    part.clone(),
+                    previous.clone(),
+                )
+            })
         })
     })
     .await

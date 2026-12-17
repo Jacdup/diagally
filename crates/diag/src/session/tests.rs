@@ -246,6 +246,20 @@ fn scans_every_address_without_a_vehicle() {
 }
 
 #[test]
+fn rejects_obd_before_any_traffic_on_non_can_adapters() {
+    let mut session = Session::new(Fake::default());
+    assert!(
+        session
+            .obd_faults()
+            .unwrap_err()
+            .to_string()
+            .contains("Ethernet")
+    );
+    assert!(session.obd_pids().is_err());
+    assert!(session.adapter.log.is_empty());
+}
+
+#[test]
 fn scans_and_opens_ecus_on_ethernet() {
     // As ddt4all's converter lists them: no protocol.
     let index = r#"{"GW.json": {"ecuname": "Gateway", "group": "GW", "protocol": "",
@@ -671,13 +685,15 @@ fn clearing_faults_reports_a_refusal() {
 }
 
 #[test]
-fn carries_on_over_a_new_adapter() {
+fn replacement_requires_an_explicit_reopen_before_any_command() {
     let mut session = opened();
-    let again = Fake::default().answers("745", &[("1003", "5003"), ("2101", "61015002")]);
-    session.replace_adapter(again).unwrap();
-    session.read_screen(&screen()).unwrap();
-    assert!(session.adapter.log[0].starts_with("can 745 "));
-    assert_eq!(session.adapter.log[1], "1003");
+    session.expert = true;
+    let other = Fake::default().answers("746", &[("1003", "5003")]);
+    session.replace_adapter(other).unwrap();
+    assert!(session.ecu().is_none());
+    assert!(session.read_screen(&screen()).is_err());
+    assert!(session.send_command(&[0x2e, 1, 0, 1]).is_err());
+    assert!(session.adapter.log.is_empty());
 }
 
 #[test]
@@ -730,13 +746,71 @@ fn reconnects_the_open_ecu_after_working_on_the_adapter() {
     let mut session = opened();
     session
         .run_on_adapter(|adapter| adapter.connect_can("7A", "7E0", "7E8", None))
-        .unwrap()
         .unwrap();
     session.read_screen(&screen()).unwrap();
     let log = &session.adapter.log;
     let macro_at = log.iter().position(|l| l.starts_with("can 7E0")).unwrap();
     assert!(log[macro_at + 1].starts_with("can 745 "), "{log:?}");
     assert_eq!(log[macro_at + 2], "1003", "the session is entered again");
+}
+
+#[test]
+fn lends_the_adapter_over_and_over_without_reconnecting_the_open_ecu() {
+    let mut session = opened();
+    session.adapter.log.clear();
+    for _ in 0..2 {
+        session
+            .run_on_adapter(|adapter| adapter.connect_can("7E0", "7E0", "7E8", None))
+            .unwrap();
+    }
+    assert!(
+        session.adapter.log.iter().all(|l| l.starts_with("can 7E0")),
+        "{:?}",
+        session.adapter.log
+    );
+    session.send_command(&[0x10, 0x03]).unwrap();
+    assert!(session.adapter.log[2].starts_with("can 745 "));
+    assert_eq!(session.adapter.log[3], "1003");
+}
+
+#[test]
+fn restores_even_an_empty_target_after_a_diagnostic_job() {
+    for opened_first in [true, false] {
+        for success in [true, false] {
+            let mut session = opened();
+            if !opened_first {
+                session.ecu = None;
+            }
+            let other = UCH.replace("745", "746");
+            let result = session.aside(|session| {
+                session
+                    .open(EcuFile::from_json(other.as_bytes()).unwrap())
+                    .unwrap();
+                if success { Ok(()) } else { Err(()) }
+            });
+            assert_eq!(result.is_ok(), success);
+            assert_eq!(
+                session.ecu().map(|f| f.obd.send_id.as_str()),
+                opened_first.then_some("745")
+            );
+        }
+    }
+}
+#[test]
+fn puts_back_the_open_ecu_after_working_on_others() {
+    let mut session = opened();
+    session.aside(|session| {
+        assert!(session.read_faults().is_err(), "no ECU is open meanwhile");
+        session
+            .adapter
+            .connect_can("7E0", "7E0", "7E8", None)
+            .unwrap();
+    });
+    session.adapter.log.clear();
+    session.read_screen(&screen()).unwrap();
+    let log = &session.adapter.log;
+    assert!(log[0].starts_with("can 745 "), "{log:?}");
+    assert_eq!(log[1], "1003", "the session is entered again");
 }
 
 #[test]

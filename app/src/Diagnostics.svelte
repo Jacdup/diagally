@@ -1,31 +1,33 @@
 <script lang="ts">
-  import { api, type System } from "./api";
+  import { operating } from "./operations";
+  import { type Card } from "./api";
   import { s } from "./strings";
+  import EcuFaults from "./EcuFaults.svelte";
+  import ObdFaults from "./ObdFaults.svelte";
+  import Readiness from "./Readiness.svelte";
+  import SystemChecks from "./SystemChecks.svelte";
 
-  let { onchoose }: { onchoose: (system: System) => void } = $props();
+  /** `cards`: the ECUs ECU Edit's last scan found. */
+  let { cards, expert, inventory }: { inventory: number; cards: Card[]; expert: boolean } = $props();
 
-  const listed = api.systems();
+  const tabs = ["obd", "ecu", "readiness", "systems"] as const;
+  let tab = $state<(typeof tabs)[number]>("obd");
+
+  /** The ECUs with a definition, whose faults and systems can be read. */
+  const defined = $derived(cards.filter((card) => card.matched !== "unknown"));
 </script>
 
-<section class="panel">
-  <h2>{s.diagnostics.title}</h2>
-  <p class="muted">{s.diagnostics.intro}</p>
-  {#await listed then { systems, folder, problems }}
-    <div class="cards">
-      {#each systems as system (system.name)}
-        <button class="card" onclick={() => onchoose(system)}>
-          <span class="title">{system.name}</span>
-          <span class="muted small">{s.diagnostics.checkpoints(system.checks.length)}</span>
-        </button>
-      {/each}
-    </div>
-    {#each problems as problem (problem)}
-      <p class="problem small">{problem}</p>
-    {/each}
-    {#if folder}
-      <p class="muted small">{s.diagnostics.more} <span class="path">{folder}</span></p>
-    {/if}
-  {:catch error}
-    <p class="problem">{String(error)}</p>
-  {/await}
-</section>
+<nav class="tabs" aria-label={s.screens.diagnostics}>
+  {#each tabs as name (name)}
+    <button disabled={$operating} aria-current={tab === name} onclick={() => (tab = name)}>{s.diagnostics.tabs[name]}</button>
+  {/each}
+</nav>
+{#if tab === "obd"}
+  <ObdFaults {expert} />
+{:else if tab === "ecu"}
+  <EcuFaults cards={defined} />
+{:else if tab === "readiness"}
+  <Readiness />
+{:else}
+  {#key inventory}<SystemChecks scanned={defined.length > 0} />{/key}
+{/if}

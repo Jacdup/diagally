@@ -1,151 +1,138 @@
 <script lang="ts">
-  import { api, type Card, type EcuView, type System } from "./api";
+  import { onMount } from "svelte";
+  import { operations, operating } from "./operations";
+  import { api, type Card, type EcuView } from "./api";
   import { report } from "./notice.svelte";
+  import { screens, type ScreenId } from "./screens";
   import { s } from "./strings";
+  import type { Units } from "./units";
   import Connect from "./Connect.svelte";
+  import Dashboards from "./Dashboards.svelte";
   import Diagnostics from "./Diagnostics.svelte";
-  import Ecu from "./Ecu.svelte";
+  import EcuEdit from "./EcuEdit.svelte";
   import Icon from "./Icon.svelte";
+  import Logs from "./Logs.svelte";
   import Menu from "./Menu.svelte";
   import Settings from "./Settings.svelte";
-  import SystemCheck from "./SystemCheck.svelte";
   import Toast from "./Toast.svelte";
   import { allUtilities, bySection, openUtility, utilities } from "./utilities";
-  import Vehicle from "./Vehicle.svelte";
 
-  let view = $state<"connect" | "vehicle" | "ecu" | "diagnostics">("connect");
+  // What the screens share: the connection, the database, the last scan, the ECU
+  // open, and settings.
+  let active = $state<ScreenId>("ecu");
+  /** The adapter's identity; empty while not connected. */
   let adapter = $state("");
+  /** The open database's path; empty until ECU Edit opens one. */
+  let database = $state("");
   let vehicles = $state<[string, string][]>([]);
   let vehicle = $state("");
   let cards = $state<Card[]>([]);
   let searched = $state(false);
   let ecu = $state<EcuView | null>(null);
-  /** The system being checked, in Diagnostics. */
-  let system = $state.raw<System | null>(null);
   let expert = $state(false);
+  let units = $state<Units>(localStorage.getItem("units") === "imperial" ? "imperial" : "metric");
   let showSettings = $state(false);
   let main: HTMLElement;
   let menu = $state.raw(utilities);
   allUtilities().then((all) => (menu = all), report);
-  /** Diagnostics checks the ECUs a scan matched. */
-  const diagnosable = $derived(view !== "connect" && cards.some((card) => card.matched !== "unknown"));
 
-  /** The page Back leaves; the first pages have none. */
-  const page = $derived(view === "ecu" ? ecu?.card.name : view === "diagnostics" && (system?.name ?? s.diagnostics.title));
+  $effect(() => localStorage.setItem("units", units));
 
-  // Each page starts at its top.
+  const screen = $derived(screens.find((screen) => screen.id === active) ?? screens[0]);
+  const connected = $derived(adapter !== "");
+
+  // Each screen, and each ECU opened, starts at its top.
   $effect(() => {
-    void [view, system];
+    void [active, ecu];
     main.scrollTo(0, 0);
   });
 
-  function diagnose() {
-    ecu = null;
-    system = null;
-    view = "diagnostics";
-  }
+  onMount(() => {
+    const listener = api.onInventoryInvalidated(() => {
+      ecu = null;
+      inventory++;
+      cards = [];
+      searched = false;
+    }).catch(report);
+    return () => { listener.then((stop) => stop?.()); };
+  });
 
-  function connected(identity: string, list: [string, string][], last: string) {
+  function onconnected(identity: string) {
     adapter = identity;
-    vehicles = list;
-    vehicle = last;
+    database = "";
+    vehicles = [];
     cards = [];
     searched = false;
-    view = "vehicle";
+    ecu = null;
   }
 
-  async function open(card: Card) {
-    try {
-      ecu = await api.openEcu(card);
-      view = "ecu";
-    } catch (error) {
-      report(error);
-    }
-  }
-
-  function back() {
-    if (view === "ecu") {
-      view = "vehicle";
-      ecu = null;
-    } else if (view === "diagnostics") {
-      if (system) system = null;
-      else view = "vehicle";
-    } else {
-      view = "connect";
-      api.disconnect().catch(report);
-    }
+  let inventory = $state(0);
+  let disconnecting = $state(false);
+  function disconnect() {
+    disconnecting = true;
+    adapter = "";
+    database = "";
+    cards = [];
+    ecu = null;
+    operations.run(api.disconnect).catch(report).finally(() => (disconnecting = false));
   }
 </script>
 
 <header class="bar">
-  <button class="back" onclick={back} disabled={!page}><Icon name="back" />{s.back}</button>
   <nav class="menus">
-    <button
-      aria-current={view === "diagnostics"}
-      onclick={diagnose}
-      disabled={!diagnosable}
-      title={diagnosable ? undefined : s.diagnostics.scanFirst}
-    >
-      <Icon name="diagnostics" />{s.diagnostics.title}
-    </button>
-    <Menu>
+    <Menu disabled={$operating}>
       {#snippet label()}<Icon name="tools" />{s.utilities.title}{/snippet}
       {#each bySection(menu) as [group, items] (group)}
         <div role="group" aria-label={group || undefined}>
           {#if group}<span class="menu-group" aria-hidden="true">{group}</span>{/if}
           {#each items as utility (utility.id)}
-            <button onclick={() => openUtility(utility).catch(report)}>{utility.name}</button>
+            <button disabled={$operating} onclick={() => openUtility(utility).catch(report)}>{utility.name}</button>
           {/each}
         </div>
       {/each}
     </Menu>
-    <button onclick={() => (showSettings = true)}>
+    <button disabled={$operating} onclick={() => (showSettings = true)}>
       <Icon name="settings" />{s.settings}
     </button>
   </nav>
-  {#if page}
-    <strong class="page" title={page}>{page}</strong>
-  {/if}
   <span class="grow"></span>
   {#if expert}
     <span class="tag warn">{s.settingsPanel.expert}</span>
   {/if}
-  {#if view !== "connect"}
+  {#if connected}
     <span class="connection" title={adapter}>{s.connectedTo(adapter)}</span>
-  {/if}
-  {#if view === "vehicle"}
-    <button onclick={back}>{s.disconnect}</button>
+    <button disabled={$operating} onclick={disconnect}>{s.disconnect}</button>
   {/if}
 </header>
 
-<main bind:this={main}>
-  {#if view === "connect"}
-    <Connect onconnected={connected} />
-  {:else if view === "vehicle"}
-    <Vehicle
-      {vehicles}
-      bind:vehicle
-      bind:cards
-      bind:searched
-      onopen={open}
-      onopened={(opened) => {
-        ecu = opened;
-        view = "ecu";
-      }}
-    />
-  {:else if view === "diagnostics"}
-    {#if system}
-      <SystemCheck {system} />
-    {:else}
-      <Diagnostics onchoose={(chosen) => (system = chosen)} />
+<div class="body">
+  <nav class="rail" aria-label={s.screens.label}>
+    {#each screens as item (item.id)}
+      <button disabled={$operating} aria-current={item.id === active ? "page" : undefined} onclick={() => (active = item.id)}>
+        <Icon name={item.icon} />{s.screens[item.id]}
+      </button>
+    {/each}
+  </nav>
+
+  <main bind:this={main}>
+    {#if disconnecting}
+      <p role="status">{s.disconnect}</p>
+    {:else if screen.needs && !connected}
+      <Connect {onconnected} />
+    {:else if active === "ecu"}
+      <EcuEdit bind:database bind:vehicles bind:vehicle bind:cards bind:searched bind:ecu {expert} />
+    {:else if active === "diagnostics"}
+      <Diagnostics {cards} {expert} {inventory} />
+    {:else if active === "dashboards"}
+      <Dashboards {units} />
+    {:else if active === "logs"}
+      <Logs {units} />
     {/if}
-  {:else if ecu}
-    <Ecu {ecu} {expert} />
-  {/if}
-</main>
+  </main>
+</div>
 
 <Toast />
 
 {#if showSettings}
-  <Settings bind:expert onclose={() => (showSettings = false)} />
+  <Settings bind:expert bind:units onclose={() => (showSettings = false)} />
 {/if}

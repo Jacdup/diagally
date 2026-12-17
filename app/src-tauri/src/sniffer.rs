@@ -11,7 +11,7 @@ use diag::elm::CanBitRate;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::{Result, load_settings, session, text, work};
+use crate::{NO_DATABASE, Result, load_settings, session, text, work};
 
 /// How often values heard are sent to the window, at most.
 const SHOWN_EVERY: Duration = Duration::from_millis(100);
@@ -53,7 +53,7 @@ fn is_message_list(entry: &EcuEntry) -> bool {
 #[tauri::command]
 pub async fn message_lists(app: AppHandle) -> Result<Vec<MessageList>> {
     work(app, |state, app| {
-        let db = state.db.as_mut().ok_or("Not connected")?;
+        let db = state.db.as_mut().ok_or(NO_DATABASE)?;
         let vehicle = load_settings(app).vehicle;
         let fitted = |entry: &EcuEntry| !vehicle.is_empty() && entry.is_for(&vehicle);
         let mut lists: Vec<_> = db
@@ -79,7 +79,7 @@ pub async fn message_lists(app: AppHandle) -> Result<Vec<MessageList>> {
 #[tauri::command]
 pub async fn message_frames(app: AppHandle, href: String) -> Result<Vec<Frame>> {
     work(app, move |state, _| {
-        let db = state.db.as_mut().ok_or("Not connected")?;
+        let db = state.db.as_mut().ok_or(NO_DATABASE)?;
         Ok(frames(&db.ecu_file(&href).map_err(text)?))
     })
     .await
@@ -121,7 +121,7 @@ pub async fn sniff(app: AppHandle, href: String, frame: String) -> Result<()> {
         .0
         .store(false, Ordering::Relaxed);
     work(app, move |state, app| {
-        let db = state.db.as_mut().ok_or("Not connected")?;
+        let db = state.db.as_mut().ok_or(NO_DATABASE)?;
         let file = db.ecu_file(&href).map_err(text)?;
         let request = file
             .request(&frame)
@@ -155,7 +155,6 @@ pub async fn sniff(app: AppHandle, href: String, frame: String) -> Result<()> {
         };
         session(state)?
             .run_on_adapter(|adapter| adapter.sniff(&request.sent_bytes, rate, &mut each))
-            .map_err(text)?
             .map_err(text)
     })
     .await

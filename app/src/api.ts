@@ -1,3 +1,4 @@
+import { operations } from "./operations";
 // The commands of src-tauri/src/main.rs, and the shapes they return.
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
@@ -36,7 +37,8 @@ export type Card = {
   reads: [number, number] | null;
   ident: Ident;
 };
-export type Connected = { adapter: string; vehicles: [string, string][]; vehicle: string };
+/** A database's vehicles as (project code, name), and the one last scanned. */
+export type Vehicles = { vehicles: [string, string][]; vehicle: string };
 export type Rect = { left: number; top: number; width: number; height: number };
 export type Font = { name: string; size: number; bold: boolean; italic: boolean };
 export type Label = { text: string; alignment: string; rect: Rect; font: Font };
@@ -91,7 +93,7 @@ export type Systems = {
   problems: string[];
 };
 /** One of the car's ECUs taking part in a system. */
-export type Taking = {
+export type Taking = { generation: number;
   address: string;
   bus: Card["bus"];
   name: string;
@@ -163,6 +165,60 @@ export type PluginView = {
 /** A line of a running macro's output, or `clear` for its `cls`. */
 export type MacroOutput = { clear: boolean; text: string };
 
+/** An OBD value a gauge can show, in metric units: `min` to `max` is the gauge's range. */
+export type ObdPid = { id: number; unit: string; min: number; max: number };
+/** Values by PID, and why the reading couldn't be added to the day's history, if so. */
+export type ObdReading = { missing: number[]; demo: boolean; generation: number; values: Record<number, number>; problem: string | null };
+/** A day's driving, in metric units. `fuel_l` is null where fuel use couldn't be told. */
+export type Day = {
+  sampled_s: number;
+  speed_s: number;
+  fuel_s: number;
+  estimated_s: number;
+  distance_km: number;
+  fuel_l: number | null;
+  driving_s: number;
+  engine_s: number;
+  max_speed_kmh: number;
+};
+
+/** A fault code an emissions ECU reports, as written, e.g. "P0420", and how. */
+export type ObdCode = {
+  uds_status: number | null;
+  code: string;
+  /** The ECU, by the ID it is asked on: "7E0" is the engine. */
+  ecu: string;
+  stored: boolean;
+  /** Seen once: the next drive may confirm it. */
+  pending: boolean;
+  /** Kept until its test passes, whatever clears the others. */
+  permanent: boolean;
+};
+export type ClearResult = {
+  ecu: string;
+  outcome: "Cleared" | "Refused" | "Unknown" | "NotAttempted";
+  reason: string | null;
+};
+export type ObdFaults = {
+  readiness: Readiness[];
+  codes: ObdCode[];
+  targets: string[];
+  confirmation: string;
+  services: {
+    ecu: string;
+    service: number;
+    status: "Available" | "Unsupported" | "Silent" | "Malformed" | "Failed";
+  }[];
+};
+export type Readiness = {
+  ecu: string;
+  lamp: boolean | null;
+  monitors: { name: string; ready: boolean }[];
+};
+
+/** Today's date in the user's time zone, as the history files days: YYYY-MM-DD. */
+const today = () => new Date().toLocaleDateString("sv");
+
 export const api = {
   /** The CRC some ECUs keep beside the VIN, low byte first. */
   vinCrc: (vin: string) => invoke<string>("vin_crc", { vin }),
@@ -190,21 +246,24 @@ export const api = {
   logFolder: () => invoke<string>("log_folder"),
   adapters: () => invoke<Port[]>("adapters"),
   carsOnEthernet: () => invoke<EthernetCar[]>("cars_on_ethernet"),
-  connect: (adapter: string, database: string, canRate: number | null) =>
-    invoke<Connected>("connect", { adapter, database, canRate }),
+  /** Opens the adapter, on a CAN bus at `canRate` kbit/s or at the speed it finds; its identity. */
+  connect: (adapter: string, canRate: number | null) => operations.run(() => invoke<string>("connect", { adapter, canRate })),
+  /** Opens the ECU database ECU Edit needs, forgetting the last scan. */
+  openDatabase: (database: string) => invoke<Vehicles>("open_database", { database }),
   disconnect: () => invoke<void>("disconnect"),
-  scan: (vehicle: string) => invoke<Card[]>("scan", { vehicle }),
-  onScanProgress: (handle: (progress: Progress) => void): Promise<UnlistenFn> =>
-    listen<Progress>("scan-progress", (event) => handle(event.payload)),
+  scan: (vehicle: string, request: number) => invoke<Card[]>("scan", { vehicle, request }),
+  onInventoryInvalidated: (handle: () => void) => listen("inventory-invalidated", handle),
+  onScanProgress: (handle: (progress: Progress & { request: number }) => void): Promise<UnlistenFn> =>
+    listen<Progress & { request: number }>("scan-progress", ({ payload }) => handle(payload)),
   /** Reports progress like a scan. Cancelled, it returns what it found so far. */
-  findClosest: () => invoke<Card[]>("find_closest"),
+  findClosest: (request: number) => invoke<Card[]>("find_closest", { request }),
   /** Names of the saved cars. */
   cars: () => invoke<string[]>("cars"),
   /** Saves the last scan's ECUs as `name`; returns the saved cars' names. */
   saveCar: (name: string) => invoke<string[]>("save_car", { name }),
-  loadCar: (name: string) => invoke<{ vehicle: string; cards: Card[] }>("load_car", { name }),
+  loadCar: (name: string) => operations.run(() => invoke<{ vehicle: string; cards: Card[] }>("load_car", { name })),
   cancelSearch: () => invoke<void>("cancel_search"),
-  openEcu: (card: Card) => invoke<EcuView>("open_ecu", { address: card.address, bus: card.bus }),
+  openEcu: (card: Card) => operations.run(() => invoke<EcuView>("open_ecu", { address: card.address, bus: card.bus })),
   /**
    * The definitions a scanned ECU could be, likeliest first; else the vehicle's,
    * or with `every` the whole database's, the vehicle's first.
@@ -212,8 +271,8 @@ export const api = {
   definitions: (card: Card | null, every = false) =>
     invoke<Definition[]>("definitions", { address: card?.address ?? null, bus: card?.bus ?? null, every }),
   /** Opens a definition on its ECU; returns it and the cards, with the ECU's own. */
-  chooseDefinition: (href: string) => invoke<{ ecu: EcuView; cards: Card[] }>("choose_definition", { href }),
-  openScreen: (screen: string) => invoke<void>("open_screen", { screen }),
+  chooseDefinition: (href: string) => operations.run(() => invoke<{ ecu: EcuView; cards: Card[] }>("choose_definition", { href })),
+  openScreen: (screen: string) => operations.run(() => invoke<void>("open_screen", { screen })),
   /** The picture a screen's label shows, as a data URL. Rejects if the database has none. */
   picture: async (name: string) => {
     const gif = new Blob([await invoke<ArrayBuffer>("picture", { name })], { type: "image/gif" });
@@ -231,13 +290,13 @@ export const api = {
   readScreen: (screen: string) =>
     invoke<Record<string, RequestValues>>("read_screen", { screen }),
   pressButton: (screen: string, button: number, inputs: Record<string, string>) =>
-    invoke<Record<string, RequestValues>>("press_button", { screen, button, inputs }),
+    operations.run(() => invoke<Record<string, RequestValues>>("press_button", { screen, button, inputs })),
   readFaults: () => invoke<Fault[]>("read_faults"),
-  clearFaults: () => invoke<void>("clear_faults"),
+  clearFaults: () => operations.run(() => invoke<void>("clear_faults")),
   /** Sends a request typed in hex to the open ECU; its reply, in hex. */
-  sendCommand: (command: string) => invoke<string>("send_command", { command }),
+  sendCommand: (command: string) => operations.run(() => invoke<string>("send_command", { command })),
   testerPresent: () => invoke<void>("tester_present"),
-  setExpert: (on: boolean) => invoke<void>("set_expert", { on }),
+  setExpert: (on: boolean) => operations.run(() => invoke<void>("set_expert", { on })),
   systems: () => invoke<Systems>("list_systems"),
   /** The scanned ECUs taking part in `system`: those with a role first. */
   systemEcus: (system: System) => invoke<Taking[]>("system_ecus", { system }),
@@ -246,7 +305,19 @@ export const api = {
    * reading, then only the checks' values.
    */
   readSystemEcu: (system: System, ecu: Taking, previous: Reading | null) =>
-    invoke<Reading>("read_system_ecu", { system, address: ecu.address, bus: ecu.bus, previous }),
+    invoke<Reading>("read_system_ecu", { system, generation: ecu.generation, address: ecu.address, bus: ecu.bus, previous }),
   evaluateSystem: (system: System, readings: Reading[]) =>
     invoke<Report>("evaluate_system", { system, readings }),
+  /** The OBD values the car supports, finding where its engine answers the first time. */
+  obdPids: () => invoke<{ generation: number; pids: ObdPid[] }>("obd_pids"),
+  /** Reads `pids`, adding the reading to today's history. */
+  obdRead: (pids: number[]) => invoke<ObdReading>("obd_read", { pids, day: today() }),
+  /** The days recorded, by date (YYYY-MM-DD). */
+  history: () => invoke<Record<string, Day>>("history"),
+  obdReadiness: () => invoke<Readiness[]>("obd_readiness"),
+  obdFaults: () => invoke<ObdFaults>("obd_faults"),
+  /** The faults of an ECU the last scan found, as its definition decodes them. */
+  readEcuFaults: (address: string, bus: Card["bus"]) => invoke<Fault[]>("read_ecu_faults", { address, bus }),
+  /** Expert mode only. */
+  clearObdFaults: (confirmation: string) => invoke<ClearResult[]>("clear_obd_faults", { confirmation }),
 };

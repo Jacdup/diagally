@@ -3,8 +3,14 @@
   import Dialog from "./Dialog.svelte";
   import { confirm, report } from "./notice.svelte";
   import { s } from "./strings";
+  import type { Units } from "./units";
+  import Segmented from "./Segmented.svelte";
 
-  let { expert = $bindable(), onclose }: { expert: boolean; onclose: () => void } = $props();
+  let {
+    expert = $bindable(),
+    units = $bindable(),
+    onclose,
+  }: { expert: boolean; units: Units; onclose: () => void } = $props();
 
   const logs = api.logFolder();
 
@@ -33,6 +39,14 @@
       <span class="muted small">{s.settingsPanel.expertHint}</span>
     </span>
   </label>
+  <div class="field">
+    <span>{s.settingsPanel.units}</span>
+    <Segmented
+      label={s.settingsPanel.units}
+      options={{ metric: s.settingsPanel.metric, imperial: s.settingsPanel.imperial }}
+      bind:value={units}
+    />
+  </div>
   {#await logs then folder}
     {#if folder}
       <p class="muted small">{s.settingsPanel.logs} <span class="path">{folder}</span></p>

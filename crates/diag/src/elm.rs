@@ -67,6 +67,8 @@ pub enum Error {
     Mismatch,
     PendingTimeout,
     Desynchronized,
+    NegativeReply(u8),
+    UnsupportedService,
     StpxUnsupported,
     NotConnected,
 }
@@ -84,6 +86,8 @@ impl fmt::Display for Error {
             Self::Mismatch => f.write_str("reply does not match request"),
             Self::PendingTimeout => f.write_str("ECU response pending timed out"),
             Self::Desynchronized => f.write_str("adapter lost synchronization, reconnect required"),
+            Self::NegativeReply(code) => write!(f, "Negative response {code:02X}"),
+            Self::UnsupportedService => f.write_str("Service unavailable on this ECU"),
             Self::StpxUnsupported => f.write_str("adapter refused STPX"),
             Self::NotConnected => f.write_str("no ECU connected"),
         }
@@ -413,6 +417,19 @@ impl<T: Transport> Elm<T> {
     pub fn close_protocol(&mut self) {
         self.invalidate();
         let _ = self.raw("ATPC");
+    }
+
+    /// Shared by ECU Edit and OBD for this physical connection.
+    pub(crate) fn known_rate(&self) -> Option<CanBitRate> {
+        match self.car_rate {
+            Rate::Confirmed(r) | Rate::Fixed(r) => Some(r),
+            _ => None,
+        }
+    }
+    pub(crate) fn confirm_rate(&mut self, rate: CanBitRate) {
+        if self.known_rate().is_none() {
+            self.car_rate = Rate::Confirmed(rate)
+        }
     }
 
     /// Fix the speed for this adapter connection, or start discovery again.
@@ -1455,6 +1472,49 @@ mod tests {
             ));
             assert!(matches!(adapter.command("ATI"), Err(Error::Desynchronized)));
             assert_eq!((adapter.transport.writes, adapter.transport.reads), (1, 1));
+        }
+    }
+
+    #[test]
+    fn shares_250_kbit_confirmation_between_ecu_edit_and_obd() {
+        for edit_first in [true, false] {
+            let mut script = vec![];
+            if edit_first {
+                script.extend(vec![says("021003", &["CAN ERROR"]); 2]);
+                script.extend(can_setup("AT SP 8"));
+                script.push(says("021003", &["025003"]));
+            }
+            let setup = |protocol: &str, n: u8| {
+                let replace = |s: String| {
+                    s.replace("745", &format!("{:X}", 0x7e0 + u16::from(n)))
+                        .replace("765", &format!("{:X}", 0x7e8 + u16::from(n)))
+                };
+                can_setup(protocol)
+                    .into_iter()
+                    .map(|(a, b)| (replace(a), replace(b)))
+                    .collect::<Script>()
+            };
+            if !edit_first {
+                script.extend(setup("AT SP 6", 0));
+                script.push(says("020100", &["CAN ERROR"]));
+            }
+            for n in 0..8 {
+                script.extend(setup("AT SP 8", n));
+                script.push(says(
+                    "020100",
+                    &[if n == 0 { "06410000180000" } else { "NO DATA" }],
+                ));
+                script.push(says("0322F400", &["NO DATA"]));
+            }
+            script.extend(can_setup("AT SP 8"));
+            let mut adapter = elm(script, at_the_cars_speed());
+            if edit_first {
+                adapter.start_session(&[0x10, 3]).unwrap();
+            }
+            crate::obd::connect(&mut adapter, None).unwrap();
+            assert_eq!(adapter.known_rate(), Some(CanBitRate::Kbps250));
+            adapter.connect_can("745", "765", None).unwrap();
+            adapter.transport.assert_finished();
         }
     }
 
@@ -2719,7 +2779,7 @@ mod tests {
     }
 
     #[test]
-    fn an_open_session_recovers_the_target_on_a_fresh_link() {
+    fn a_fresh_link_requires_reopening_the_target() {
         use crate::{
             db::EcuFile,
             session::{Error as SessionError, Session},
@@ -2735,9 +2795,9 @@ mod tests {
             session.send_command(&[0x21, 1]),
             Err(SessionError::Adapter(Error::Desynchronized))
         ));
-        script.push(says("022101", &["036101AA"]));
-        let mut resumed = session.release_adapter()(elm(script, Bus::None)).unwrap();
-        assert_eq!(resumed.send_command(&[0x21, 1]).unwrap(), [0x61, 1, 0xaa]);
+        let mut resumed = session.release_adapter()(elm(vec![], Bus::None)).unwrap();
+        assert!(resumed.ecu().is_none());
+        assert!(resumed.send_command(&[0x21, 1]).is_err());
     }
 
     #[test]

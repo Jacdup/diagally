@@ -1,18 +1,13 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { api, type Fault } from "./api";
+  import { title } from "./faults";
   import { confirm, report } from "./notice.svelte";
   import { s } from "./strings";
 
   /** Null when they couldn't be read, which mustn't pass for no faults. */
   let faults = $state<Fault[] | null>(null);
   let busy = $state(true);
-
-  // The field naming the faulty part leads; ECU files call it differently.
-  function title(fault: Fault) {
-    const key = Object.keys(fault).find((k) => /DeviceIdentifier|FirstDTC|^DTC$/i.test(k));
-    return key ? fault[key] : Object.values(fault)[0];
-  }
 
   async function read() {
     busy = true;

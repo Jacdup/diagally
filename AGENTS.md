@@ -13,12 +13,11 @@ derivative of ddt4all.
 
 - **Quality for the long term.** You are writing code someone maintains for years: small,
   clear, tested, documented. `CLAUDE.md` is the owner's file: read it, never edit it.
-- **Tests come with every change.** New behaviour gets a test beside it. Bug fixes get a
-  test that fails without the fix.
+- **Tests come with every change, but preferably before the code is written** New behaviour gets a test beside it. Prefer to write a test before code changes to avoid simply testing the introduced bugs. Bug fixes get a
+  test that fails without the fix. Do not chase line/statement coverage percentages with trivial getters, mock-echoing assertions, or snapshot spam. 
 - **Port ddt4all faithfully.** Where diagally deliberately differs, or hasn't ported
   something yet, say so in [docs/not-ported.md](docs/not-ported.md) in the same commit.
-- **Nothing from a real car or the ECU database goes in the repo.** That means VINs, ECU
-  replies, part numbers, and content derived from `ecu.zip` or DDT2000 data. Use made-up
+- **Nothing from a real car or the ECU database goes in the repo.** That means VINs, part numbers, and content derived from `ecu.zip` or DDT2000 data. Use made-up
   bytes in tests. The database isn't ours to publish, and users supply their own.
 - **Safety.** Services that change an ECU need Expert mode (`session::allowed`).
   Programming sessions and data transfers are never sent. Never send a request through
@@ -48,7 +47,8 @@ crates/diag/        core, no UI
   src/elm/log.rs      adapter logs in ddt4all's formats
   src/elm/replay.rs   replays of real ddt4all sessions (tests/fixtures/elm_traces.txt)
   src/doip.rs         DoIP client (ISO 13400-2)
-  src/sim.rs          simulated car answering from the database ("Demo")
+  src/obd.rs          OBD-II: ISO 15765-4 bus search, ISO 15031-5 PIDs (Dashboards), fault codes (Diagnostics)
+  src/sim.rs          simulated car answering from the database ("Demo"), and OBD on a gentle drive
   src/session.rs      Session<A: Adapter>: scan, identify, open ECU, screens, faults, write guard
   src/db/             ecu.zip (JSON) and DDT2000 (XML) reading; data decode/encode; layouts; faults
   src/proto/          ISO-TP framing, negative responses
@@ -57,9 +57,11 @@ crates/diag/        core, no UI
   tests/              golden decode tests (from ddt4all), real-database tests (ignored by default)
 crates/plugins/     ECU procedures ported from ddt4all plugins (airbag, UCH, EPS…)
 crates/systems/     whole-system checks; definitions are JSON in data/, embedded by build.rs
-app/src-tauri/      Tauri shell: commands in main.rs (+ diagnostics, sniffer, utilities, plugin_windows)
-app/src/            Svelte 5 (runes) UI; api.ts mirrors the Rust commands; strings.ts holds all text
-tools/              Python helpers run against a ddt4all checkout: python -I tools/<x>.py …
+app/src-tauri/      Tauri shell: commands in main.rs (+ dashboards, diagnostics, history, sniffer, utilities, plugin_windows)
+app/src/            Svelte 5 (runes) UI; api.ts mirrors the Rust commands; strings.ts holds all text;
+                    screens.ts lists the screens of the rail on the left
+app/public/         obd-codes.json: what standard OBD codes mean, from obdex (tools/gen_obd_codes.py)
+tools/              Python helpers run against a ddt4all checkout (or obdex's data): python -I tools/<x>.py …
 docs/               not-ported.md, hardware-validation.md, systems.md, translating.md
 ```
 
@@ -83,8 +85,8 @@ DIAGALLY_ECU_ZIP=… cargo test --release -- --ignored   # checks against a real
 CI (`.github/workflows/ci.yml`, Ubuntu and Windows) runs exactly these. Fmt, clippy and
 tests must be clean before a commit.
 
-- **Choose Demo** as the connection to use the app with no hardware. It needs an
-  `ecu.zip`.
+- **Choose Demo** as the connection to use the app with no hardware. Its OBD needs no
+  database; ECU Edit's ECUs need an `ecu.zip`.
 - **A running `tauri dev` or `npm run release` rebuilds and restarts the app on any edit
   to a workspace crate,** and that drops its adapter connection. If the owner has the app
   open on a car, warn them before editing Rust.
@@ -100,8 +102,9 @@ tests must be clean before a commit.
   use stand-ins.
 - `Elm<T: Transport>` speaks AT commands over the transport and does ISO-TP itself on
   plain ELMs.
-- Settings (`settings.json`) and saved cars (`cars.json`) live in the app config dir. On
-  Windows that's `%APPDATA%\app.diagally`.
+- Settings (`settings.json`) and saved cars (`cars.json`) live in the app config dir, and
+  Logs' daily driving (`history.json`) in the app data dir. On Windows both are
+  `%APPDATA%\app.diagally`.
 - Logs live in the app log dir, on Windows `%LOCALAPPDATA%\app.diagally\logs`. They are
   written in ddt4all's formats, so its tools read them:
   - `elm_ddt.txt`: every adapter command and reply, with timings.
@@ -175,7 +178,8 @@ Found at 1 Mbaud:
 - Never send keystrokes or clicks to the owner's desktop. Only one program can hold a
   serial port, so close your instance or disconnect it when done.
 - Before testing against the owner's setup:
-  - Back up `settings.json`, `cars.json` and the logs, and restore them afterwards.
+  - Back up `settings.json`, `cars.json`, `history.json` and the logs, and restore them
+    afterwards. Demo drives stay in memory and are discarded on exit.
   - Don't kill processes you didn't start: the owner often runs their own
     `npm run release`.
 

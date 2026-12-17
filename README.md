@@ -16,7 +16,7 @@ npm run tauri dev
 
 `npm run release` starts it the same way from an optimized build: slower to build, but faster to use.
 
-Choose **Demo** as the connection to try diagally without an adapter or a car: a simulated vehicle answers from your `ecu.zip`.
+Choose **Demo** as the connection to try diagally without an adapter or a car: a simulated vehicle answers OBD-II, and in ECU Edit as the ECUs in your `ecu.zip`.
 
 ## Test
 
@@ -26,9 +26,19 @@ cargo test --workspace
 
 `crates/diag/tests/real_database.rs` explains the extra checks against a real `ecu.zip` and ddt4all's session logs, which aren't in the repository. [docs/hardware-validation.md](docs/hardware-validation.md) is the checklist for trying diagally on a car.
 
-## System diagnostics
+## Diagnostics
 
-**Diagnostics** checks a whole system, such as air conditioning, across the car's ECUs and names the first step that fails. Systems are JSON files, so adding one needs no code: see [docs/systems.md](docs/systems.md).
+**Diagnostics** reads stored, pending and permanent emissions codes where each ECU supports them. It shows which services answered, and reads readiness independently. No ECU database is needed. Standard codes include explanations, likely causes and symptoms. Expert mode can clear conventional OBD emissions codes on the listed ECUs after confirmation. This resets self-tests. Permanent codes remain until their tests pass.
+
+Discovery checks physical CAN addresses 7E0 through 7E7 or 18DA10F1 and 18DA18F1. Other ECUs can be missed. Where conventional fault services are unavailable, a separate read-only UDS list shows raw three-byte codes and status. These faults can include non-emissions systems. Their SAE format and permanent status are unknown.
+
+Once ECU Edit has scanned the car, Diagnostics also reads every ECU's own faults, as its definition describes them, and checks a whole system, such as air conditioning, across the car's ECUs, naming the first step that fails. Systems are JSON files, so adding one needs no code: see [docs/systems.md](docs/systems.md).
+
+## Dashboards and Logs
+
+**Dashboards** shows gauges of what the engine reports over OBD-II, such as speed, engine speed, temperatures and fuel level. Add a gauge from the values the car supports, or remove one. ECU Edit, Diagnostics and Dashboards share the confirmed CAN speed. Generic OBD requires CAN. K-line and DoIP are unsupported for these OBD requests.
+
+**Logs** groups readings by local day and connection while Dashboards is open. Demo stays in memory. Real drives are buffered and saved to `history.json` in the app data folder (`%APPDATA%\app.diagally` on Windows). Older totals are unassigned. Missing speed or fuel data limits the figures shown. Fuel estimates based on petrol air flow assume a fixed mixture and can overstate consumption during fuel cut.
 
 ## Translations
 
@@ -36,10 +46,12 @@ diagally follows the system's language where it has a translation, and English o
 
 ## ECU database
 
-No ECU definitions ship with diagally. Supply your own: ddt4all's `ecu.zip`, or DDT2000's data (its folder, or a zip of it), whose `ecus` folder of XML files diagally reads as ddt4all converts it. To choose the folder, pick `ecus/eculist.xml` in it.
+No ECU definitions ship with diagally. ECU Edit and system checks need them; OBD-II (Diagnostics' fault codes, Dashboards and Logs) doesn't. Choose them in ECU Edit: ddt4all's `ecu.zip`, or DDT2000's data (its folder, or a zip of it), whose `ecus` folder of XML files diagally reads as ddt4all converts it. To choose the folder, pick `ecus/eculist.xml` in it.
 
 ## Licence
 
 GPL-3.0-or-later; see [LICENSE](LICENSE).
 
 diagally is a Rust rewrite of [ddt4all](https://github.com/cedricp/ddt4all) (GPL-3.0) and ports its protocol and database logic. Parts of ddt4all's ELM327 handling come from the [pyren](https://gitlab.com/py_ren/pyren) project, which states no licence: as of December 2026 neither of its branches has a licence file or statement, and GitLab records none for it. Its terms for that code need settling before a release. What isn't ported yet, and where diagally deliberately differs, is listed in [docs/not-ported.md](docs/not-ported.md).
+
+OBD-II code data: [obdex](https://github.com/foerbsnavi/obdex) (CC0-1.0), in `app/public/obd-codes.json`; `tools/gen_obd_codes.py` updates it.
