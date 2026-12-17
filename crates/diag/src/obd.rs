@@ -446,8 +446,9 @@ pub(crate) fn read<A: Adapter + ?Sized>(
                 }
                 match query(adapter, &pid_request(uds, &[id])).and_then(|r| parse(&r, uds, &[id])) {
                     Ok(item) => values.extend(item),
-                    Err(e) if unavailable(&e) => {}
-                    Err(e) => return Err(e),
+                    Err(e) if e.requires_reconnect() => return Err(e),
+                    // Leave this PID missing for the alternate route or the UI.
+                    Err(_) => {}
                 }
             }
         }
@@ -1143,6 +1144,26 @@ mod tests {
         let report = faults(&mut car, &mut link(&[])).unwrap();
         assert_eq!(report.codes[0].code, "1234-56");
         assert!(report.targets.is_empty());
+    }
+
+    #[test]
+    fn keeps_good_values_when_a_single_pid_fails() {
+        for failure in ["7F0122", "4105"] {
+            let mut car = Car::on(
+                ENGINE,
+                &[
+                    ("010C", "410C1000"),
+                    ("010D", "410D32"),
+                    ("0105", failure),
+                    ("22F405", "62F40550"),
+                ],
+            );
+            let mut link = link(&[5, 12, 13]);
+            let values = read(&mut car, &mut link, &[5, 12, 13]).unwrap();
+            assert_eq!(values, BTreeMap::from([(12, 1024.), (13, 50.)]));
+            link.profiles.get_mut("7E0").unwrap().pids[1].push(5);
+            assert_eq!(read(&mut car, &mut link, &[5, 12, 13]).unwrap()[&5], 40.);
+        }
     }
 
     #[test]
