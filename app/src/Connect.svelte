@@ -17,6 +17,7 @@
   const SIMULATOR = "Simulator";
 
   let mode = $state<keyof typeof s.connect.modes>("usb");
+  let speed = $state<keyof typeof s.connect.rates>("auto");
   let ports = $state<Port[]>([]);
   let port = $state("");
   let wifi = $state("192.168.0.10:35000");
@@ -100,7 +101,8 @@
     event.preventDefault();
     busy = true;
     try {
-      const done = await api.connect(target, database);
+      const automatic = mode === "demo" || mode === "ethernet" || speed === "auto";
+      const done = await api.connect(target, database, automatic ? null : speed === "fast" ? 500 : 250);
       onconnected(done.adapter, done.vehicles, done.vehicle);
     } catch (error) {
       report(error);
@@ -164,6 +166,13 @@
     </label>
   {:else}
     <p class="muted small">{s.connect.demo}</p>
+  {/if}
+
+  {#if mode !== "demo" && mode !== "ethernet"}
+    <div class="field">
+      <span>{s.connect.canRate}</span>
+      <Segmented label={s.connect.canRate} options={s.connect.rates} bind:value={speed} disabled={busy} />
+    </div>
   {/if}
 
   <div class="field">

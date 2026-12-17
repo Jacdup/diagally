@@ -75,6 +75,9 @@ fn error_kind(error: &Error) -> &'static str {
         Error::Adapter(_) => "Adapter",
         Error::Frames(_) => "Frames",
         Error::Invalid(_) => "Invalid",
+        Error::Configuration(_) => "Configuration",
+        Error::Mismatch => "Mismatch",
+        Error::PendingTimeout => "PendingTimeout",
         Error::NotConnected => "NotConnected",
     }
 }
@@ -139,7 +142,7 @@ fn run(case: &Case) {
         };
         let words: Vec<&str> = action.split_whitespace().collect();
         if words == ["init"] {
-            let got = match Elm::init(adapter.clone()) {
+            let got = match Elm::init_within(adapter.clone(), None, &mut None) {
                 Ok(started) => elm.insert(started).identity().to_owned(),
                 Err(error) => format!("error {}", error_kind(&error)),
             };
@@ -149,7 +152,7 @@ fn run(case: &Case) {
         let elm = elm.get_or_insert_with(|| Elm::new(adapter.clone()));
         elm.counting = Counting::Off;
         match words.as_slice() {
-            ["manual"] => elm.manual_flow_control = true,
+            ["manual"] => elm.flow = Flow::Manual,
             ["unmasked"] => elm.mask_fault_reads = false,
             ["connect", "can", tx, rx, bit_rate] => {
                 elm.connect_can(tx, rx, Some(rate(bit_rate)))
@@ -161,7 +164,11 @@ fn run(case: &Case) {
                     response_id: rx.to_string(),
                     rate: Some(rate(bit_rate)),
                 };
-                elm.manual_flow_control = manual == ["manual"];
+                elm.flow = if manual == ["manual"] {
+                    Flow::Manual
+                } else {
+                    Flow::Auto
+                };
             }
             ["connected", "kline"] => {
                 elm.bus = Bus::KLine {

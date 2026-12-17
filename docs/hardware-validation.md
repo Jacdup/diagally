@@ -55,17 +55,31 @@ On a plain ELM327, diagally tells the adapter how many reply frames to expect, w
 
 If the car has an ECU on K-line, scan, then do steps 3, 5 and 7 on that ECU. diagally's K-line connect sequence has never run on hardware, so its logs matter most, especially if it fails.
 
+### Comparing releases
+
+Repeat the same read-only scan and live screen on the same car and port with the
+previous release and the candidate. Test the ELM327 clone and Renolink separately.
+Check the complete ECU list and compare known readings with ddt4all. Record missed
+targets and timeouts separately. Measure each target from setup through its final
+identification reply, and each screen refresh from the first request through the
+last displayed value. Report sample counts, median and 95th percentile for each
+adapter and build. Keep cold starts separate from repeated reads.
+
+Record 29-bit, 250 kbit/s and genuine STN results separately. Scripted exchanges
+cannot establish hardware compatibility. Keep vehicle data private and use only
+invented values in regression tests.
+
 ### CAN at 250 kbit/s
 
-A Laguna II, Vel Satis or Espace IV may have its CAN bus at 250 kbit/s, which diagally finds by itself. Scan with diagally as usual, and with ddt4all on "CAN Line 1@250K". Look in `elm_ddt.txt` for `AT SP 8` soon after the first `CAN ERROR`.
+A Laguna II, Vel Satis or Espace IV may have its CAN bus at 250 kbit/s, which diagally finds by itself. On a known 250 kbit/s vehicle, verify the fixed **250 kbit/s** selection and automatic detection separately, and with ddt4all on "CAN Line 1@250K". Look in `elm_ddt.txt` for `AT SP 8` soon after the first `CAN ERROR`.
 
 ### OBDLink and other STN adapters
 
-diagally drives these differently. From firmware 4.2 the adapter's chip does the multi-frame work: step 1 shows the device and chip, for example "OBDLink SX r4.2 (STN1110 v4.2.0)", and step 5 reads the full fault list rather than the filtered one. Do every step, and send the logs back even if all pass: no such chip has run yet. With older firmware it is driven as a plain ELM327, which hasn't run either.
+diagally drives these differently. From firmware 4.2 the adapter's chip does the multi-frame work: step 1 shows the device and chip, for example "OBDLink SX r4.2 (STN1110 v4.2.0)", and step 5 reads the full fault list rather than the filtered one. Do every step, and send the logs back even if all pass: no such chip has run yet. Older STN1110 firmware uses plain framing. Unrecognized older profiles are refused.
 
 The OBDLink SX copy sold for Renolink shows "OBDLink SX r4.3.1 (STN2120 v2.0.1)" in step 1. Requests over 7 bytes, such as writing a VIN, are refused.
 
-With a plain ELM327, check that step 1 still works. diagally now asks every adapter whether it is STN-based, and a clone has to answer that it doesn't know the question.
+With a plain ELM327, check that step 1 still works. diagally now asks every adapter whether it is STN-based, and a plain clone must answer both STI probes with a question mark and a prompt.
 
 ### Ethernet (DoIP)
 

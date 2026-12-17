@@ -83,7 +83,18 @@ impl<S: Read + Write> Transport for Link<S> {
 
 /// Opens a serial port: a USB adapter, or a paired Bluetooth adapter's serial port.
 pub fn open_serial(path: &str, baud_rate: u32) -> io::Result<Link<Box<dyn SerialPort>>> {
-    let port = serialport::new(path, baud_rate).timeout(POLL).open()?;
+    let port = serialport::new(path, baud_rate)
+        .timeout(POLL)
+        .open()
+        .map_err(|e| {
+            // Windows serialport strips the OS code from SetCommState errors.
+            // Missing ports and access denied have a separate NoDevice kind.
+            #[cfg(windows)]
+            if e.kind() == serialport::ErrorKind::Io(io::ErrorKind::Other) {
+                return io::Error::new(io::ErrorKind::Unsupported, e);
+            }
+            io::Error::from(e)
+        })?;
     Ok(Link::new(port))
 }
 

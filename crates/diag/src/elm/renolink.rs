@@ -38,26 +38,43 @@ impl<T: Transport> super::Elm<T> {
             ));
         };
         let mut reply = self.exchange(&hex::upper(&frame[1..]))?;
-        reply.frames = reply.frames.iter().flat_map(|run| split(run)).collect();
+        let mut frames = Vec::new();
+        for run in reply.frames {
+            frames.extend(split(&run)?)
+        }
+        reply.frames = frames;
         Ok(reply)
     }
 }
 
-/// Frames that came run together, cut apart by their first byte: a single frame
-/// as long as its length says, any other 8 bytes, or what is left.
-fn split(run: &[u8]) -> Vec<Vec<u8>> {
+/// Accept unpadded single frames and zero or AA padding up to the
+/// classic CAN boundary. A zero PCI cannot start another message.
+fn split(mut run: &[u8]) -> Result<Vec<Vec<u8>>, Error> {
+    let invalid = || Error::Frames(isotp::Error::BadReply("invalid Renolink frame run"));
     let mut frames = Vec::new();
-    let mut rest = run;
-    while let Some(&first) = rest.first() {
-        let len = match first >> 4 {
-            0 => 1 + usize::from(first & 0x0F),
-            _ => 8,
+    while let Some(&pci) = run.first() {
+        let mut len = match pci {
+            1..=7 => usize::from(pci) + 1,
+            0x10..=0x1f if run.len() >= 8 && (pci > 0x10 || run[1] > 7) => 8,
+            0x20..=0x2f if run.len() >= 2 => 8.min(run.len()),
+            _ => return Err(invalid()),
         };
-        let (frame, after) = rest.split_at(len.min(rest.len()));
+        if pci <= 7
+            && let Some(&pad @ (0 | 0xaa)) = run.get(len)
+        {
+            if !run
+                .get(len..8)
+                .is_some_and(|bytes| bytes.iter().all(|&b| b == pad))
+            {
+                return Err(invalid());
+            }
+            len = 8;
+        }
+        let (frame, rest) = run.split_at_checked(len).ok_or_else(invalid)?;
         frames.push(frame.to_vec());
-        rest = after;
+        run = rest;
     }
-    frames
+    Ok(frames)
 }
 
 #[cfg(test)]
@@ -65,9 +82,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn handles_padded_pending_and_rejects_invalid_runs() {
+        let frames = split(&hex::parse("037F22780000000004620102AA").unwrap()).unwrap();
+        assert_eq!(
+            Reply {
+                frames,
+                notes: vec![]
+            }
+            .reassemble(&[0x22, 1, 2])
+            .unwrap(),
+            [0x62, 1, 2, 0xaa]
+        );
+        for run in [
+            "00",
+            "086201020304050607",
+            "037F22",
+            "037F227800",
+            "10090102",
+            "21",
+        ] {
+            assert!(split(&hex::parse(run).unwrap()).is_err())
+        }
+    }
+    #[test]
     fn cuts_apart_frames_that_came_run_together() {
         let split_hex = |run: &str| -> Vec<String> {
             split(&hex::parse(run).unwrap())
+                .unwrap()
                 .iter()
                 .map(|frame| hex::upper(frame))
                 .collect()

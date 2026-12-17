@@ -12,6 +12,7 @@ use crate::elm::log::tests::Captured;
 /// written "<session>:<request>" gets its reply only in that session.
 #[derive(Default)]
 struct Fake {
+    fail_setup: bool,
     replies: BTreeMap<(String, String), String>,
     target: String,
     session: String,
@@ -36,6 +37,9 @@ impl Adapter for Fake {
         rx: &str,
         rate: Option<CanBitRate>,
     ) -> Result<(), elm::Error> {
+        if self.fail_setup {
+            return Err(elm::Error::Configuration("AT SH".into()));
+        }
         self.target = tx.into();
         self.log.push(format!("can {tx} {rx} {rate:?}"));
         Ok(())
@@ -157,6 +161,18 @@ fn found(address: &str, bus: Protocol, href: &str, ident: [&str; 4]) -> Found {
         },
         definition: Some((href.into(), Match::Exact)),
     }
+}
+
+#[test]
+fn scan_stops_on_failed_adapter_setup() {
+    let mut adapter = vehicle();
+    adapter.fail_setup = true;
+    let mut session = Session::new(adapter);
+    let result = session.scan(&database(), Some("X84"), |_, _, _| {});
+    assert!(matches!(
+        result,
+        Err(Error::Adapter(elm::Error::Configuration(_)))
+    ));
 }
 
 #[test]
@@ -499,7 +515,7 @@ fn opened() -> Session<Fake> {
             ("2101", "61015002"),
             ("2102", "610207"),
             ("2103", "7F2112"),
-            ("2E010082", "6E01"),
+            ("2E010082", "6E0100"),
             ("1902FF", "5902FF90121609"),
             ("14FFFFFF", "7F1422"),
         ],
@@ -678,7 +694,7 @@ fn sends_commands_typed_by_the_user() {
         Err(Error::Blocked(0x2E))
     ));
     session.expert = true;
-    assert_eq!(session.send_command(&write).unwrap(), [0x6E, 0x01]);
+    assert_eq!(session.send_command(&write).unwrap(), [0x6E, 0x01, 0]);
     assert!(
         matches!(session.send_command(&[0x21, 0x03]), Err(Error::Refused(n)) if n.code == 0x12)
     );

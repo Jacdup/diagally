@@ -53,8 +53,8 @@ struct Settings {
     database: String,
     /// Vehicle project code; empty for all.
     vehicle: String,
-    /// The serial speed the last serial adapter answered at, tried first.
-    baud_rate: Option<u32>,
+    /// Last successful speed per serial port.
+    baud_rates: BTreeMap<String, u32>,
 }
 
 /// A car's ECUs, saved to open them again without scanning.
@@ -101,6 +101,7 @@ struct State {
     expert: bool,
     /// What `session` was opened on, to open it again.
     adapter: String,
+    can_rate: Option<elm::CanBitRate>,
     session: Option<DiagSession>,
     db: Option<Database>,
     found: Vec<Found>,
@@ -259,6 +260,7 @@ fn session_log(app: &AppHandle) -> Option<SessionLog> {
 /// Opens `adapter` (a serial port, "<ip>:<port>", or the simulator of `database`),
 /// returning it and its identity. Port 13400 is a car's DoIP gateway.
 fn open_adapter(
+    can_rate: Option<elm::CanBitRate>,
     adapter: &str,
     database: &str,
     app: &AppHandle,
@@ -279,16 +281,24 @@ fn open_adapter(
         return Ok((Box::new(car), identity));
     }
     if adapter.contains(':') {
-        let elm = Elm::open_tcp(adapter, session_log(app)).map_err(text)?;
+        let mut elm = Elm::open_tcp(adapter, session_log(app)).map_err(text)?;
+        elm.set_can_rate(can_rate);
         let identity = elm.identity().to_owned();
         Ok((Box::new(elm), identity))
     } else {
         let mut settings = load_settings(app);
-        let first = settings.baud_rate.unwrap_or(BAUD_RATE);
-        let elm = Elm::open_serial(adapter, first, session_log(app)).map_err(text)?;
+        let first = settings
+            .baud_rates
+            .get(adapter)
+            .copied()
+            .unwrap_or(BAUD_RATE);
+        let mut elm = Elm::open_serial(adapter, first, session_log(app)).map_err(text)?;
         // Trying it first next time saves probing the other speeds.
-        settings.baud_rate = elm.baud_rate();
+        if let Some(rate) = elm.baud_rate() {
+            settings.baud_rates.insert(adapter.into(), rate);
+        }
         save_settings(app, &settings);
+        elm.set_can_rate(can_rate);
         let identity = elm.identity().to_owned();
         Ok((Box::new(elm), identity))
     }
@@ -300,7 +310,7 @@ fn recover(state: &mut State, app: &AppHandle, error: Error) -> String {
     let Error::Adapter(elm::Error::Io(_)) = &error else {
         return text(error);
     };
-    let reopened = open_adapter(&state.adapter, "", app)
+    let reopened = open_adapter(state.can_rate, &state.adapter, "", app)
         .and_then(|(link, _)| session(state)?.replace_adapter(link).map_err(text));
     match reopened {
         Ok(()) => RECONNECTED.to_owned(),
@@ -439,11 +449,22 @@ async fn cars_on_ethernet() -> Result<Vec<EthernetCar>> {
 }
 
 #[tauri::command]
-async fn connect(app: AppHandle, adapter: String, database: String) -> Result<Connected> {
+async fn connect(
+    app: AppHandle,
+    adapter: String,
+    database: String,
+    can_rate: Option<u16>,
+) -> Result<Connected> {
     work(app, move |state, app| {
         reset(state);
         let db = Database::open(&database).map_err(text)?;
-        let (link, identity) = open_adapter(&adapter, &database, app)?;
+        state.can_rate = match can_rate {
+            None => None,
+            Some(250) => Some(elm::CanBitRate::Kbps250),
+            Some(500) => Some(elm::CanBitRate::Kbps500),
+            _ => return Err("Invalid CAN speed".into()),
+        };
+        let (link, identity) = open_adapter(state.can_rate, &adapter, &database, app)?;
         state.adapter = adapter.clone();
         let mut settings = load_settings(app);
         settings.adapter = adapter;

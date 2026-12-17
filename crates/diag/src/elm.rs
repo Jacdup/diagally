@@ -14,10 +14,16 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::hex;
 use crate::proto::NegativeResponse;
-use crate::proto::isotp::{self, FlowControl};
+use crate::proto::isotp;
 use crate::transport::{self, Link, SerialPort, Tcp, Transport};
 
+mod adapter_io;
 pub(crate) mod log;
+mod transaction;
+#[cfg(test)]
+use transaction::answers;
+pub(crate) use transaction::validate;
+use transaction::{Reply, select_reply};
 mod renolink;
 mod stn;
 pub use log::SessionLog;
@@ -59,6 +65,9 @@ pub enum Error {
     Frames(isotp::Error),
     /// An argument the adapter can't take, e.g. a CAN ID that isn't hex.
     Invalid(String),
+    Configuration(String),
+    Mismatch,
+    PendingTimeout,
     NotConnected,
 }
 
@@ -71,6 +80,9 @@ impl fmt::Display for Error {
             Self::Adapter(message) => write!(f, "the adapter reported {message}"),
             Self::Frames(e) => e.fmt(f),
             Self::Invalid(reason) => f.write_str(reason),
+            Self::Configuration(c) => write!(f, "adapter configuration failed at {c}"),
+            Self::Mismatch => f.write_str("reply does not match request"),
+            Self::PendingTimeout => f.write_str("ECU response pending timed out"),
             Self::NotConnected => f.write_str("no ECU connected"),
         }
     }
@@ -96,15 +108,6 @@ impl From<io::Error> for Error {
 pub enum CanBitRate {
     Kbps500,
     Kbps250,
-}
-
-impl CanBitRate {
-    fn other(self) -> Self {
-        match self {
-            Self::Kbps500 => Self::Kbps250,
-            Self::Kbps250 => Self::Kbps500,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,40 +143,57 @@ enum Counting {
     Off,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Flow {
+    Unknown,
+    Auto,
+    Counted,
+    Manual,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Rate {
+    Unknown,
+    Probing,
+    Confirmed(CanBitRate),
+    Fixed(CanBitRate),
+}
+impl Rate {
+    fn speed(self) -> CanBitRate {
+        match self {
+            Self::Unknown => CanBitRate::Kbps500,
+            Self::Probing => CanBitRate::Kbps250,
+            Self::Confirmed(rate) | Self::Fixed(rate) => rate,
+        }
+    }
+}
+
 pub struct Elm<T> {
     transport: T,
     identity: String,
     bus: Bus,
     /// The speed of the car's CAN bus, as far as known.
-    car_rate: CanBitRate,
+    car_rate: Rate,
+    baud: Option<u32>,
     /// When `car_rate` was last looked for.
     looked: Option<Instant>,
     /// The connected ECU has answered.
     answered: bool,
-    /// The adapter sends no flow control (AT CFC0): set for good after frame errors.
-    manual_flow_control: bool,
+    flow: Flow,
     counting: Counting,
     /// Counted replies of the connected ECU don't add up: some ECUs also
     /// broadcast on their reply ID.
     uncounted: bool,
-    /// The adapter sends no flow control (AT CFC0) while reads are counted.
-    flow_control_held: bool,
-    /// AT R1: the adapter waits for and shows replies.
-    responses_on: bool,
     /// Resent after `keep_alive` of silence to keep the ECU's session open.
     session: Option<Vec<u8>>,
     last_command: Instant,
     keep_alive: Duration,
-    /// Running average of data round trips, for manual flow control timing.
-    response_time: Duration,
+    pending_timeout: Duration,
     /// Read faults with status mask AF (`with_fault_mask`). ddt4all turns this
     /// off on STN adapters with STPX, which carry the full list.
     mask_fault_reads: bool,
     /// The STN chip of an OBDLink or other STN-based adapter.
     stn: Option<Stn>,
-    /// A command line may have changed the adapter's settings: the next
-    /// connection sets everything again, even to the same ECU.
-    changed: bool,
+
     log: Option<SessionLog>,
 }
 
@@ -181,42 +201,13 @@ impl Elm<Link<Box<dyn SerialPort>>> {
     /// Opens an ELM327 on a serial port (USB, or a Bluetooth adapter's serial
     /// port), trying `baud_rate` first and then the usual adapter speeds. Records
     /// it all in `log`.
-    pub fn open_serial(
-        path: &str,
-        baud_rate: u32,
-        mut log: Option<SessionLog>,
-    ) -> Result<Self, Error> {
-        let rates =
-            std::iter::once(baud_rate).chain(BAUD_RATES.into_iter().filter(|&r| r != baud_rate));
-        let mut last_error = None;
-        for (attempt, rate) in rates.enumerate() {
-            // A port that won't open fails at every speed.
-            let link = transport::open_serial(path, rate)?;
-            if let Some(log) = &mut log {
-                log.mark(&format!("Open at {rate} baud"));
-            }
-            // At the likely speed the adapter may still be resetting after the last
-            // session: the Renolink cable takes 4 s.
-            let wait = if attempt == 0 {
-                PROMPT_TIMEOUT
-            } else {
-                PROBE_TIMEOUT
-            };
-            match Self::init_within(link, Some(wait), &mut log) {
-                Err(e @ Error::NotElm(_)) => last_error = Some(e),
-                Ok(mut elm) => {
-                    elm.detect_stn()?;
-                    return Ok(elm);
-                }
-                Err(e) => return Err(e),
-            }
-        }
-        Err(last_error.expect("tried at least one speed"))
+    pub fn open_serial(path: &str, baud_rate: u32, log: Option<SessionLog>) -> Result<Self, Error> {
+        Self::probe_serial(baud_rate, log, |rate| transport::open_serial(path, rate))
     }
 
     /// The serial speed it answered at.
     pub fn baud_rate(&self) -> Option<u32> {
-        self.transport.get_ref().baud_rate().ok()
+        self.baud
     }
 }
 
@@ -231,9 +222,61 @@ impl Elm<Link<Tcp>> {
 }
 
 impl<T: Transport> Elm<T> {
+    fn probe_serial(
+        baud_rate: u32,
+        mut log: Option<SessionLog>,
+        mut open: impl FnMut(u32) -> io::Result<T>,
+    ) -> Result<Self, Error> {
+        let rates =
+            std::iter::once(baud_rate).chain(BAUD_RATES.into_iter().filter(|&r| r != baud_rate));
+        let mut last_error = None;
+        let mut first_open = true;
+        for rate in rates {
+            if let Some(log) = &mut log {
+                log.mark(&format!("Open at {rate} baud"));
+            }
+            // At the likely speed the adapter may still be resetting after the last
+            // session: the Renolink cable takes 4 s.
+            let link = match open(rate) {
+                Ok(link) => link,
+                Err(e) => {
+                    if let Some(log) = &mut log {
+                        log.mark(&format!("Open failed: {e}"))
+                    }
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported
+                    ) {
+                        last_error = Some(Error::Io(e));
+                        continue;
+                    }
+                    return Err(e.into());
+                }
+            };
+            let wait = if first_open {
+                first_open = false;
+                PROMPT_TIMEOUT
+            } else {
+                PROBE_TIMEOUT
+            };
+            match Self::init_within(link, Some(wait), &mut log) {
+                Err(e @ Error::NotElm(_)) => last_error = Some(e),
+                Ok(mut elm) => {
+                    elm.baud = Some(rate);
+                    elm.detect_stn()?;
+                    return Ok(elm);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Err(last_error.expect("tried at least one speed"))
+    }
+
     /// Resets and identifies the adapter.
     pub fn init(transport: T) -> Result<Self, Error> {
-        Self::init_within(transport, None, &mut None)
+        let mut elm = Self::init_within(transport, None, &mut None)?;
+        elm.detect_stn()?;
+        Ok(elm)
     }
 
     /// Takes `log`, unless it fails. With `probe`, the serial speed may be wrong,
@@ -273,6 +316,9 @@ impl<T: Transport> Elm<T> {
             // Some clones only name themselves here.
             None => {
                 let description = self.raw_within("AT@1", timeout)?;
+                if !description.trim_end().ends_with('>') {
+                    return Err(Error::NotElm("incomplete description".into()));
+                }
                 elm_line(&description, "AT@1").ok_or_else(|| {
                     let said = [(&reset, "ATZ"), (&version, "ATI"), (&description, "AT@1")]
                         .into_iter()
@@ -282,6 +328,9 @@ impl<T: Transport> Elm<T> {
                 })?
             }
         };
+        if !reset.trim_end().ends_with('>') || !version.trim_end().ends_with('>') {
+            return Err(Error::NotElm("incomplete reset or identity".into()));
+        }
         Ok(())
     }
 
@@ -290,21 +339,20 @@ impl<T: Transport> Elm<T> {
             transport,
             identity: String::new(),
             bus: Bus::None,
-            car_rate: CanBitRate::Kbps500,
+            car_rate: Rate::Unknown,
+            baud: None,
             looked: None,
             answered: false,
-            manual_flow_control: false,
+            flow: Flow::Auto,
             counting: Counting::Untried,
             uncounted: false,
-            flow_control_held: false,
-            responses_on: true,
             session: None,
             last_command: Instant::now(),
             keep_alive: KEEP_ALIVE,
-            response_time: Duration::ZERO,
+            pending_timeout: PENDING_TIMEOUT,
             mask_fault_reads: true,
             stn: None,
-            changed: false,
+
             log: None,
         }
     }
@@ -315,7 +363,7 @@ impl<T: Transport> Elm<T> {
     pub fn command(&mut self, line: &str) -> Result<String, Error> {
         self.hold_flow_control(false)?;
         let reply = self.raw(line)?;
-        self.changed = true;
+        self.invalidate();
         Ok(reply_lines(&reply, line).collect::<Vec<_>>().join("\n"))
     }
 
@@ -323,14 +371,22 @@ impl<T: Transport> Elm<T> {
     /// whatever it was doing for the session, such as keeping a K-line ECU
     /// awake. Its reply isn't awaited, and a link that has failed is left be.
     pub fn close(&mut self) {
-        let _ = self.transport.write(b"ATZ\r");
+        self.invalidate();
+        let _ = self.write_command("ATZ");
     }
 
     /// Ends the protocol, as ddt4all does after a scan, so the adapter stops
     /// keeping the last ECU awake. The next connection sets everything again.
     pub fn close_protocol(&mut self) {
-        self.bus = Bus::None;
+        self.invalidate();
         let _ = self.raw("ATPC");
+    }
+
+    /// Fix the speed for this adapter connection, or start discovery again.
+    pub fn set_can_rate(&mut self, rate: Option<CanBitRate>) {
+        self.invalidate();
+        self.car_rate = rate.map_or(Rate::Unknown, Rate::Fixed);
+        self.looked = None;
     }
 
     /// The adapter's own description, e.g. "ELM327 v1.5".
@@ -346,20 +402,38 @@ impl<T: Transport> Elm<T> {
         response_id: &str,
         rate: Option<CanBitRate>,
     ) -> Result<(), Error> {
-        let (tx, rx) = (hex_argument(request_id)?, hex_argument(response_id)?);
+        let (tx, rx) = (
+            request_id.to_ascii_uppercase(),
+            response_id.to_ascii_uppercase(),
+        );
+        if !tx
+            .bytes()
+            .chain(rx.bytes())
+            .all(|byte| byte.is_ascii_hexdigit())
+            || tx.len() != rx.len()
+            || ![&tx, &rx]
+                .into_iter()
+                .all(|id| match (id.len(), u32::from_str_radix(id, 16)) {
+                    (3, Ok(value)) => value <= 0x7ff,
+                    (8, Ok(value)) => value <= 0x1fff_ffff,
+                    _ => false,
+                })
+        {
+            self.invalidate();
+            return Err(Error::Invalid("Invalid CAN address pair".into()));
+        }
         let bus = Bus::Can {
             request_id: tx.clone(),
             response_id: rx.clone(),
             rate,
         };
-        if self.bus == bus && !self.changed {
+        if self.bus == bus {
             return Ok(());
         }
         self.bus = Bus::None;
-        self.changed = false;
         self.mark("Init CAN");
         let extended = tx.len() > 3;
-        let flow_control = if self.manual_flow_control {
+        let flow_control = if self.flow == Flow::Manual {
             "AT CFC0"
         } else {
             "AT CFC1"
@@ -370,7 +444,7 @@ impl<T: Transport> Elm<T> {
             }
             _ => vec![format!("AT SH {tx}")],
         };
-        let protocol = can_protocol(rate.unwrap_or(self.car_rate), extended);
+        let protocol = can_protocol(rate.unwrap_or(self.car_rate.speed()), extended);
         // An STN chip does ISO-TP itself: it adds and strips the frame headers
         // (CAF1), splits and joins messages (STCSEGT, STCSEGR) and answers the
         // ECU's first frames (STCFCPA). Plain ELMs get CAF0 again, as in ddt4all.
@@ -417,8 +491,13 @@ impl<T: Transport> Elm<T> {
         let pairing = isotp.then(|| format!("STCFCPA {tx}, {rx}"));
         let mut refused = false;
         for command in commands.chain(pairing) {
-            let reply = self.raw(&command)?;
-            refused |= command.starts_with("ST") && !reply.contains("OK");
+            if !self.ack(&command)? {
+                if !command.starts_with("ST") {
+                    return Err(Error::Configuration(command));
+                }
+                refused = true;
+                break;
+            }
         }
         if refused {
             // The chip can't do ISO-TP after all: connect as to a plain ELM327.
@@ -429,13 +508,17 @@ impl<T: Transport> Elm<T> {
             return self.connect_can(&tx, &rx, rate);
         }
         if self.is_renolink() {
-            self.raw(renolink::REPLY_TIMEOUT)?;
+            self.configure(renolink::REPLY_TIMEOUT)?;
         }
-        self.responses_on = true;
+
         self.session = None;
         self.answered = false;
         self.uncounted = false;
-        self.flow_control_held = false;
+        self.flow = if flow_control == "AT CFC0" {
+            Flow::Manual
+        } else {
+            Flow::Auto
+        };
         self.bus = bus;
         Ok(())
     }
@@ -466,6 +549,11 @@ impl<T: Transport> Elm<T> {
         rate: CanBitRate,
         frame: &mut dyn FnMut(Option<&[u8]>) -> ControlFlow<()>,
     ) -> Result<(), Error> {
+        if self.is_renolink() {
+            return Err(Error::Invalid(
+                "Monitoring unavailable on this adapter".into(),
+            ));
+        }
         let id = hex_argument(id)?;
         let extended = id.len() > 4;
         let filter = match u32::from_str_radix(&id, 16) {
@@ -489,12 +577,11 @@ impl<T: Transport> Elm<T> {
             &filter,
         ];
         for command in setup {
-            self.raw(command)?;
+            self.configure(command)?;
         }
         self.monitor_bus(frame)?;
         // Any character stops monitoring; the prompt comes once it has.
-        self.transport.write(b" ")?;
-        self.transport.read_until(b'>', PROMPT_TIMEOUT)?;
+        self.stop_monitor()?;
         self.last_command = Instant::now();
         Ok(())
     }
@@ -507,7 +594,7 @@ impl<T: Transport> Elm<T> {
         &mut self,
         frame: &mut dyn FnMut(Option<&[u8]>) -> ControlFlow<()>,
     ) -> Result<(), Error> {
-        self.transport.write(b"AT MA\r")?;
+        self.write_command("AT MA")?;
         let (mut line, mut heard, mut said) = (Vec::new(), false, String::new());
         loop {
             // A read that ends without a line break timed out: the rest comes later.
@@ -532,7 +619,7 @@ impl<T: Transport> Elm<T> {
                     return Err(Error::Adapter(said));
                 }
                 (line, heard) = (Vec::new(), false);
-                self.transport.write(b"AT MA\r")?;
+                self.write_command("AT MA")?;
                 frame(None)
             } else {
                 frame(None)
@@ -550,11 +637,11 @@ impl<T: Transport> Elm<T> {
             address: address.clone(),
             init,
         };
-        if self.bus == bus && !self.changed {
+        if self.bus == bus {
             return Ok(());
         }
         self.bus = Bus::None;
-        self.changed = false;
+
         self.mark("Init ISO");
         for command in ["AT WS", "AT E1", "AT S1", "AT L1", "AT D1"] {
             self.raw(command)?;
@@ -592,10 +679,14 @@ impl<T: Transport> Elm<T> {
     /// it after 4 s of silence to keep the session open. Also finds the speed of
     /// the car's CAN bus, as a session can safely be started twice.
     pub fn start_session(&mut self, request: &[u8]) -> Result<Vec<u8>, Error> {
-        self.session = Some(request.to_vec());
+        self.session = None;
         let reply = self.request(request);
+        if request.first() == Some(&0x10) && self.bus != Bus::None {
+            self.session = Some(request.to_vec())
+        }
         let look = is_can_error(&reply)
-            && !self.answered
+            && self.car_rate == Rate::Unknown
+            && request.first() == Some(&0x10)
             && matches!(self.bus, Bus::Can { rate: None, .. })
             && self.looked.is_none_or(|at| at.elapsed() > LOOK_AGAIN);
         if look {
@@ -616,12 +707,15 @@ impl<T: Transport> Elm<T> {
         if !is_can_error(&again) {
             return again;
         }
-        self.car_rate = self.car_rate.other();
-        self.reconnect_can()?;
-        let reply = self.request(request);
-        if is_can_error(&reply) {
-            self.car_rate = self.car_rate.other();
-            self.reconnect_can()?;
+        self.car_rate = Rate::Probing;
+        let reply = self.reconnect_can().and_then(|()| self.request(request));
+        if self.car_rate == Rate::Probing {
+            self.car_rate = Rate::Unknown;
+            if is_can_error(&reply) {
+                self.reconnect_can()?;
+            } else {
+                self.invalidate();
+            }
         }
         reply
     }
@@ -629,6 +723,10 @@ impl<T: Transport> Elm<T> {
     /// Sends a diagnostic request to the connected ECU and returns its reply,
     /// which may be a negative response.
     pub fn request(&mut self, payload: &[u8]) -> Result<Vec<u8>, Error> {
+        if payload.is_empty() {
+            return Err(Error::Frames(isotp::Error::Empty));
+        }
+
         let payload = if self.mask_fault_reads {
             with_fault_mask(payload)
         } else {
@@ -638,13 +736,20 @@ impl<T: Transport> Elm<T> {
             Bus::None => return Err(Error::NotConnected),
             Bus::KLine { .. } => self
                 .kline_request(&payload)
-                .and_then(|reply| self.await_pending(payload[0], reply)),
+                .and_then(|reply| self.await_pending(&payload, reply)),
             Bus::Can { .. } => self
                 .keep_session_alive()
                 .and_then(|()| self.can_request(&payload))
-                .and_then(|reply| self.await_pending(payload[0], reply)),
+                .and_then(|reply| self.await_pending(&payload, reply)),
         };
+        let outcome = outcome.and_then(|reply| validate(&payload, reply));
         self.answered |= outcome.is_ok();
+        if outcome.is_ok()
+            && matches!(self.bus, Bus::Can { rate: None, .. })
+            && matches!(self.car_rate, Rate::Unknown | Rate::Probing)
+        {
+            self.car_rate = Rate::Confirmed(self.car_rate.speed());
+        }
         if let Some(log) = &mut self.log {
             let target = match &self.bus {
                 Bus::Can { request_id, .. } => request_id,
@@ -669,9 +774,13 @@ impl<T: Transport> Elm<T> {
         if self.last_command.elapsed() <= self.keep_alive {
             return Ok(());
         }
-        match self.can_request(&session) {
-            Err(Error::Io(e)) => Err(Error::Io(e)),
+        match self
+            .can_request(&session)
+            .and_then(|reply| self.await_pending(&session, reply))
+        {
+            Err(e @ (Error::Io(_) | Error::Configuration(_) | Error::PendingTimeout)) => Err(e),
             // Like ddt4all, a failed keep-alive doesn't stop the request.
+            _ if self.bus == Bus::None => Err(Error::NotConnected),
             _ => Ok(()),
         }
     }
@@ -679,35 +788,41 @@ impl<T: Transport> Elm<T> {
     fn can_request(&mut self, payload: &[u8]) -> Result<Vec<u8>, Error> {
         if self.stn_isotp() {
             match self.stn_request(payload) {
-                Err(Error::Adapter(message)) if message == "?" => self.stop_stn_isotp()?,
+                Err(Error::Adapter(message)) if message == "?" && COUNTED.contains(&payload[0]) => {
+                    self.stop_stn_isotp()?
+                }
                 result => return result,
             }
         }
         if self.is_renolink() {
             // It can't be given frames: no counted reads or manual flow control.
-            return self.renolink_exchange(payload)?.reassemble(payload[0]);
+            return self.renolink_exchange(payload)?.reassemble(payload);
         }
-        if !self.manual_flow_control {
+        if self.flow != Flow::Manual {
             if self.may_count(payload)
                 && let Some(reply) = self.counted_read(payload)?
             {
                 return Ok(reply);
             }
             self.hold_flow_control(false)?;
-            if payload.len() > 7 && self.counting == Counting::Works {
+            if payload.len() > 7 {
                 // Counted reads don't teach the adapter to wait less than 1 s for
                 // a reply, and an ECU drops a request whose frames come that far
                 // apart. So its frames are paced, and only the last waits that long.
-                return self.send_paced(payload, false)?.reassemble(payload[0]);
+                return self.send_paced(payload, false)?.reassemble(payload);
+            }
+            if !COUNTED.contains(&payload[0]) && !matches!(payload[0], 0x17..=0x19) {
+                return self.can_request_auto(payload);
             }
             match self.can_request_auto(payload) {
+                result if self.bus == Bus::None => return result,
                 Err(Error::Frames(isotp::Error::BadReply(_))) => {}
                 Err(Error::Adapter(message)) if message.contains("BUFFER FULL") => {}
                 result => return result,
             }
             // Like ddt4all, fall back for good to handling flow control here.
-            self.manual_flow_control = true;
-            self.raw("AT CFC0")?;
+            self.configure("AT CFC0")?;
+            self.flow = Flow::Manual;
         }
         self.can_request_manual(payload)
     }
@@ -716,12 +831,12 @@ impl<T: Transport> Elm<T> {
     /// that has just answered, so silence means the adapter can't do it.
     fn may_count(&self, payload: &[u8]) -> bool {
         let trusted = match self.counting {
-            Counting::Untried => self.answered,
+            Counting::Untried => self.answered && !self.uncounted,
             Counting::Works => !self.uncounted,
             Counting::Off => false,
         };
         // Counts after full 8-byte frames trip an ELM bug (ddt4all).
-        trusted && !self.changed && payload.len() < 7 && COUNTED.contains(&payload[0])
+        trusted && payload.len() < 7 && payload.first().is_some_and(|sid| COUNTED.contains(sid))
     }
 
     /// Sends a read as with manual flow control, where the adapter is told how
@@ -731,27 +846,25 @@ impl<T: Transport> Elm<T> {
     /// can then be sent the usual way.
     fn counted_read(&mut self, payload: &[u8]) -> Result<Option<Vec<u8>>, Error> {
         self.hold_flow_control(true)?;
-        let reply = self
-            .can_request_manual(payload)
-            .and_then(|reply| self.await_pending(payload[0], reply));
+        let reply = self.can_request_manual(payload);
         let works = self.counting == Counting::Works;
         let settled = match &reply {
-            Ok(reply) => answers(payload, reply),
+            Ok(_) => true,
             Err(Error::Io(_)) => true,
             // No one is there: asking again would only take longer.
-            Err(Error::Timeout(_)) => works,
+            Err(Error::Timeout(_)) => true,
             Err(Error::Adapter(note)) => {
                 works && (note.contains("NO DATA") || note.contains("CAN ERROR"))
             }
             Err(_) => false,
         };
-        if settled {
+        if settled || self.bus == Bus::None {
             if reply.is_ok() {
                 self.counting = Counting::Works;
             }
             return reply.map(Some);
         }
-        if self.counting == Counting::Untried {
+        if matches!(&reply,Err(Error::Adapter(note)) if note=="?") {
             self.counting = Counting::Off;
         }
         self.uncounted = true;
@@ -760,23 +873,20 @@ impl<T: Transport> Elm<T> {
 
     /// Stops the adapter's own flow control for counted reads, or lets it go on.
     fn hold_flow_control(&mut self, hold: bool) -> Result<(), Error> {
-        if self.flow_control_held != hold {
-            self.raw(if hold { "AT CFC0" } else { "AT CFC1" })?;
-            self.flow_control_held = hold;
+        let wanted = if hold { Flow::Counted } else { Flow::Auto };
+        if matches!(self.flow, Flow::Counted | Flow::Auto) && self.flow != wanted {
+            self.configure(if hold { "AT CFC0" } else { "AT CFC1" })?;
+            self.flow = wanted;
         }
         Ok(())
     }
 
-    /// The adapter answers the ECU's first frame with flow control (AT CFC1).
     fn can_request_auto(&mut self, payload: &[u8]) -> Result<Vec<u8>, Error> {
-        let mut reply = Reply::default();
-        for frame in isotp::frames(payload).map_err(Error::Frames)? {
-            reply.extend(self.exchange(&hex::upper(&frame))?);
-        }
+        let reply = self.send_paced(payload, false)?;
         if let Some(full) = reply.notes.iter().find(|note| note.contains("BUFFER FULL")) {
             return Err(Error::Adapter(full.clone()));
         }
-        reply.reassemble(payload[0])
+        reply.reassemble(payload)
     }
 
     /// ddt4all's `send_can_cfc0`: the adapter sends no flow control (AT CFC0), so
@@ -786,112 +896,45 @@ impl<T: Transport> Elm<T> {
         if let Some(first) = received.frames.iter().find(|f| f[0] >> 4 == 1).cloned() {
             self.request_consecutive_frames(&first, &mut received)?;
         }
-        received.reassemble(payload[0])
+        received.reassemble(payload)
     }
 
-    /// Sends a request's frames at the pace of the ECU's flow control. If
-    /// `counted`, the adapter waits for one frame of the reply only.
-    fn send_paced(&mut self, payload: &[u8], counted: bool) -> Result<Reply, Error> {
-        let frames: Vec<String> = isotp::frames(payload)
-            .map_err(Error::Frames)?
-            .iter()
-            .map(|frame| hex::upper(frame))
-            .collect();
-        let count = frames.len();
-        if count > 1 || frames[0].len() > 15 {
-            self.raw(&format!("ATST{:02X}", self.sending_timeout(count)))?;
-            self.raw("ATAT1")?;
-        }
-        let mut received = Reply::default();
-        let (mut block_size, mut separation) = (1u8, Duration::ZERO);
-        let mut next = 0;
-        while next < count {
-            if !self.responses_on {
-                self.raw("AT R1")?;
-                self.responses_on = true;
-            }
-            let mut sent_at = Instant::now();
-            let last = next == count - 1;
-            if count > 1 && last {
-                self.raw("ATSTFF")?;
-                self.raw("ATAT1")?;
-            }
-            let frame = &frames[next];
-            next += 1;
-            // Ask for a single reply frame so the adapter answers at once; not after
-            // full 8-byte frames, which trip an ELM bug (ddt4all).
-            let command = if counted && (next == 1 || last) && frame.len() < 16 {
-                format!("{frame}1")
-            } else {
-                frame.clone()
-            };
-            let reply = self.exchange(&command)?;
-            for data in reply.frames {
-                if let Some(flow) = FlowControl::parse(&data) {
-                    (block_size, separation) = (flow.block_size, flow.separation_time);
-                    break;
-                }
-                received.frames.push(data);
-            }
-            received.notes.extend(reply.notes);
-            // Frames to send without waiting; the block's last one waits for the next
-            // flow control, the request's last one for the reply.
-            let burst = usize::from(block_size)
-                .saturating_sub(1)
-                .min((count - next).saturating_sub(1));
-            if burst > 0 && self.responses_on {
-                self.raw("AT R0")?;
-                self.responses_on = false;
-            }
-            for _ in 0..burst {
-                let now = Instant::now();
-                if let Some(wait) = separation.checked_sub(now - sent_at) {
-                    thread::sleep(wait);
-                }
-                sent_at = now;
-                self.raw(&frames[next])?;
-                next += 1;
-            }
-        }
-        Ok(received)
-    }
-
-    /// After "response pending" (7F xx 78) the adapter stops listening, and the
-    /// real reply comes later: an ECM's fault list a second or two after. ELM327s
-    /// from v2.1 wait by themselves; clones don't, and ddt4all loses the reply.
-    /// This keeps the adapter listening with tester presents that want no reply,
-    /// until the reply comes or the ECU stays silent for `PENDING_TIMEOUT`.
-    fn await_pending(&mut self, service: u8, mut reply: Vec<u8>) -> Result<Vec<u8>, Error> {
+    fn await_pending(&mut self, request: &[u8], mut reply: Vec<u8>) -> Result<Vec<u8>, Error> {
         if is_pending(&reply) && matches!(self.bus, Bus::KLine { .. }) {
-            return Ok(self.monitor_kline()?.unwrap_or(reply));
+            if self.is_renolink() {
+                return Err(Error::PendingTimeout);
+            }
+            return self.monitor_kline()?.ok_or(Error::PendingTimeout);
         }
         if is_pending(&reply) {
+            if self.bus == Bus::None {
+                return Err(Error::PendingTimeout);
+            }
             self.hold_flow_control(false)?;
         }
-        let mut deadline = Instant::now() + PENDING_TIMEOUT;
+        let deadline = Instant::now() + self.pending_timeout;
         while is_pending(&reply) && Instant::now() < deadline {
-            if let Some(heard) = self.listen(service)? {
+            if let Some(heard) = self.listen(request)? {
                 reply = heard;
-                deadline = Instant::now() + PENDING_TIMEOUT;
             }
+        }
+        if is_pending(&reply) {
+            return Err(Error::PendingTimeout);
         }
         Ok(reply)
     }
 
     /// The reply to `service` that comes while a tester present that wants no
     /// reply goes out; `None` if nothing came.
-    fn listen(&mut self, service: u8) -> Result<Option<Vec<u8>>, Error> {
+    fn listen(&mut self, request: &[u8]) -> Result<Option<Vec<u8>>, Error> {
         if self.stn_isotp() {
-            return match self.stn_request(&[0x3E, 0x80]) {
+            return match self.stn_exchange(&[0x3E, 0x80], request) {
                 Ok(reply) if matches!(reply[..], [0x7E, ..] | [0x7F, 0x3E, ..]) => Ok(None),
                 Ok(reply) => Ok(Some(reply)),
-                Err(Error::Io(e)) => Err(Error::Io(e)),
-                Err(_) => Ok(None),
+                Err(e @ (Error::Io(_) | Error::Configuration(_))) => Err(e),
+                Err(Error::Mismatch | Error::Adapter(_) | Error::Frames(_)) => Ok(None),
+                Err(e) => Err(e),
             };
-        }
-        if !self.responses_on {
-            self.raw("AT R1")?;
-            self.responses_on = true;
         }
         let mut heard = if self.is_renolink() {
             self.renolink_exchange(&[0x3E, 0x80])?
@@ -902,12 +945,15 @@ impl<T: Transport> Elm<T> {
         if heard.frames.is_empty() {
             return Ok(None);
         }
-        if self.manual_flow_control
+        if self.flow == Flow::Manual
             && let Some(first) = heard.frames.iter().find(|f| f[0] >> 4 == 1).cloned()
         {
             self.request_consecutive_frames(&first, &mut heard)?;
         }
-        heard.reassemble(service).map(Some)
+        match heard.reassemble(request) {
+            Err(Error::Mismatch) => Ok(None),
+            result => result.map(Some),
+        }
     }
 
     /// The reply that follows "response pending" on K-line, heard by monitoring
@@ -917,7 +963,7 @@ impl<T: Transport> Elm<T> {
     /// silence, counted again from each further "response pending".
     fn monitor_kline(&mut self) -> Result<Option<Vec<u8>>, Error> {
         let (sent_at, started) = (SystemTime::now(), Instant::now());
-        self.transport.write(b"AT MA\r")?;
+        self.write_command("AT MA")?;
         let (mut text, mut heard, mut last_heard) = (String::new(), None, Instant::now());
         while let Some(wait) = PENDING_TIMEOUT.checked_sub(last_heard.elapsed()) {
             let line = self.transport.read_until(b'\r', wait)?;
@@ -939,10 +985,7 @@ impl<T: Transport> Elm<T> {
         }
         // Any character stops monitoring and is discarded; a carriage return would
         // repeat AT MA if monitoring had already stopped.
-        self.transport.write(b" ")?;
-        text.push_str(&String::from_utf8_lossy(
-            &self.transport.read_until(b'>', PROMPT_TIMEOUT)?,
-        ));
+        text.push_str(&String::from_utf8_lossy(&self.stop_monitor()?));
         self.last_command = Instant::now();
         if let Some(log) = &mut self.log {
             log.exchange(sent_at, "AT MA", started.elapsed(), &text);
@@ -980,106 +1023,12 @@ impl<T: Transport> Elm<T> {
         Ok(())
     }
 
-    /// ATST value (4 ms units) while sending a request of `frames` frames: the
-    /// least of 300 ms, twice the usual round trip, and a share of the ECU's 5 s
-    /// session timeout, but at least 4 ms.
-    fn sending_timeout(&self, frames: usize) -> u32 {
-        let share = (4700 / frames) as f64 - 16.0;
-        let round_trips = 2.0 * self.response_time.as_secs_f64() * 1000.0;
-        let ms = 300f64.min(round_trips).min(share).max(4.0);
-        (ms / 4.0) as u32
-    }
-
     fn kline_request(&mut self, payload: &[u8]) -> Result<Vec<u8>, Error> {
-        let mut reply = self.exchange(&hex::upper(payload))?;
-        // Each line is one message; "response pending" ones don't count if more came.
-        let pending =
-            |message: &Vec<u8>| NegativeResponse::parse(message).is_some_and(|n| n.is_pending());
-        if reply.frames.iter().any(|message| !pending(message)) {
-            reply.frames.retain(|message| !pending(message));
-        }
+        let reply = self.exchange(&hex::upper(payload))?;
         if reply.frames.is_empty() {
             return Err(reply.error());
         }
-        Ok(reply.frames.concat())
-    }
-
-    /// Sends a line expecting data, failing if the prompt doesn't come.
-    fn exchange(&mut self, command: &str) -> Result<Reply, Error> {
-        let text = self.raw(command)?;
-        let reply = Reply::parse(&text, command);
-        // Like ddt4all, frames that came before a missing prompt still count.
-        if !text.contains('>') && reply.frames.is_empty() {
-            return Err(Error::Timeout(command.to_owned()));
-        }
-        Ok(reply)
-    }
-
-    /// Sends a line and returns the adapter's text up to its prompt, or what came
-    /// before the timeout. Settings' replies go unchecked, as in ddt4all.
-    fn raw(&mut self, command: &str) -> Result<String, Error> {
-        self.raw_within(command, PROMPT_TIMEOUT)
-    }
-
-    fn raw_within(&mut self, command: &str, timeout: Duration) -> Result<String, Error> {
-        if self.is_renolink()
-            && let Some(wait) = renolink::SETTLE.checked_sub(self.last_command.elapsed())
-        {
-            thread::sleep(wait);
-        }
-        let (sent_at, started) = (SystemTime::now(), Instant::now());
-        self.transport.write(format!("{command}\r").as_bytes())?;
-        let reply = self.transport.read_until(b'>', timeout)?;
-        self.last_command = Instant::now();
-        let roundtrip = started.elapsed();
-        if command.starts_with(|c: char| c.is_ascii_digit()) {
-            self.response_time = (self.response_time * 9 + roundtrip) / 10;
-        }
-        let reply = String::from_utf8_lossy(&reply).into_owned();
-        if let Some(log) = &mut self.log {
-            log.exchange(sent_at, command, roundtrip, &reply);
-        }
-        Ok(reply)
-    }
-}
-
-/// An adapter's reply: hex lines (CAN frames or K-line messages) and other notes.
-#[derive(Default)]
-struct Reply {
-    frames: Vec<Vec<u8>>,
-    notes: Vec<String>,
-}
-
-impl Reply {
-    fn parse(text: &str, command: &str) -> Self {
-        let mut reply = Self::default();
-        for line in reply_lines(text, command) {
-            match hex::parse(line).filter(|bytes| !bytes.is_empty()) {
-                Some(bytes) => reply.frames.push(bytes),
-                None => reply.notes.push(line.to_owned()),
-            }
-        }
-        reply
-    }
-
-    fn extend(&mut self, other: Reply) {
-        self.frames.extend(other.frames);
-        self.notes.extend(other.notes);
-    }
-
-    fn reassemble(self, service: u8) -> Result<Vec<u8>, Error> {
-        match isotp::reassemble(&self.frames, service) {
-            Err(isotp::Error::NoReply) if !self.notes.is_empty() => Err(self.error()),
-            result => result.map_err(Error::Frames),
-        }
-    }
-
-    fn error(self) -> Error {
-        if self.notes.is_empty() {
-            Error::Frames(isotp::Error::NoReply)
-        } else {
-            Error::Adapter(self.notes.join("; "))
-        }
+        select_reply(payload, reply.frames)
     }
 }
 
@@ -1121,21 +1070,6 @@ fn hex_argument(text: &str) -> Result<String, Error> {
 /// Whether the adapter couldn't send: no one is on the bus, or it has another speed.
 fn is_can_error(outcome: &Result<Vec<u8>, Error>) -> bool {
     matches!(outcome, Err(Error::Adapter(message)) if message.contains("CAN ERROR"))
-}
-
-/// Whether `reply` is the ECU's final word on the read `request`: it repeats its
-/// identifier, or refuses it.
-fn answers(request: &[u8], reply: &[u8]) -> bool {
-    if let Some(negative) = NegativeResponse::parse(reply) {
-        return negative.service == request[0] && !negative.is_pending();
-    }
-    let identifier = match request[0] {
-        0x22 => 1..3,
-        0x1A | 0x21 => 1..2,
-        _ => 1..1,
-    };
-    reply.first() == Some(&(request[0] + 0x40))
-        && reply.get(identifier.clone()) == request.get(identifier)
 }
 
 fn is_pending(reply: &[u8]) -> bool {
@@ -1255,11 +1189,355 @@ mod tests {
     }
 
     #[test]
+    fn refuses_invalid_can_addresses_before_setup() {
+        for pair in [
+            ("800", "765"),
+            ("745", "18DA0100"),
+            ("20000000", "18DA0100"),
+        ] {
+            let mut adapter = elm(vec![], can());
+            assert!(adapter.connect_can(pair.0, pair.1, None).is_err());
+            assert!(matches!(
+                adapter.request(&[0x21, 1]),
+                Err(Error::NotConnected)
+            ));
+        }
+    }
+
+    #[test]
+    fn explicit_speed_does_not_probe() {
+        let mut script = can_setup("AT SP 8");
+        script.push(says("021003", &["CAN ERROR"]));
+        let mut adapter = elm(script, Bus::None);
+        adapter.set_can_rate(Some(CanBitRate::Kbps250));
+        adapter.connect_can("745", "765", None).unwrap();
+        assert!(is_can_error(&adapter.start_session(&[0x10, 3])));
+        adapter.transport.assert_finished();
+    }
+
+    #[test]
+    fn waits_for_each_block_and_stops_on_overflow() {
+        let write = bytes("2E0101AABBCCDDEEFF00112233445566");
+        for (response, success) in [("320000", false), ("300101", true)] {
+            let mut script = vec![
+                says("10102E0101AABBCC", &["300101"]),
+                says("21DDEEFF00112233", &[response]),
+            ];
+            if success {
+                script.push(says("22445566", &["036E0101"]))
+            }
+            let mut adapter = elm(script, can());
+            assert_eq!(adapter.request(&write).is_ok(), success);
+            adapter.transport.assert_finished();
+        }
+    }
+
+    #[test]
+    fn stops_if_response_mode_cannot_be_restored() {
+        let mut adapter = elm(
+            vec![
+                says("10102E0101AABBCC", &["300000"]),
+                ok("AT R0"),
+                says("21DDEEFF00112233", &[]),
+                says("AT R1", &["?"]),
+            ],
+            can(),
+        );
+        assert!(matches!(
+            adapter.request(&bytes("2E0101AABBCCDDEEFF00112233445566")),
+            Err(Error::Configuration(_))
+        ));
+        assert!(matches!(
+            adapter.request(&[0x21, 1]),
+            Err(Error::NotConnected)
+        ));
+        adapter.transport.assert_finished();
+    }
+
+    #[test]
+    fn gives_slow_resets_the_full_timeout_even_after_a_stale_speed() {
+        struct SlowReset {
+            inner: ScriptedTransport,
+            resetting: bool,
+        }
+        impl Transport for SlowReset {
+            fn write(&mut self, data: &[u8]) -> io::Result<()> {
+                self.resetting = data == b"ATZ\r";
+                self.inner.write(data)
+            }
+            fn read_until(&mut self, delim: u8, timeout: Duration) -> io::Result<Vec<u8>> {
+                if self.resetting && timeout < Duration::from_secs(4) {
+                    return Ok(vec![]);
+                }
+                self.inner.read_until(delim, timeout)
+            }
+        }
+        let adapter = Elm::probe_serial(115200, None, |rate| {
+            let script = if rate == 115200 {
+                vec![("ATI\r".into(), String::new())]
+            } else {
+                vec![
+                    says("ATI", &["?"]),
+                    says("ATZ", &["ELM327 v1.5"]),
+                    says("ATI", &["?"]),
+                    says("STI", &["?"]),
+                    says("STI", &["?"]),
+                ]
+            };
+            Ok(SlowReset {
+                inner: ScriptedTransport::new(&script),
+                resetting: false,
+            })
+        })
+        .unwrap();
+        assert_eq!(adapter.baud, Some(38400));
+        adapter.transport.inner.assert_finished();
+    }
+
+    #[test]
+    fn rejects_uncertain_identity_before_any_diagnostic_traffic() {
+        let clone = says("STI", &["STN2120 v2.0.1"]);
+        for script in [
+            vec![("STI\r".into(), "STN2120 v2.0.1".into())],
+            vec![says("STI", &["STN2120 v2.0"]); 2],
+            vec![says("STI", &["?"]), clone.clone()],
+            vec![says("STI", &["STN2222 v2.0.1"]); 2],
+            vec![clone.clone(), clone.clone(), says("STDI", &["unknown"])],
+        ] {
+            let mut adapter = elm(script, Bus::None);
+            assert!(matches!(adapter.detect_stn(), Err(Error::Configuration(_))));
+            adapter.transport.assert_finished();
+        }
+        let mut adapter = elm(
+            vec![clone.clone(), clone, says("STDI", &["OBDLink SX r4.3.1"])],
+            Bus::None,
+        );
+        adapter.detect_stn().unwrap();
+        assert!(adapter.is_renolink());
+        assert!(
+            adapter
+                .sniff("745", CanBitRate::Kbps500, &mut |_| ControlFlow::Break(()))
+                .is_err()
+        );
+        adapter.transport.assert_finished();
+    }
+
+    #[test]
+    fn every_can_setting_must_be_acknowledged() {
+        let setup = can_setup("AT SP 6");
+        for index in 0..setup.len() {
+            for bad in ["?\r>", "OK", "garbled\r>", ""] {
+                let mut script = setup[..=index].to_vec();
+                script[index].1 = bad.into();
+                let mut adapter = elm(script, Bus::None);
+                assert!(matches!(
+                    adapter.connect_can("745", "765", None),
+                    Err(Error::Configuration(_))
+                ));
+                assert!(matches!(
+                    adapter.request(&[0x21, 1]),
+                    Err(Error::NotConnected)
+                ));
+                adapter.transport.assert_finished();
+            }
+        }
+    }
+
+    #[test]
+    fn stale_setup_replies_do_not_authorize_diagnostics() {
+        let mut adapter = elm(
+            vec![
+                says("AT WS", &["ELM327 v1.5"]),
+                says("AT E1", &["AT SH 745", "OK"]),
+            ],
+            Bus::None,
+        );
+        assert!(matches!(
+            adapter.connect_can("745", "765", None),
+            Err(Error::Configuration(_))
+        ));
+        assert!(matches!(
+            adapter.request(&[0x21, 1]),
+            Err(Error::NotConnected)
+        ));
+        adapter.transport.assert_finished();
+    }
+
+    #[test]
+    fn failed_flow_changes_require_fresh_setup() {
+        for (from, hold, command) in [
+            (Flow::Auto, true, "AT CFC0"),
+            (Flow::Counted, false, "AT CFC1"),
+        ] {
+            for bad in ["?\r>", "OK"] {
+                let mut script = vec![(format!("{command}\r"), bad.into())];
+                script.extend(can_setup("AT SP 6"));
+                script.push(says("022101", &["026101"]));
+                let mut adapter = elm(script, can());
+                adapter.flow = from;
+                assert!(matches!(
+                    adapter.hold_flow_control(hold),
+                    Err(Error::Configuration(_))
+                ));
+                assert_eq!(adapter.flow, Flow::Unknown);
+                assert!(matches!(
+                    adapter.request(&[0x21, 1]),
+                    Err(Error::NotConnected)
+                ));
+                adapter.connect_can("745", "765", None).unwrap();
+                assert_eq!(adapter.request(&[0x21, 1]).unwrap(), [0x61, 1]);
+                adapter.transport.assert_finished();
+            }
+        }
+    }
+
+    #[test]
+    fn confirmed_rate_survives_a_transient_error_on_another_target() {
+        let mut script = vec![says("021003", &["025003"])];
+        script.extend(can_setup("AT SP 6"));
+        script.push(says("021003", &["CAN ERROR"]));
+        let mut adapter = elm(script, at_the_cars_speed());
+        adapter.start_session(&[0x10, 3]).unwrap();
+        adapter.invalidate();
+        adapter.connect_can("745", "765", None).unwrap();
+        assert!(is_can_error(&adapter.start_session(&[0x10, 3])));
+        assert_eq!(adapter.car_rate, Rate::Confirmed(CanBitRate::Kbps500));
+        adapter.transport.assert_finished();
+    }
+
+    #[test]
+    fn discards_an_inconclusive_probe() {
+        for bad in ["", "RX ERROR\r>", "026102\r>"] {
+            let mut script = vec![says("021003", &["CAN ERROR"]); 2];
+            script.extend(can_setup("AT SP 8"));
+            script.push(("021003\r".into(), bad.into()));
+            script.extend(can_setup("AT SP 6"));
+            let mut adapter = elm(script, at_the_cars_speed());
+            assert!(adapter.start_session(&[0x10, 3]).is_err());
+            assert_eq!(adapter.car_rate, Rate::Unknown);
+            adapter.connect_can("745", "765", None).unwrap();
+            adapter.transport.assert_finished();
+        }
+    }
+
+    #[test]
+    fn keeps_counting_available_after_unrelated_traffic() {
+        let mut script = vec![
+            says("021003", &["025003"]),
+            ok("AT CFC0"),
+            says("0221011", &["026102"]),
+            ok("AT CFC1"),
+            says("022101", &["026102", "037F2231"]),
+        ];
+        script.extend(can_setup("AT SP 6"));
+        script.extend([
+            says("021003", &["025003"]),
+            ok("AT CFC0"),
+            says("0221011", &["026101"]),
+        ]);
+        let mut adapter = counting(script, Counting::Untried);
+        adapter.request(&[0x10, 3]).unwrap();
+        assert!(matches!(adapter.request(&[0x21, 1]), Err(Error::Mismatch)));
+        adapter.connect_can("745", "765", None).unwrap();
+        adapter.request(&[0x10, 3]).unwrap();
+        adapter.request(&[0x21, 1]).unwrap();
+        assert_eq!(adapter.counting, Counting::Works);
+        adapter.transport.assert_finished();
+    }
+
+    #[test]
+    fn pending_timeout_never_replays_the_request() {
+        let mut adapter = counting(
+            vec![ok("AT CFC0"), says("0221011", &["037F2178"]), ok("AT CFC1")],
+            Counting::Works,
+        );
+        adapter.pending_timeout = Duration::ZERO;
+        assert!(matches!(
+            adapter.request(&[0x21, 1]),
+            Err(Error::PendingTimeout)
+        ));
+        adapter.transport.assert_finished();
+    }
+
+    #[test]
+    fn empty_requests_never_reach_the_adapter() {
+        let mut adapter = counting(
+            vec![
+                says("021003", &["025003"]),
+                ok("AT CFC0"),
+                says("0221011", &["026101"]),
+            ],
+            Counting::Untried,
+        );
+        assert!(matches!(
+            adapter.request(&[]),
+            Err(Error::Frames(isotp::Error::Empty))
+        ));
+        adapter.request(&[0x10, 3]).unwrap();
+        adapter.request(&[0x21, 1]).unwrap();
+        assert!(matches!(
+            adapter.request(&[]),
+            Err(Error::Frames(isotp::Error::Empty))
+        ));
+        adapter.transport.assert_finished();
+    }
+
+    #[test]
+    fn a_write_is_never_replayed_after_losing_the_response() {
+        for bad in ["BUFFER FULL", "10096E0100FFFFFF"] {
+            let mut adapter = elm(vec![says("042E0100FF", &[bad])], can());
+            assert!(adapter.request(&bytes("2E0100FF")).is_err());
+            adapter.transport.assert_finished();
+        }
+        let mut adapter = elm(vec![("100A2EF190414243\r".into(), String::new())], can());
+        assert!(adapter.request(&bytes("2EF19041424344454647")).is_err());
+        assert!(matches!(
+            adapter.request(&[0x21, 1]),
+            Err(Error::NotConnected)
+        ));
+        adapter.transport.assert_finished();
+    }
+
+    #[test]
+    fn skips_unsupported_and_stale_speeds_but_stops_on_port_errors() {
+        let mut tried = Vec::new();
+        let adapter = Elm::probe_serial(2_000_000, None, |rate| {
+            tried.push(rate);
+            match rate {
+                2_000_000 => Err(io::ErrorKind::InvalidInput.into()),
+                38400 => Ok(ScriptedTransport::new(&[("ATI\r", "")])),
+                _ => Ok(ScriptedTransport::new(&[
+                    says("ATI", &["?"]),
+                    says("ATZ", &["ELM327 v1.5"]),
+                    says("ATI", &["ELM327 v1.5"]),
+                    says("STI", &["?"]),
+                    says("STI", &["?"]),
+                ])),
+            }
+        })
+        .unwrap();
+        assert_eq!(tried, [2_000_000, 38400, 115200]);
+        assert_eq!(adapter.baud, Some(115200));
+        for kind in [io::ErrorKind::PermissionDenied, io::ErrorKind::NotFound] {
+            let mut calls = 0;
+            assert!(
+                Elm::<ScriptedTransport>::probe_serial(38400, None, |_| {
+                    calls += 1;
+                    Err(kind.into())
+                })
+                .is_err()
+            );
+            assert_eq!(calls, 1);
+        }
+    }
+
+    #[test]
     fn identifies_an_elm() {
         let script = vec![
             says("ATZ", &["", "ELM327 v1.5"]),
             says("ATI", &["ELM327 v1.5"]),
         ];
+        let script = [script, vec![says("STI", &["?"]); 2]].concat();
         let elm = Elm::init(ScriptedTransport::new(&script)).unwrap();
         assert_eq!(elm.identity(), "ELM327 v1.5");
         elm.transport.assert_finished();
@@ -1270,6 +1548,8 @@ mod tests {
         let script = vec![
             says("ATZ", &["", "ELM327 v1.5"]),
             says("ATI", &["ELM327 v1.5"]),
+            says("STI", &["?"]),
+            says("STI", &["?"]),
             says("ATZ", &[]),
         ];
         let mut elm = Elm::init(ScriptedTransport::new(&script)).unwrap();
@@ -1322,6 +1602,7 @@ mod tests {
             says("ATI", &["v2.1"]),
             says("AT@1", &["OBDII to RS232 Interpreter"]),
         ];
+        let script = [script, vec![says("STI", &["?"]); 2]].concat();
         let elm = Elm::init(ScriptedTransport::new(&script)).unwrap();
         assert_eq!(elm.identity(), "OBDII to RS232 Interpreter");
     }
@@ -1409,7 +1690,7 @@ mod tests {
         assert_eq!(elm.session.as_deref(), Some([0x10, 0x03].as_slice()));
         assert_eq!(elm.request(&[0x3E, 0x00]).unwrap(), [0x7E, 0x00]);
         // The next ECU is reached at it straight away.
-        elm.changed = true;
+        elm.invalidate();
         elm.connect_can("745", "765", None).unwrap();
         elm.transport.assert_finished();
     }
@@ -1557,7 +1838,7 @@ mod tests {
             says("3002002", &["212F026324680701", "2208AA0000000000"]),
         ];
         let mut elm = elm(script, can());
-        elm.manual_flow_control = true;
+        elm.flow = Flow::Manual;
         assert_eq!(
             elm.request(&[0x19, 0x02, 0xAF]).unwrap(),
             bytes("5902FFC101872F02632468070108AA")
@@ -1576,6 +1857,7 @@ mod tests {
     fn detects_an_obdlink() {
         let script = vec![
             says("STI", &["STN1110 v4.2.0"]),
+            says("STI", &["STN1110 v4.2.0"]),
             says("STDI", &["OBDLink SX r4.2"]),
         ];
         let mut elm = elm(script, Bus::None);
@@ -1590,7 +1872,7 @@ mod tests {
 
     #[test]
     fn leaves_plain_elms_and_old_stn_firmware_as_they_are() {
-        let mut clone = elm(vec![says("STI", &["?"])], Bus::None);
+        let mut clone = elm(vec![says("STI", &["?"]), says("STI", &["?"])], Bus::None);
         clone.identity = "ELM327 v1.5".into();
         clone.detect_stn().unwrap();
         assert_eq!(
@@ -1599,7 +1881,11 @@ mod tests {
         );
         assert!(clone.mask_fault_reads);
 
-        let script = vec![says("STI", &["STN1110 v3.3.1"]), says("STDI", &["?"])];
+        let script = vec![
+            says("STI", &["STN1110 v3.3.1"]),
+            says("STI", &["STN1110 v3.3.1"]),
+            says("STDI", &["?"]),
+        ];
         let mut old = elm(script, Bus::None);
         old.identity = "ELM327 v1.3a".into();
         old.detect_stn().unwrap();
@@ -1669,7 +1955,7 @@ mod tests {
             .unwrap();
         script.truncate(at);
         script.push(says(refused, &["?"]));
-        script.extend(stn_can_setup().into_iter().skip(at + 1));
+
         script.extend(can_setup("AT SP 6"));
         script
     }
@@ -1718,6 +2004,18 @@ mod tests {
             "AT CRA 765",
             "STPTO 1020",
         ]);
+        let mut bad = script.clone();
+        *bad.last_mut().unwrap() = says("STPTO 1020", &["?"]);
+        let mut failed = renolink(bad, Bus::None);
+        assert!(matches!(
+            failed.connect_can("745", "765", None),
+            Err(Error::Configuration(_))
+        ));
+        assert!(matches!(
+            failed.request(&[0x21, 1]),
+            Err(Error::NotConnected)
+        ));
+        failed.transport.assert_finished();
         let mut elm = renolink(script, Bus::None);
         elm.connect_can("745", "765", Some(CanBitRate::Kbps500))
             .unwrap();
@@ -1787,10 +2085,10 @@ mod tests {
         let data = hex::upper(&payload);
         let script = vec![
             ("STPX L:300,R:1\r".into(), "STPX L:300,R:1\rDATA>".into()),
-            says(&data, &["6E01"]),
+            says(&data, &["6E01AB"]),
         ];
         let mut elm = obdlink(script, can());
-        assert_eq!(elm.request(&payload).unwrap(), [0x6E, 0x01]);
+        assert_eq!(elm.request(&payload).unwrap(), [0x6E, 0x01, 0xAB]);
         elm.transport.assert_finished();
     }
 
@@ -1849,10 +2147,10 @@ mod tests {
             (" ".into(), "\rSTOPPED\r\r>".into()),
         ];
         let mut elm = elm(script, kline());
-        assert_eq!(
-            elm.request(&[0x31, 0x01, 0x00]).unwrap(),
-            [0x7F, 0x31, 0x78]
-        );
+        assert!(matches!(
+            elm.request(&[0x31, 1, 0]),
+            Err(Error::PendingTimeout)
+        ));
         elm.transport.assert_finished();
     }
 
@@ -1946,7 +2244,7 @@ mod tests {
     #[test]
     fn sends_multi_frame_request_over_can() {
         let script = vec![
-            says("100A2EF190414243", &["300000"]),
+            says("100A2EF190414243", &["310000", "300000"]),
             says("2144454647", &["036EF190"]),
         ];
         let mut elm = elm(script, can());
@@ -2020,10 +2318,10 @@ mod tests {
     fn asks_again_uncounted_when_the_ecu_also_broadcasts() {
         let script = vec![
             ok("AT CFC0"),
-            says("0221011", &["0401020304AAAAAA"]),
+            says("0221011", &["03610240AAAAAAAA"]),
             ok("AT CFC1"),
-            says("022101", &["0401020304AAAAAA", "03610140AAAAAAAA"]),
-            says("022101", &["0401020304AAAAAA", "03610140AAAAAAAA"]),
+            says("022101", &["03610240AAAAAAAA", "03610140AAAAAAAA"]),
+            says("022101", &["03610240AAAAAAAA", "03610140AAAAAAAA"]),
         ];
         let mut elm = counting(script, Counting::Works);
         assert_eq!(elm.request(&[0x21, 0x01]).unwrap(), bytes("610140"));
@@ -2054,12 +2352,10 @@ mod tests {
             ok("AT CFC0"),
             says("023E001", &["027E00AAAAAAAAAA"]),
             ok("AT CFC1"),
-            ok("ATST01"),
-            ok("ATAT1"),
             says("10142EF190000102", &["300000AAAAAAAAAA"]),
-            says("2103040506070809", &["NO DATA"]),
-            ok("ATSTFF"),
-            ok("ATAT1"),
+            ok("AT R0"),
+            says("2103040506070809", &[]),
+            ok("AT R1"),
             says(
                 "220A0B0C0D0E0F10",
                 &["037F2E78AAAAAAAA", "036EF190AAAAAAAA"],
@@ -2079,13 +2375,11 @@ mod tests {
             says("023E001", &["027E00AAAAAAAAAA"]),
             ok("AT CFC1"),
             ok("AT SH 7E0"),
-            // The line may have changed anything, so nothing is counted on.
-            says("023E00", &["027E00AAAAAAAAAA"]),
         ];
         let mut elm = counting(script, Counting::Works);
         elm.request(&[0x3E, 0x00]).unwrap();
         elm.command("AT SH 7E0").unwrap();
-        elm.request(&[0x3E, 0x00]).unwrap();
+        assert!(matches!(elm.request(&[0x3E, 0]), Err(Error::NotConnected)));
         elm.transport.assert_finished();
     }
 
@@ -2142,21 +2436,16 @@ mod tests {
         let write = bytes("2E0101AABBCCDDEEFF00112233445566");
         let frames = ["10102E0101AABBCC", "21DDEEFF00112233", "22445566"];
         let script = vec![
-            // No round trips measured yet, so the shortest timeout.
-            ok("ATST01"),
-            ok("ATAT1"),
             says(frames[0], &["300800"]),
             // Block size 8: the next frame goes without waiting...
             ok("AT R0"),
             (format!("{}\r", frames[1]), format!("{}\r>", frames[1])),
             // ...and the last waits for the reply.
             ok("AT R1"),
-            ok("ATSTFF"),
-            ok("ATAT1"),
             says(&format!("{}1", frames[2]), &["036E0101"]),
         ];
         let mut elm = elm(script, can());
-        elm.manual_flow_control = true;
+        elm.flow = Flow::Manual;
         assert_eq!(elm.request(&write).unwrap(), [0x6E, 0x01, 0x01]);
         elm.transport.assert_finished();
     }
@@ -2168,7 +2457,7 @@ mod tests {
             says("3004004", &["CAN ERROR"]),
         ];
         let mut elm = elm(script, can());
-        elm.manual_flow_control = true;
+        elm.flow = Flow::Manual;
         assert!(matches!(elm.request(&[0x21, 0xA0]), Err(Error::Frames(_))));
     }
 
@@ -2307,7 +2596,12 @@ mod tests {
         let adapter = thread::spawn(move || {
             let (mut connection, _) = listener.accept().unwrap();
             // ATZ, ATI, then the STN probe a plain ELM327 doesn't know.
-            for answer in ["\r\rELM327 v2.1\r\r>", "\rELM327 v2.1\r\r>", "\r?\r\r>"] {
+            for answer in [
+                "\r\rELM327 v2.1\r\r>",
+                "\rELM327 v2.1\r\r>",
+                "\r?\r\r>",
+                "\r?\r\r>",
+            ] {
                 let mut command = Vec::new();
                 let mut byte = [0];
                 while connection.read(&mut byte).unwrap() == 1 && byte[0] != b'\r' {
@@ -2331,13 +2625,17 @@ mod tests {
     }
 
     #[test]
-    fn sending_timeout_follows_ddt4all() {
-        let mut elm = elm(vec![], can());
-        assert_eq!(elm.sending_timeout(3), 1, "no round trips yet: 4 ms");
-        elm.response_time = Duration::from_millis(50);
-        assert_eq!(elm.sending_timeout(3), 25, "twice 50 ms");
-        elm.response_time = Duration::from_secs(1);
-        assert_eq!(elm.sending_timeout(3), 75, "at most 300 ms");
-        assert_eq!(elm.sending_timeout(100), 7, "4700 / 100 - 16 = 31 ms");
+    fn refuses_to_continue_without_clearance() {
+        for note in [
+            "NO DATA",
+            "310000",
+            "320000",
+            "3000",
+            "310000\r310000\r310000\r310000\r300000",
+        ] {
+            let mut elm = elm(vec![says("100A2EF190414243", &[note])], can());
+            assert!(elm.request(&bytes("2EF19041424344454647")).is_err());
+            elm.transport.assert_finished();
+        }
     }
 }

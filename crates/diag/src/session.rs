@@ -591,8 +591,8 @@ impl<A: Adapter> Session<A> {
     /// sessions. False if it can't connect.
     fn reach(&mut self, obd: &Obd, session: &[u8]) -> Result<bool, Error> {
         match self.connect(obd) {
-            Err(Error::Adapter(elm::Error::Io(e))) => {
-                return Err(Error::Adapter(elm::Error::Io(e)));
+            Err(Error::Adapter(e @ (elm::Error::Io(_) | elm::Error::Configuration(_)))) => {
+                return Err(Error::Adapter(e));
             }
             Err(_) => return Ok(false),
             Ok(()) => {}
@@ -620,7 +620,9 @@ impl<A: Adapter> Session<A> {
     /// `_identify_doip_ecu`).
     fn identify(&mut self, connected: Result<(), elm::Error>) -> Result<Option<AutoIdent>, Error> {
         match connected {
-            Err(elm::Error::Io(e)) => return Err(Error::Adapter(elm::Error::Io(e))),
+            Err(e @ (elm::Error::Io(_) | elm::Error::Configuration(_))) => {
+                return Err(Error::Adapter(e));
+            }
             Err(_) => return Ok(None),
             Ok(()) => {}
         }
@@ -678,7 +680,9 @@ impl<A: Adapter> Session<A> {
     /// 5-baud init, then the KWP2000 identification record (ddt4all `scan_kwp`).
     fn identify_on_kline(&mut self, address: &str) -> Result<Option<AutoIdent>, Error> {
         match self.adapter.connect_kline(address, KLineInit::Slow) {
-            Err(elm::Error::Io(e)) => return Err(Error::Adapter(elm::Error::Io(e))),
+            Err(e @ (elm::Error::Io(_) | elm::Error::Configuration(_))) => {
+                return Err(Error::Adapter(e));
+            }
             Err(_) => return Ok(None),
             Ok(()) => {}
         }
@@ -690,7 +694,7 @@ impl<A: Adapter> Session<A> {
     fn opens_session(&mut self, request: &[u8]) -> Result<bool, Error> {
         match self.adapter.start_session(request) {
             Ok(reply) => Ok(reply.first() == Some(&0x50)),
-            Err(elm::Error::Io(e)) => Err(Error::Adapter(elm::Error::Io(e))),
+            Err(e @ (elm::Error::Io(_) | elm::Error::Configuration(_))) => Err(Error::Adapter(e)),
             Err(_) => Ok(false),
         }
     }
@@ -698,9 +702,13 @@ impl<A: Adapter> Session<A> {
     /// A scan request whose failure ddt4all ignores: the positive reply, empty for
     /// silence or a refusal, `None` only for garbled frames.
     fn lenient(&mut self, request: &[u8]) -> Result<Option<Vec<u8>>, Error> {
-        match self.adapter.request(request) {
+        match self
+            .adapter
+            .request(request)
+            .and_then(|reply| elm::validate(request, reply))
+        {
             Ok(reply) if NegativeResponse::parse(&reply).is_none() => Ok(Some(reply)),
-            Err(elm::Error::Io(e)) => Err(Error::Adapter(elm::Error::Io(e))),
+            Err(e @ (elm::Error::Io(_) | elm::Error::Configuration(_))) => Err(Error::Adapter(e)),
             Err(elm::Error::Frames(_)) => Ok(None),
             Ok(_) | Err(_) => Ok(Some(Vec::new())),
         }
@@ -708,12 +716,16 @@ impl<A: Adapter> Session<A> {
 
     /// A scan request: the positive reply, or `None` for silence or a refusal.
     fn probe(&mut self, request: &[u8]) -> Result<Option<Vec<u8>>, Error> {
-        match self.adapter.request(request) {
+        match self
+            .adapter
+            .request(request)
+            .and_then(|reply| elm::validate(request, reply))
+        {
             Ok(reply) if !reply.is_empty() && NegativeResponse::parse(&reply).is_none() => {
                 Ok(Some(reply))
             }
             Ok(_) => Ok(None),
-            Err(elm::Error::Io(e)) => Err(Error::Adapter(elm::Error::Io(e))),
+            Err(e @ (elm::Error::Io(_) | elm::Error::Configuration(_))) => Err(Error::Adapter(e)),
             Err(_) => Ok(None),
         }
     }
@@ -953,7 +965,9 @@ impl<A: Adapter> Session<A> {
         }
         // Like ddt4all, a failed session start isn't fatal: the requests will tell.
         match self.adapter.start_session(&wanted) {
-            Err(elm::Error::Io(e)) => return Err(Error::Adapter(elm::Error::Io(e))),
+            Err(e @ (elm::Error::Io(_) | elm::Error::Configuration(_))) => {
+                return Err(Error::Adapter(e));
+            }
             _ => self.open_ecu_mut()?.active_session = Some(wanted),
         }
         Ok(())
@@ -979,8 +993,8 @@ impl<A: Adapter> Session<A> {
                 values: file.decode_response(request, &reply),
                 problem: None,
             },
-            Err(Error::Adapter(elm::Error::Io(e))) => {
-                return Err(Error::Adapter(elm::Error::Io(e)));
+            Err(Error::Adapter(e @ (elm::Error::Io(_) | elm::Error::Configuration(_)))) => {
+                return Err(Error::Adapter(e));
             }
             Err(e) => RequestValues {
                 values: request
@@ -1002,7 +1016,7 @@ impl<A: Adapter> Session<A> {
         if let (Err(elm::Error::Adapter(_)), Some(ecu)) = (&reply, &mut self.ecu) {
             ecu.active_session = None;
         }
-        let reply = reply?;
+        let reply = elm::validate(request, reply?)?;
         match NegativeResponse::parse(&reply) {
             Some(negative) => Err(Error::Refused(negative)),
             None => Ok(reply),

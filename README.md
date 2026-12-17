@@ -2,7 +2,7 @@
 
 Diagnostics for Renault and Nissan vehicles through an ELM327-compatible adapter, or over Ethernet (DoIP) on newer cars, with a deliberately minimal interface.
 
-**Status:** early development. Not yet tried on a car.
+**Status:** early development. Scans and live reads have been tested on one car with an ELM327 clone and a Renolink cable. See [hardware validation](docs/hardware-validation.md) for limits.
 
 ## Run
 
