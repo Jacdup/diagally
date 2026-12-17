@@ -227,7 +227,11 @@ impl Doip {
         if self.last_request.elapsed() <= KEEP_ALIVE {
             return Ok(());
         }
-        match self.exchange(target, &session) {
+        let result = self.exchange(target, &session);
+        if !result.as_ref().is_ok_and(|r| r.first() == Some(&0x50)) {
+            self.session = None;
+        }
+        match result {
             Err(Error::Io(e)) => Err(Error::Io(e)),
             // As on CAN, a failed keep-alive doesn't stop the request.
             _ => Ok(()),
@@ -277,12 +281,13 @@ impl Doip {
                         nack(code)
                     )));
                 }
-                // A late reply to an earlier request isn't this one's.
-                _ if !answers(service, data) => {}
-                _ if NegativeResponse::parse(data).is_some_and(|n| n.is_pending()) => {
+                _ if NegativeResponse::parse(data)
+                    .is_some_and(|n| n.service == service && n.is_pending()) =>
+                {
                     deadline = Instant::now() + PENDING_TIMEOUT;
                 }
-                _ => return Ok(data.to_vec()),
+                _ if crate::elm::answers(payload, data) => return Ok(data.to_vec()),
+                _ => continue,
             }
         }
     }
@@ -359,8 +364,11 @@ impl Adapter for Doip {
     }
 
     fn start_session(&mut self, request: &[u8]) -> Result<Vec<u8>, Error> {
+        self.session = None;
         let reply = self.request(request)?;
-        self.session = Some(request.to_vec());
+        if request.first() == Some(&0x10) && reply.first() == Some(&0x50) {
+            self.session = Some(request.to_vec());
+        }
         Ok(reply)
     }
 
@@ -460,15 +468,6 @@ fn header(bytes: &[u8; 8]) -> Result<(u8, u16, usize), Error> {
 /// it is made again.
 fn garbled() -> Error {
     Error::Io(io::Error::new(ErrorKind::InvalidData, "not a DoIP message"))
-}
-
-/// `reply` answers a request for `service`, positively or not.
-fn answers(service: u8, reply: &[u8]) -> bool {
-    match reply {
-        [NegativeResponse::SID, rejected, ..] => *rejected == service,
-        [first, ..] => *first == service.wrapping_add(0x40),
-        [] => false,
-    }
 }
 
 fn is_timeout(e: &io::Error) -> bool {
@@ -581,6 +580,7 @@ mod tests {
             car.say(ALIVE_CHECK_REQUEST, &[]);
             car.expect(ALIVE_CHECK, &[0x0E, 0x00]);
             car.replies(0x1026, &[0x61, 0x80]);
+            car.replies(0x1026, &[0x62, 0xf1, 0x91, 0xaa]);
             car.replies(0x1026, &[0x7F, 0x22, 0x78]);
             car.replies(0x1026, &[0x62, 0xF1, 0x90, 0x41]);
         }]);
@@ -591,6 +591,22 @@ mod tests {
             doip.request(&[0x22, 0xF1, 0x90]).unwrap(),
             [0x62, 0xF1, 0x90, 0x41]
         );
+        car.join().unwrap();
+    }
+
+    #[test]
+    fn session_accepts_gateway_ack_for_suppressed_tester_present() {
+        use crate::{db::EcuFile, session::Session};
+        let (address, car) = gateway(vec![|mut car| {
+            car.activates();
+            car.takes(0x1026, &[0x10, 0xc0]);
+            car.replies(0x1026, &[0x50, 0xc0]);
+            car.takes(0x1026, &[0x3e, 0x80]);
+        }]);
+        let file=EcuFile::from_json(br#"{"ecuname":"Example","obd":{"protocol":"CAN","send_id":"745","recv_id":"765","funcaddr":"26"},"requests":[{"name":"Tester Present","sentbytes":"3E80"}],"devices":[],"data":{}}"#).unwrap();
+        let mut session = Session::new(Doip::connect(&address).unwrap());
+        session.open(file).unwrap();
+        session.tester_present().unwrap();
         car.join().unwrap();
     }
 
@@ -728,7 +744,8 @@ mod tests {
         );
         assert!(header(&[0x02, 0x02, 0x80, 0x01, 0, 0, 0, 3]).is_err());
         assert!(header(&[0x02, 0xFD, 0x80, 0x01, 0xFF, 0, 0, 0]).is_err());
-        assert!(answers(0x22, &[0x62, 0xF1]) && answers(0x22, &[0x7F, 0x22, 0x31]));
-        assert!(!answers(0x22, &[0x61]) && !answers(0x22, &[]));
+        let answers = |reply: &[u8]| crate::elm::answers(&[0x22, 0xf1, 0x90], reply);
+        assert!(answers(&[0x62, 0xf1, 0x90]) && answers(&[0x7f, 0x22, 0x31]));
+        assert!(!answers(&[0x61]) && !answers(&[]));
     }
 }

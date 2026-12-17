@@ -145,12 +145,15 @@ impl<T: Transport> super::Elm<T> {
         let data = hex::upper(payload);
         let command = format!("STPX D:{data},R:1");
         let uart_buffer = self.stn.as_ref().map_or(0, |stn| stn.uart_buffer);
-        let (text, echo) = if command.len() > uart_buffer {
+        let direct = command.len() <= uart_buffer;
+        let (text, echo) = if !direct {
             let length = format!("STPX L:{},R:1", payload.len());
             let ready = self.raw(&length)?;
-            if !ready.trim_end().ends_with("DATA>") {
+            if !ready.trim_end().ends_with("DATA>")
+                || reply_lines(&ready, &length).collect::<Vec<_>>() != ["DATA"]
+            {
                 self.invalidate();
-                return Err(Reply::parse(&ready, &length).error());
+                return Err(Error::Configuration(length));
             }
             (self.raw(&data)?, data)
         } else {
@@ -160,6 +163,9 @@ impl<T: Transport> super::Elm<T> {
         if !text.trim_end().ends_with('>') {
             self.invalidate();
             return Err(Error::Timeout(echo));
+        }
+        if direct && reply.frames.is_empty() && reply.notes == ["?"] {
+            return Err(Error::StpxUnsupported);
         }
         if reply.frames.is_empty() {
             return Err(reply.error());

@@ -152,16 +152,59 @@ pub(crate) fn validate(request: &[u8], reply: Vec<u8>) -> Result<Vec<u8>, Error>
     }
 }
 
-pub(super) fn answers(request: &[u8], reply: &[u8]) -> bool {
-    if let Some(negative) = NegativeResponse::parse(reply) {
-        return negative.service == request[0] && !negative.is_pending();
-    }
-    let identifier = match request[0] {
-        0x22 | 0x2E => 1..3,
-        0x1A | 0x21 => 1..2,
-        _ => 1..1,
+pub(crate) fn answers(request: &[u8], reply: &[u8]) -> bool {
+    let Some((&service, args)) = request.split_first() else {
+        return false;
     };
-    reply.first() == request[0].checked_add(0x40).as_ref()
-        && request.get(identifier.clone()).is_some()
-        && reply.get(identifier.clone()) == request.get(identifier)
+    if let Some(negative) = NegativeResponse::parse(reply) {
+        return negative.service == service && !negative.is_pending();
+    }
+    if reply.is_empty() || service.checked_add(0x40) != reply.first().copied() {
+        return false;
+    }
+    // KWP after-sales sessions and legacy tester-present may omit the echo.
+    if request == [0x10, 0xc0] && reply == [0x50] {
+        return true;
+    }
+    let data = &reply[1..];
+    let (count, subfunction) = match service {
+        0x3e if args.is_empty() => return true,
+        0x10 | 0x11 | 0x19 | 0x27 | 0x28 | 0x3e | 0x85 => (1, true),
+        0x31 if args.len() >= 3 => (3, true),
+        0x31 | 0x32 | 0x33 | 0x1a | 0x21 | 0x30 | 0x3b | 0x36 => (1, false),
+        0x22 | 0x24 | 0x2e | 0x2f => (2, false),
+        _ => return true,
+    };
+    if args.len() < count || data.len() < count {
+        return false;
+    }
+    let mask = if subfunction && !(service == 0x10 && matches!(args[0], 0x81 | 0x85 | 0xc0)) {
+        0x7f
+    } else {
+        0xff
+    };
+    args[0] & mask == data[0] && args[1..count] == data[1..count]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rejects_conflicting_echoes() {
+        for (request, correct, wrong) in [
+            ("1003", "5003", "5001"),
+            ("1902FF", "5902FF", "5901FF"),
+            ("31011234", "71011234", "71011235"),
+            ("31011234", "71011234", "71021234"),
+            ("1101", "5101", "5102"),
+            ("2E010200", "6E0102", "6E0103"),
+            ("2701", "6701", "6702"),
+            ("3E80", "7E00", "7E01"),
+        ] {
+            let bytes = |s| hex::parse(s).unwrap();
+            assert!(answers(&bytes(request), &bytes(correct)));
+            assert!(!answers(&bytes(request), &bytes(wrong)));
+        }
+        assert!(!answers(&[0x10, 3], &[0x50]));
+    }
 }

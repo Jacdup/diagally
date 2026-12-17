@@ -114,11 +114,15 @@ impl<T: Transport> Adapter for Elm<T> {
     }
 
     fn start_session(&mut self, request: &[u8]) -> Result<Vec<u8>, elm::Error> {
-        Elm::start_session(self, request)
+        let result = Elm::start_session(self, request);
+        self.ensure_sync()?;
+        result
     }
 
     fn request(&mut self, payload: &[u8]) -> Result<Vec<u8>, elm::Error> {
-        Elm::request(self, payload)
+        let result = Elm::request(self, payload);
+        self.ensure_sync()?;
+        result
     }
 
     fn command(&mut self, line: &str) -> Result<String, elm::Error> {
@@ -347,11 +351,18 @@ impl<T: Ord + Clone> Distinct<T> {
     }
 }
 
+enum SessionState {
+    Unknown,
+    // A failed transition must not be repeated on every screen refresh.
+    Unconfirmed(Vec<u8>),
+    Active(Vec<u8>),
+}
+
 struct OpenEcu {
     file: EcuFile,
     sessions: Vec<(String, Vec<u8>)>,
     session: Vec<u8>,
-    active_session: Option<Vec<u8>>,
+    state: SessionState,
     tester_present: Vec<u8>,
 }
 
@@ -388,15 +399,40 @@ impl<A: Adapter> Session<A> {
         self.adapter.close();
     }
 
+    /// Release the exclusive port before opening a replacement. Keep the
+    /// selected ECU, but never replay the command interrupted by the loss.
+    pub fn release_adapter(self) -> impl FnOnce(A) -> Result<Self, Error> {
+        let Self {
+            adapter,
+            expert,
+            ecu,
+            screen_log,
+        } = self;
+        drop(adapter);
+        move |adapter| {
+            let mut session = Self {
+                adapter,
+                expert,
+                ecu,
+                screen_log,
+            };
+            session.reconnect_target()?;
+            Ok(session)
+        }
+    }
+
     /// Carries on over `adapter`, such as the same one opened again after it was
     /// unplugged: reconnects to the open ECU, whose session is entered again on
     /// the next request.
     pub fn replace_adapter(&mut self, adapter: A) -> Result<(), Error> {
         self.adapter = adapter;
+        self.reconnect_target()
+    }
+    fn reconnect_target(&mut self) -> Result<(), Error> {
         let Some(ecu) = &mut self.ecu else {
             return Ok(());
         };
-        ecu.active_session = None;
+        ecu.state = SessionState::Unknown;
         let obd = ecu.file.obd.clone();
         self.connect(&obd)
     }
@@ -408,7 +444,7 @@ impl<A: Adapter> Session<A> {
     pub fn run_on_adapter<T>(&mut self, job: impl FnOnce(&mut A) -> T) -> Result<T, Error> {
         let result = job(&mut self.adapter);
         if let Some(ecu) = &mut self.ecu {
-            ecu.active_session = None;
+            ecu.state = SessionState::Unknown;
             let obd = ecu.file.obd.clone();
             self.connect(&obd)?;
         }
@@ -591,7 +627,7 @@ impl<A: Adapter> Session<A> {
     /// sessions. False if it can't connect.
     fn reach(&mut self, obd: &Obd, session: &[u8]) -> Result<bool, Error> {
         match self.connect(obd) {
-            Err(Error::Adapter(e @ (elm::Error::Io(_) | elm::Error::Configuration(_)))) => {
+            Err(Error::Adapter(e)) if e.requires_reconnect() => {
                 return Err(Error::Adapter(e));
             }
             Err(_) => return Ok(false),
@@ -620,7 +656,7 @@ impl<A: Adapter> Session<A> {
     /// `_identify_doip_ecu`).
     fn identify(&mut self, connected: Result<(), elm::Error>) -> Result<Option<AutoIdent>, Error> {
         match connected {
-            Err(e @ (elm::Error::Io(_) | elm::Error::Configuration(_))) => {
+            Err(e) if e.requires_reconnect() => {
                 return Err(Error::Adapter(e));
             }
             Err(_) => return Ok(None),
@@ -680,7 +716,7 @@ impl<A: Adapter> Session<A> {
     /// 5-baud init, then the KWP2000 identification record (ddt4all `scan_kwp`).
     fn identify_on_kline(&mut self, address: &str) -> Result<Option<AutoIdent>, Error> {
         match self.adapter.connect_kline(address, KLineInit::Slow) {
-            Err(e @ (elm::Error::Io(_) | elm::Error::Configuration(_))) => {
+            Err(e) if e.requires_reconnect() => {
                 return Err(Error::Adapter(e));
             }
             Err(_) => return Ok(None),
@@ -693,8 +729,8 @@ impl<A: Adapter> Session<A> {
 
     fn opens_session(&mut self, request: &[u8]) -> Result<bool, Error> {
         match self.adapter.start_session(request) {
-            Ok(reply) => Ok(reply.first() == Some(&0x50)),
-            Err(e @ (elm::Error::Io(_) | elm::Error::Configuration(_))) => Err(Error::Adapter(e)),
+            Ok(reply) => Ok(reply.first() == Some(&0x50) && elm::answers(request, &reply)),
+            Err(e) if e.requires_reconnect() => Err(Error::Adapter(e)),
             Err(_) => Ok(false),
         }
     }
@@ -708,7 +744,7 @@ impl<A: Adapter> Session<A> {
             .and_then(|reply| elm::validate(request, reply))
         {
             Ok(reply) if NegativeResponse::parse(&reply).is_none() => Ok(Some(reply)),
-            Err(e @ (elm::Error::Io(_) | elm::Error::Configuration(_))) => Err(Error::Adapter(e)),
+            Err(e) if e.requires_reconnect() => Err(Error::Adapter(e)),
             Err(elm::Error::Frames(_)) => Ok(None),
             Ok(_) | Err(_) => Ok(Some(Vec::new())),
         }
@@ -725,7 +761,7 @@ impl<A: Adapter> Session<A> {
                 Ok(Some(reply))
             }
             Ok(_) => Ok(None),
-            Err(e @ (elm::Error::Io(_) | elm::Error::Configuration(_))) => Err(Error::Adapter(e)),
+            Err(e) if e.requires_reconnect() => Err(Error::Adapter(e)),
             Err(_) => Ok(None),
         }
     }
@@ -749,7 +785,7 @@ impl<A: Adapter> Session<A> {
             file,
             sessions,
             session,
-            active_session: None,
+            state: SessionState::Unknown,
             tester_present,
         });
         self.enter_session(None)
@@ -772,6 +808,9 @@ impl<A: Adapter> Session<A> {
 
     /// Makes `request` the session screens are read in, and enters it.
     pub fn set_session(&mut self, request: &[u8]) -> Result<(), Error> {
+        if matches!(self.open_ecu()?.state, SessionState::Unconfirmed(_)) {
+            self.open_ecu_mut()?.state = SessionState::Unknown;
+        }
         self.open_ecu_mut()?.session = request.to_vec();
         self.enter_session(None)
     }
@@ -793,13 +832,14 @@ impl<A: Adapter> Session<A> {
             }
             [0x10, ..] => {
                 // Through the adapter's session start, so it keeps this session alive.
-                let reply = self.adapter.start_session(request)?;
+                self.open_ecu_mut()?.state = SessionState::Unconfirmed(request.to_vec());
+                let reply = elm::validate(request, self.adapter.start_session(request)?)?;
                 if let Some(negative) = NegativeResponse::parse(&reply) {
                     return Err(Error::Refused(negative));
                 }
                 let ecu = self.open_ecu_mut()?;
                 ecu.session = request.to_vec();
-                ecu.active_session = Some(request.to_vec());
+                ecu.state = SessionState::Active(request.to_vec());
                 Ok(reply)
             }
             _ => {
@@ -960,15 +1000,19 @@ impl<A: Adapter> Session<A> {
     fn enter_session(&mut self, session: Option<&[u8]>) -> Result<(), Error> {
         let ecu = self.open_ecu()?;
         let wanted = session.map_or_else(|| ecu.session.clone(), <[u8]>::to_vec);
-        if !has_sessions(ecu.file.obd.protocol) || ecu.active_session.as_ref() == Some(&wanted) {
+        if !has_sessions(ecu.file.obd.protocol)
+            || matches!(&ecu.state, SessionState::Active(last)|SessionState::Unconfirmed(last) if *last==wanted)
+        {
             return Ok(());
         }
-        // Like ddt4all, a failed session start isn't fatal: the requests will tell.
+        // Some legacy ECUs allow reads even when they refuse session control.
+        self.open_ecu_mut()?.state = SessionState::Unconfirmed(wanted.clone());
         match self.adapter.start_session(&wanted) {
-            Err(e @ (elm::Error::Io(_) | elm::Error::Configuration(_))) => {
-                return Err(Error::Adapter(e));
+            Err(e) if e.requires_reconnect() => return Err(Error::Adapter(e)),
+            Ok(reply) if reply.first() == Some(&0x50) && elm::answers(&wanted, &reply) => {
+                self.open_ecu_mut()?.state = SessionState::Active(wanted)
             }
-            _ => self.open_ecu_mut()?.active_session = Some(wanted),
+            _ => {}
         }
         Ok(())
     }
@@ -993,7 +1037,7 @@ impl<A: Adapter> Session<A> {
                 values: file.decode_response(request, &reply),
                 problem: None,
             },
-            Err(Error::Adapter(e @ (elm::Error::Io(_) | elm::Error::Configuration(_)))) => {
+            Err(Error::Adapter(e)) if e.requires_reconnect() => {
                 return Err(Error::Adapter(e));
             }
             Err(e) => RequestValues {
@@ -1013,10 +1057,17 @@ impl<A: Adapter> Session<A> {
     fn send(&mut self, request: &[u8]) -> Result<Vec<u8>, Error> {
         allowed(request, self.expert)?;
         let reply = self.adapter.request(request);
-        if let (Err(elm::Error::Adapter(_)), Some(ecu)) = (&reply, &mut self.ecu) {
-            ecu.active_session = None;
+        if let (Err(error), Some(ecu)) = (&reply, &mut self.ecu)
+            && (error.requires_reconnect() || matches!(error, elm::Error::Adapter(_)))
+        {
+            ecu.state = SessionState::Unknown;
         }
-        let reply = elm::validate(request, reply?)?;
+        let reply = reply?;
+        // DoIP acknowledges delivery but the ECU suppresses its positive reply.
+        if request == [0x3e, 0x80] && reply.is_empty() {
+            return Ok(reply);
+        }
+        let reply = elm::validate(request, reply)?;
         match NegativeResponse::parse(&reply) {
             Some(negative) => Err(Error::Refused(negative)),
             None => Ok(reply),

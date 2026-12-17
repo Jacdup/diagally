@@ -752,6 +752,22 @@ fn starts_the_session_again_after_the_ignition_was_off() {
 }
 
 #[test]
+fn leaves_a_refused_session_unknown_without_repeating_it_on_reads() {
+    let mut session = opened();
+    session
+        .adapter
+        .replies
+        .insert(("745".into(), "10C0".into()), "7F1012".into());
+    session.set_session(&[0x10, 0xc0]).unwrap();
+    assert!(matches!(
+        session.open_ecu().unwrap().state,
+        SessionState::Unconfirmed(_)
+    ));
+    session.send_command(&[0x21, 1]).unwrap();
+    assert_eq!(&session.adapter.log[2..], ["10C0", "2101"]);
+}
+
+#[test]
 fn keeps_the_session_alive() {
     let mut session = opened();
     session.tester_present().unwrap();

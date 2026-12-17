@@ -6,7 +6,7 @@ diagally diagnoses Renault and Nissan cars, porting [ddt4all](https://github.com
 (Python/PyQt) to Rust, with a Tauri 2 and Svelte 5 UI. It runs over an ELM327-compatible
 adapter (USB, Bluetooth, WiFi) or a car's Ethernet (DoIP). It has scanned a real car and
 read live data through an ELM327 clone and a Renolink cable (an OBDLink SX copy): see
-`docs/hardware-validation.md`. README still says it hasn't. Licence: GPL-3.0-or-later, as a
+`docs/hardware-validation.md`. Licence: GPL-3.0-or-later, as a
 derivative of ddt4all.
 
 ## Ground rules
@@ -126,7 +126,7 @@ tests must be clean before a commit.
 ## Adapter and car facts learnt on hardware
 
 **ELM327 and clones**
-- They are tried at the last speed that worked, then 38400, 115200, 230400, 57600, 9600,
+- They are tried at the last speed that worked on that port, then 38400, 115200, 230400, 57600, 9600,
   500k, 1M and 2M baud. Each speed gets a quick `ATI` first; only a speed that answers is
   reset with `ATZ`.
 - Clones echo and take raw frames with `AT CAF0`. Until adaptive timing learns an ECU,
@@ -135,8 +135,11 @@ tests must be clean before a commit.
 - CAN is 500 kbit/s on most cars and 250 on some older ones. On a wrong speed the adapter
   answers `CAN ERROR` within about 20 ms, and diagally then tries the other speed.
 
-**STN chips (OBDLink).** Firmware ≥ 4.2 makes the chip do ISO-TP (`STPX`). Below 4.2 it is
-driven as a plain ELM327, as in ddt4all. Neither has run on hardware.
+**STN chips (OBDLink).** Require two matching STI replies with prompts. Only two
+clean question marks identify a plain ELM. Firmware 4.2 and later uses STPX.
+Older STN1110 uses plain framing. Reject other older profiles except the exact
+Renolink chip, firmware and device combination below. Genuine STN hardware
+remains unverified.
 
 **The Renolink cable**, the owner's, is a Chinese copy of the OBDLink SX, not a genuine one:
 `STDI` says "OBDLink SX r4.3.1" and `STI` "STN2120 v2.0.1", a firmware ScanTool never
@@ -146,10 +149,11 @@ Found at 1 Mbaud:
   first.
 - With `AT CAF0` it still adds the length byte when sending, so requests go without one,
   limited to a single frame (7 bytes). Replies come back raw but with frames run together
-  on one line, which `isotp::split` cuts apart.
+  on one line, which `renolink::split` cuts apart.
 - It garbles about 1 command in 10 sent straight after its prompt, so diagally waits
-  20 ms. About 1 in 250 is still garbled. Set-up replies go unchecked, so the ECU's
-  replies can then be misread until the next connection: a scan lost the ABS that way.
+  20 ms. About 1 in 250 was still garbled during testing. Verify setup replies
+  and prompts. A lost prompt requires a fresh link and adapter identification.
+  K-line and monitoring are disabled on this cable.
 - `AT ST` can't make it wait past about 0.5 s, so diagally sends `STPTO 1020`. A
   slow-answering ABS needs that.
 - It doesn't echo even with `ATE1`. `ATZ` takes about 3.8 s, and the first command after

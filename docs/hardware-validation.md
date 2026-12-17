@@ -53,7 +53,7 @@ On a plain ELM327, diagally tells the adapter how many reply frames to expect, w
 
 ### K-line
 
-If the car has an ECU on K-line, scan, then do steps 3, 5 and 7 on that ECU. diagally's K-line connect sequence has never run on hardware, so its logs matter most, especially if it fails.
+K-line is disabled on the Renolink cable. With a supported adapter and a K-line ECU, scan, then do steps 3, 5 and 7 on that ECU. diagally's K-line connect sequence has never run on hardware, so its logs matter most, especially if it fails.
 
 ### Comparing releases
 

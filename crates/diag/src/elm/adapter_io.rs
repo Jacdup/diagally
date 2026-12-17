@@ -15,6 +15,18 @@ impl<T: Transport> Elm<T> {
         Ok(reply)
     }
 
+    pub(crate) fn ensure_sync(&self) -> Result<(), Error> {
+        if self.synchronized {
+            Ok(())
+        } else {
+            Err(Error::Desynchronized)
+        }
+    }
+    fn lose_sync(&mut self) {
+        self.synchronized = false;
+        self.invalidate();
+    }
+
     pub(super) fn invalidate(&mut self) {
         self.bus = Bus::None;
         self.session = None;
@@ -49,7 +61,12 @@ impl<T: Transport> Elm<T> {
     }
 
     pub(super) fn raw(&mut self, command: &str) -> Result<String, Error> {
-        self.raw_within(command, PROMPT_TIMEOUT)
+        self.ensure_sync()?;
+        let reply = self.raw_within(command, PROMPT_TIMEOUT)?;
+        if !reply.trim_end().ends_with('>') {
+            self.lose_sync()
+        }
+        Ok(reply)
     }
 
     // A space interrupts AT MA without starting another command.
@@ -61,7 +78,7 @@ impl<T: Transport> Elm<T> {
         match result {
             Ok(bytes) if bytes.ends_with(b">") => Ok(bytes),
             other => {
-                self.invalidate();
+                self.lose_sync();
                 other?;
                 Err(Error::Configuration("stop monitor".into()))
             }
@@ -87,7 +104,7 @@ impl<T: Transport> Elm<T> {
         let reply = match result {
             Ok(bytes) => bytes,
             Err(e) => {
-                self.invalidate();
+                self.lose_sync();
                 self.mark(&format!("{command} failed: {e}"));
                 return Err(e.into());
             }

@@ -78,6 +78,8 @@ fn error_kind(error: &Error) -> &'static str {
         Error::Configuration(_) => "Configuration",
         Error::Mismatch => "Mismatch",
         Error::PendingTimeout => "PendingTimeout",
+        Error::Desynchronized => "Desynchronized",
+        Error::StpxUnsupported => "StpxUnsupported",
         Error::NotConnected => "NotConnected",
     }
 }

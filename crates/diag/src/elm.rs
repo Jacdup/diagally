@@ -20,10 +20,8 @@ use crate::transport::{self, Link, SerialPort, Tcp, Transport};
 mod adapter_io;
 pub(crate) mod log;
 mod transaction;
-#[cfg(test)]
-use transaction::answers;
-pub(crate) use transaction::validate;
 use transaction::{Reply, select_reply};
+pub(crate) use transaction::{answers, validate};
 mod renolink;
 mod stn;
 pub use log::SessionLog;
@@ -68,6 +66,8 @@ pub enum Error {
     Configuration(String),
     Mismatch,
     PendingTimeout,
+    Desynchronized,
+    StpxUnsupported,
     NotConnected,
 }
 
@@ -83,8 +83,19 @@ impl fmt::Display for Error {
             Self::Configuration(c) => write!(f, "adapter configuration failed at {c}"),
             Self::Mismatch => f.write_str("reply does not match request"),
             Self::PendingTimeout => f.write_str("ECU response pending timed out"),
+            Self::Desynchronized => f.write_str("adapter lost synchronization, reconnect required"),
+            Self::StpxUnsupported => f.write_str("adapter refused STPX"),
             Self::NotConnected => f.write_str("no ECU connected"),
         }
+    }
+}
+
+impl Error {
+    pub fn requires_reconnect(&self) -> bool {
+        matches!(
+            self,
+            Self::Io(_) | Self::Configuration(_) | Self::NotConnected | Self::Desynchronized
+        )
     }
 }
 
@@ -169,6 +180,8 @@ impl Rate {
 
 pub struct Elm<T> {
     transport: T,
+    // Only opening a fresh transport can restore synchronization.
+    synchronized: bool,
     identity: String,
     bus: Bus,
     /// The speed of the car's CAN bus, as far as known.
@@ -337,6 +350,7 @@ impl<T: Transport> Elm<T> {
     fn new(transport: T) -> Self {
         Self {
             transport,
+            synchronized: true,
             identity: String::new(),
             bus: Bus::None,
             car_rate: Rate::Unknown,
@@ -363,7 +377,24 @@ impl<T: Transport> Elm<T> {
     pub fn command(&mut self, line: &str) -> Result<String, Error> {
         self.hold_flow_control(false)?;
         let reply = self.raw(line)?;
-        self.invalidate();
+        let query = line.replace(' ', "").to_ascii_uppercase();
+        if !matches!(
+            query.as_str(),
+            "ATI"
+                | "AT@1"
+                | "AT@2"
+                | "ATDP"
+                | "ATDPN"
+                | "ATRV"
+                | "ATBD"
+                | "ATCS"
+                | "ATAMC"
+                | "STI"
+                | "STDI"
+        ) {
+            self.invalidate();
+        }
+        self.ensure_sync()?;
         Ok(reply_lines(&reply, line).collect::<Vec<_>>().join("\n"))
     }
 
@@ -372,7 +403,9 @@ impl<T: Transport> Elm<T> {
     /// awake. Its reply isn't awaited, and a link that has failed is left be.
     pub fn close(&mut self) {
         self.invalidate();
-        let _ = self.write_command("ATZ");
+        if self.synchronized {
+            let _ = self.write_command("ATZ");
+        }
     }
 
     /// Ends the protocol, as ddt4all does after a scan, so the adapter stops
@@ -534,6 +567,8 @@ impl<T: Transport> Elm<T> {
             let session = self.session.take();
             self.connect_can(&request_id, &response_id, rate)?;
             self.session = session;
+        } else {
+            return Err(Error::NotConnected);
         }
         Ok(())
     }
@@ -630,9 +665,27 @@ impl<T: Transport> Elm<T> {
         }
     }
 
+    fn bus_init(&mut self, command: &str) -> Result<bool, Error> {
+        let text = self.raw(command)?;
+        self.ensure_sync()?;
+        match reply_lines(&text, command).collect::<Vec<_>>().as_slice() {
+            ["BUS INIT: OK" | "BUS INIT: ...OK" | "OK"] => Ok(true),
+            ["BUS INIT: ERROR" | "BUS INIT: ...ERROR" | "NO DATA"] => Ok(false),
+            _ => Err(Error::Configuration(command.into())),
+        }
+    }
+
     /// Talks to the ECU at this K-line address (hex, e.g. "7A") from now on.
     pub fn connect_kline(&mut self, address: &str, init: KLineInit) -> Result<(), Error> {
+        self.ensure_sync()?;
+        if self.is_renolink() {
+            self.invalidate();
+            return Err(Error::Invalid("K-line unavailable on this adapter".into()));
+        }
         let address = hex_argument(address)?;
+        if address.len() != 2 {
+            return Err(Error::Invalid("Invalid K-line address".into()));
+        }
         let bus = Bus::KLine {
             address: address.clone(),
             init,
@@ -640,35 +693,50 @@ impl<T: Transport> Elm<T> {
         if self.bus == bus {
             return Ok(());
         }
-        self.bus = Bus::None;
-
+        self.invalidate();
         self.mark("Init ISO");
-        for command in ["AT WS", "AT E1", "AT S1", "AT L1", "AT D1"] {
-            self.raw(command)?;
+        for command in [
+            "AT WS",
+            "AT E1",
+            "AT S1",
+            "AT L1",
+            "AT D1",
+            &format!("AT SH 81 {address} F1"),
+            "AT SW 96",
+            &format!("AT WM 81 {address} F1 3E"),
+            "AT IB10",
+            "AT ST FF",
+        ] {
+            self.configure(command)?;
         }
-        self.raw(&format!("AT SH 81 {address} F1"))?;
-        // Wake-up message every 3 s keeps the ECU's session open.
-        self.raw("AT SW 96")?;
-        self.raw(&format!("AT WM 81 {address} F1 3E"))?;
-        self.raw("AT IB10")?;
-        self.raw("AT ST FF")?;
         if init == KLineInit::Iso9141 {
-            for command in ["AT SP 3", "AT AT 0", "AT SI", "AT AT 1"] {
-                self.raw(command)?;
+            self.configure("AT SP 3")?;
+        }
+        self.configure("AT AT 0")?;
+        let initialized = match init {
+            KLineInit::Iso9141 => self.bus_init("AT SI")?,
+            KLineInit::Slow => {
+                self.configure("AT SP 4")?;
+                self.bus_init("AT SI")?
             }
-        } else {
-            self.raw("AT AT 0")?;
-            let slow_ok = init == KLineInit::Slow && {
-                self.raw("AT SP 4")?;
-                self.raw("AT SI")?.contains("OK")
-            };
-            if !slow_ok {
-                self.raw("AT SP 5")?;
-                self.raw("AT FI")?;
+            KLineInit::Fast => false,
+        };
+        if !initialized {
+            if init == KLineInit::Iso9141 {
+                return Err(Error::Adapter("BUS INIT failed".into()));
             }
-            self.raw("AT AT 1")?;
-            // StartCommunication; ddt4all doesn't check the reply either.
-            self.raw("81")?;
+            self.configure("AT SP 5")?;
+            if !self.bus_init("AT FI")? {
+                return Err(Error::Adapter("BUS INIT failed".into()));
+            }
+        }
+        self.configure("AT AT 1")?;
+        if init != KLineInit::Iso9141 {
+            let reply = self.kline_request(&[0x81])?;
+            self.ensure_sync()?;
+            if reply.first() != Some(&0xc1) {
+                return Err(Error::Adapter("StartCommunication refused".into()));
+            }
         }
         self.session = None;
         self.bus = bus;
@@ -681,19 +749,31 @@ impl<T: Transport> Elm<T> {
     pub fn start_session(&mut self, request: &[u8]) -> Result<Vec<u8>, Error> {
         self.session = None;
         let reply = self.request(request);
-        if request.first() == Some(&0x10) && self.bus != Bus::None {
-            self.session = Some(request.to_vec())
+        if self.car_rate == Rate::Probing
+            && matches!(self.bus, Bus::Can { rate: None, .. })
+            && is_can_error(&reply)
+        {
+            self.car_rate = Rate::Unknown;
+            self.reconnect_can()?;
+            return reply;
         }
         let look = is_can_error(&reply)
             && self.car_rate == Rate::Unknown
             && request.first() == Some(&0x10)
             && matches!(self.bus, Bus::Can { rate: None, .. })
             && self.looked.is_none_or(|at| at.elapsed() > LOOK_AGAIN);
-        if look {
+        let reply = if look {
             self.find_car_rate(request)
         } else {
             reply
+        };
+        if request.first() == Some(&0x10)
+            && reply.as_ref().is_ok_and(|r| r.first() == Some(&0x50))
+            && self.bus != Bus::None
+        {
+            self.session = Some(request.to_vec());
         }
+        reply
     }
 
     /// No one on the bus heard `request`. Sends it again, as the first may only
@@ -709,7 +789,11 @@ impl<T: Transport> Elm<T> {
         }
         self.car_rate = Rate::Probing;
         let reply = self.reconnect_can().and_then(|()| self.request(request));
-        if self.car_rate == Rate::Probing {
+        // NO DATA after CAN ERROR is evidence of transmission, not of
+        // an ECU at this address. Try the next target at this provisional rate.
+        if self.car_rate == Rate::Probing
+            && !matches!(&reply,Err(Error::Adapter(note)) if note=="NO DATA")
+        {
             self.car_rate = Rate::Unknown;
             if is_can_error(&reply) {
                 self.reconnect_can()?;
@@ -727,6 +811,7 @@ impl<T: Transport> Elm<T> {
             return Err(Error::Frames(isotp::Error::Empty));
         }
 
+        self.ensure_sync()?;
         let payload = if self.mask_fault_reads {
             with_fault_mask(payload)
         } else {
@@ -774,11 +859,17 @@ impl<T: Transport> Elm<T> {
         if self.last_command.elapsed() <= self.keep_alive {
             return Ok(());
         }
-        match self
+        let result = self
             .can_request(&session)
-            .and_then(|reply| self.await_pending(&session, reply))
+            .and_then(|reply| self.await_pending(&session, reply));
+        if !result
+            .as_ref()
+            .is_ok_and(|reply| reply.first() == Some(&0x50))
         {
-            Err(e @ (Error::Io(_) | Error::Configuration(_) | Error::PendingTimeout)) => Err(e),
+            self.session = None;
+        }
+        match result {
+            Err(e) if e.requires_reconnect() || matches!(e, Error::PendingTimeout) => Err(e),
             // Like ddt4all, a failed keep-alive doesn't stop the request.
             _ if self.bus == Bus::None => Err(Error::NotConnected),
             _ => Ok(()),
@@ -788,8 +879,11 @@ impl<T: Transport> Elm<T> {
     fn can_request(&mut self, payload: &[u8]) -> Result<Vec<u8>, Error> {
         if self.stn_isotp() {
             match self.stn_request(payload) {
-                Err(Error::Adapter(message)) if message == "?" && COUNTED.contains(&payload[0]) => {
-                    self.stop_stn_isotp()?
+                Err(Error::StpxUnsupported) if COUNTED.contains(&payload[0]) => {
+                    self.stop_stn_isotp()?;
+                    if !matches!(self.bus, Bus::Can { .. }) || self.flow == Flow::Unknown {
+                        return Err(Error::NotConnected);
+                    }
                 }
                 result => return result,
             }
@@ -999,6 +1093,11 @@ impl<T: Transport> Elm<T> {
         first: &[u8],
         received: &mut Reply,
     ) -> Result<(), Error> {
+        if first.len() != 8 {
+            return Err(Error::Frames(isotp::Error::BadReply(
+                "incomplete first frame",
+            )));
+        }
         let len = first.get(1).map_or(0, |&low| {
             usize::from(first[0] & 0x0F) << 8 | usize::from(low)
         });
@@ -1323,6 +1422,111 @@ mod tests {
     }
 
     #[test]
+    fn never_consumes_a_late_bare_ack_as_setup() {
+        struct LateAck {
+            writes: usize,
+            reads: usize,
+        }
+        impl Transport for LateAck {
+            fn write(&mut self, _: &[u8]) -> io::Result<()> {
+                self.writes += 1;
+                Ok(())
+            }
+            fn read_until(&mut self, _: u8, _: Duration) -> io::Result<Vec<u8>> {
+                self.reads += 1;
+                if self.reads == 1 {
+                    Ok(vec![])
+                } else {
+                    Ok(b"OK\r>".to_vec())
+                }
+            }
+        }
+        for (flow, hold) in [(Flow::Auto, true), (Flow::Counted, false)] {
+            let mut adapter = Elm::new(LateAck {
+                writes: 0,
+                reads: 0,
+            });
+            adapter.bus = can();
+            adapter.flow = flow;
+            assert!(adapter.hold_flow_control(hold).is_err());
+            assert!(matches!(
+                adapter.connect_can("745", "765", None),
+                Err(Error::Desynchronized)
+            ));
+            assert!(matches!(adapter.command("ATI"), Err(Error::Desynchronized)));
+            assert_eq!((adapter.transport.writes, adapter.transport.reads), (1, 1));
+        }
+    }
+
+    #[test]
+    fn missing_prompt_during_speed_probe_requires_reopening() {
+        let mut script = vec![says("021003", &["CAN ERROR"]); 2];
+        script.extend(can_setup("AT SP 8"));
+        script.push(("021003\r".into(), String::new()));
+        let mut adapter = elm(script, at_the_cars_speed());
+        assert!(adapter.start_session(&[0x10, 3]).is_err());
+        assert_eq!(adapter.car_rate, Rate::Unknown);
+        assert!(matches!(
+            adapter.connect_can("745", "765", None),
+            Err(Error::Desynchronized)
+        ));
+        adapter.transport.assert_finished();
+    }
+
+    #[test]
+    fn tries_the_next_target_at_the_provisional_speed() {
+        let mut script = vec![says("021003", &["CAN ERROR"]); 2];
+        script.extend(can_setup("AT SP 8"));
+        script.push(says("021003", &["NO DATA"]));
+        script.extend(can_setup("AT SP 8").into_iter().map(|(cmd, reply)| {
+            (
+                cmd.replace("745", "746").replace("765", "766"),
+                reply.replace("745", "746").replace("765", "766"),
+            )
+        }));
+        script.push(says("021003", &["025003"]));
+        let mut adapter = elm(script, at_the_cars_speed());
+        assert!(adapter.start_session(&[0x10, 3]).is_err());
+        assert_eq!(adapter.car_rate, Rate::Probing);
+        adapter.connect_can("746", "766", None).unwrap();
+        adapter.start_session(&[0x10, 3]).unwrap();
+        assert_eq!(adapter.car_rate, Rate::Confirmed(CanBitRate::Kbps250));
+        adapter.transport.assert_finished();
+    }
+
+    #[test]
+    fn does_not_keep_an_unaccepted_session_alive() {
+        for response in ["037F1078", "037F1012", "025001"] {
+            let mut adapter = elm(
+                vec![says("021003", &[response]), says("022101", &["026101"])],
+                can(),
+            );
+            adapter.pending_timeout = Duration::ZERO;
+            let _ = adapter.start_session(&[0x10, 3]);
+            assert!(adapter.session.is_none());
+            adapter.keep_alive = Duration::ZERO;
+            adapter.request(&[0x21, 1]).unwrap();
+            adapter.transport.assert_finished();
+        }
+    }
+
+    #[test]
+    fn rejects_a_long_stpx_read_without_sending_any_frames() {
+        let mut adapter = obdlink(vec![says("STPX L:300,R:1", &["?"])], can());
+        let request = vec![0x22; 300];
+        assert!(matches!(
+            adapter.request(&request),
+            Err(Error::Configuration(_))
+        ));
+        assert!(matches!(adapter.reconnect_can(), Err(Error::NotConnected)));
+        assert!(matches!(
+            adapter.request(&request),
+            Err(Error::NotConnected)
+        ));
+        adapter.transport.assert_finished();
+    }
+
+    #[test]
     fn every_can_setting_must_be_acknowledged() {
         let setup = can_setup("AT SP 6");
         for index in 0..setup.len() {
@@ -1336,7 +1540,7 @@ mod tests {
                 ));
                 assert!(matches!(
                     adapter.request(&[0x21, 1]),
-                    Err(Error::NotConnected)
+                    Err(Error::NotConnected | Error::Desynchronized)
                 ));
                 adapter.transport.assert_finished();
             }
@@ -1369,7 +1573,7 @@ mod tests {
             (Flow::Auto, true, "AT CFC0"),
             (Flow::Counted, false, "AT CFC1"),
         ] {
-            for bad in ["?\r>", "OK"] {
+            for bad in ["?\r>", "garbled\r>"] {
                 let mut script = vec![(format!("{command}\r"), bad.into())];
                 script.extend(can_setup("AT SP 6"));
                 script.push(says("022101", &["026101"]));
@@ -1407,7 +1611,7 @@ mod tests {
 
     #[test]
     fn discards_an_inconclusive_probe() {
-        for bad in ["", "RX ERROR\r>", "026102\r>"] {
+        for bad in ["RX ERROR\r>", "026102\r>"] {
             let mut script = vec![says("021003", &["CAN ERROR"]); 2];
             script.extend(can_setup("AT SP 8"));
             script.push(("021003\r".into(), bad.into()));
@@ -1493,7 +1697,7 @@ mod tests {
         assert!(adapter.request(&bytes("2EF19041424344454647")).is_err());
         assert!(matches!(
             adapter.request(&[0x21, 1]),
-            Err(Error::NotConnected)
+            Err(Error::Desynchronized)
         ));
         adapter.transport.assert_finished();
     }
@@ -2369,6 +2573,51 @@ mod tests {
     }
 
     #[test]
+    fn macros_can_query_the_adapter_between_reads_but_must_reinit_after_changes() {
+        use crate::macros::{self, Console, Definitions};
+        struct Output;
+        impl Console for Output {
+            fn print(&mut self, _: &str) {}
+            fn take_key(&mut self, _: &str) -> bool {
+                false
+            }
+            fn stopped(&self) -> bool {
+                false
+            }
+        }
+        let mut script = can_setup("AT SP 6");
+        script.extend([
+            says("022101", &["026101"]),
+            says("ATI", &["ELM327 v1.5"]),
+            says("022101", &["026101"]),
+            ok("AT SH 746"),
+        ]);
+        let mut adapter = elm(script, Bus::None);
+        let lines = [
+            "$addr = 26",
+            "can500",
+            "2101",
+            "ATI",
+            "2101",
+            "AT SH 746",
+            "2101",
+            "ATI",
+        ]
+        .map(String::from);
+        assert!(matches!(
+            macros::run(&mut adapter, &Definitions::default(), &lines, &mut Output),
+            Err(macros::Error::Adapter(Error::NotConnected))
+        ));
+        adapter.transport.assert_finished();
+        let mut adapter = elm(vec![says("AT WS", &["?"])], Bus::None);
+        assert!(matches!(
+            macros::run(&mut adapter, &Definitions::default(), &lines, &mut Output),
+            Err(macros::Error::Adapter(Error::Configuration(_)))
+        ));
+        adapter.transport.assert_finished();
+    }
+
+    #[test]
     fn a_command_line_finds_flow_control_on() {
         let script = vec![
             ok("AT CFC0"),
@@ -2470,6 +2719,28 @@ mod tests {
     }
 
     #[test]
+    fn an_open_session_recovers_the_target_on_a_fresh_link() {
+        use crate::{
+            db::EcuFile,
+            session::{Error as SessionError, Session},
+        };
+        let file=EcuFile::from_json(br#"{"ecuname":"Example","obd":{"protocol":"CAN","send_id":"745","recv_id":"765","funcaddr":"26"},"requests":[],"devices":[],"data":{}}"#).unwrap();
+        let mut script = can_setup("AT SP 6");
+        script.push(says("0210C0", &["0250C0"]));
+        let mut lost = script.clone();
+        lost.push(("022101\r".into(), "026101\r".into()));
+        let mut session = Session::new(elm(lost, Bus::None));
+        session.open(file).unwrap();
+        assert!(matches!(
+            session.send_command(&[0x21, 1]),
+            Err(SessionError::Adapter(Error::Desynchronized))
+        ));
+        script.push(says("022101", &["036101AA"]));
+        let mut resumed = session.release_adapter()(elm(script, Bus::None)).unwrap();
+        assert_eq!(resumed.send_command(&[0x21, 1]).unwrap(), [0x61, 1, 0xaa]);
+    }
+
+    #[test]
     fn keeps_the_session_alive() {
         let script = vec![
             says("0210C0", &["0250C0"]),
@@ -2517,6 +2788,36 @@ mod tests {
         ])
     }
 
+    #[test]
+    fn never_starts_kline_after_failed_setup() {
+        let mut setup = kline_setup();
+        setup.extend(oks(&["AT AT 0", "AT SP 5"]));
+        for i in 0..setup.len() {
+            let mut script = setup[..=i].to_vec();
+            script[i].1 = "?\r>".into();
+            let mut adapter = elm(script, can());
+            assert!(matches!(
+                adapter.connect_kline("7A", KLineInit::Fast),
+                Err(Error::Configuration(_))
+            ));
+            assert!(matches!(
+                adapter.request(&[0x21, 1]),
+                Err(Error::NotConnected)
+            ));
+            adapter.transport.assert_finished();
+        }
+        for (reply, configuration) in [("BUS INIT: ...ERROR", false), ("NOT OK", true)] {
+            let mut script = setup.clone();
+            script.push(says("AT FI", &[reply]));
+            let mut adapter = elm(script, Bus::None);
+            let error = adapter.connect_kline("7A", KLineInit::Fast).unwrap_err();
+            assert_eq!(error.requires_reconnect(), configuration);
+            adapter.transport.assert_finished();
+        }
+        let mut clone = renolink(vec![], can());
+        assert!(clone.connect_kline("7A", KLineInit::Slow).is_err());
+        assert_eq!(clone.bus, Bus::None);
+    }
     #[test]
     fn connects_to_kline_ecu_with_fast_init() {
         let mut script = kline_setup();
