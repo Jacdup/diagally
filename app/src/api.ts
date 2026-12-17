@@ -200,7 +200,7 @@ export type ClearResult = {
   reason: string | null;
 };
 export type ObdFaults = {
-  lamp: boolean | null;
+  readiness: Readiness[];
   codes: ObdCode[];
   targets: string[];
   confirmation: string;
@@ -212,7 +212,7 @@ export type ObdFaults = {
 };
 export type Readiness = {
   ecu: string;
-  lamp: boolean;
+  lamp: boolean | null;
   monitors: { name: string; ready: boolean }[];
 };
 
@@ -314,7 +314,7 @@ export const api = {
   obdRead: (pids: number[]) => invoke<ObdReading>("obd_read", { pids, day: today() }),
   /** The days recorded, by date (YYYY-MM-DD). */
   history: () => invoke<Record<string, Day>>("history"),
-  obdReadiness: () => invoke<Readiness>("obd_readiness"),
+  obdReadiness: () => invoke<Readiness[]>("obd_readiness"),
   obdFaults: () => invoke<ObdFaults>("obd_faults"),
   /** The faults of an ECU the last scan found, as its definition decodes them. */
   readEcuFaults: (address: string, bus: Card["bus"]) => invoke<Fault[]>("read_ecu_faults", { address, bus }),

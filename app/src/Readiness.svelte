@@ -3,7 +3,7 @@
   import { api, type Readiness } from "./api";
   import { s } from "./strings";
 
-  let faults = $state.raw<Readiness | null>(null);
+  let faults = $state.raw<Readiness[] | null>(null);
   /** Why it couldn't be read, which mustn't pass for no self-tests. */
   let failed = $state("");
   let busy = $state(true);
@@ -30,19 +30,21 @@
     <button onclick={read} disabled={busy}>{s.obd.refresh}</button>
   </div>
   {#if faults}
-    <p>{s.obd.ecu(faults.ecu)} / {faults.lamp ? s.obd.lampOn : s.obd.lampOff}</p>
-    {#if faults.monitors.length}
-      <ul class="monitors">
-        {#each faults.monitors as monitor (monitor.name)}
-          <li>
-            {s.obd.monitors[monitor.name] ?? monitor.name}
-            <span class="tag {monitor.ready ? 'ok' : 'warn'}">{monitor.ready ? s.obd.ready : s.obd.notReady}</span>
-          </li>
-        {/each}
-      </ul>
-    {:else}
-      <p>{s.obd.noMonitors}</p>
-    {/if}
+    {#each faults as row (row.ecu)}
+      <h3>{s.obd.ecu(row.ecu)} / {row.lamp === null ? s.obd.unavailable : row.lamp ? s.obd.lampOn : s.obd.lampOff}</h3>
+      {#if row.monitors.length}
+        <ul class="monitors">
+          {#each row.monitors as monitor (monitor.name)}
+            <li>
+              {s.obd.monitors[monitor.name] ?? monitor.name}
+              <span class="tag {monitor.ready ? 'ok' : 'warn'}">{monitor.ready ? s.obd.ready : s.obd.notReady}</span>
+            </li>
+          {/each}
+        </ul>
+      {:else if row.lamp !== null}
+        <p>{s.obd.noMonitors}</p>
+      {/if}
+    {/each}
   {:else if busy}
     <p class="muted" role="status">{s.obd.reading}</p>
   {:else}

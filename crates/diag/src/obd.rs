@@ -516,14 +516,14 @@ pub struct Service {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Readiness {
-    pub lamp: bool,
+    pub lamp: Option<bool>,
     pub monitors: Vec<Monitor>,
     pub ecu: &'static str,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Faults {
-    pub lamp: Option<bool>,
+    pub readiness: Vec<Readiness>,
     pub codes: Vec<Code>,
     pub services: Vec<Service>,
     pub targets: Vec<&'static str>,
@@ -582,34 +582,36 @@ const COMPRESSION: [&str; 8] = [
 pub(crate) fn readiness<A: Adapter + ?Sized>(
     adapter: &mut A,
     link: &Link,
-) -> Result<Readiness, elm::Error> {
-    for ecu in std::iter::once(&link.source).chain(link.ecus.iter().filter(|e| **e != link.source))
-    {
+) -> Result<Vec<Readiness>, elm::Error> {
+    let mut rows = vec![];
+    for &ecu in link.ecus {
         let Some(profile) = link.profiles.get(ecu.request_id) else {
             continue;
+        };
+        let mut row = Readiness {
+            ecu: ecu.request_id,
+            lamp: None,
+            monitors: vec![],
         };
         for uds in [false, true] {
             if !profile.pids[usize::from(uds)].contains(&MONITOR_STATUS) {
                 continue;
             }
-            reach(adapter, link.rate, *ecu)?;
+            reach(adapter, link.rate, ecu)?;
             match ask(adapter, uds, MONITOR_STATUS) {
                 Ok(data) => {
-                    let [a, b, c, d] = data[..] else {
-                        return Err(unexpected(&data));
-                    };
-                    return Ok(Readiness {
-                        lamp: a & 0x80 != 0,
-                        monitors: monitors(b, c, d),
-                        ecu: ecu.request_id,
-                    });
+                    let [a, b, c, d] = data[..] else { continue };
+                    row.lamp = Some(a & 0x80 != 0);
+                    row.monitors = monitors(b, c, d);
+                    break;
                 }
-                Err(e) if unavailable(&e) => continue,
-                Err(e) => return Err(e),
+                Err(e) if e.requires_reconnect() => return Err(e),
+                Err(_) => continue,
             }
         }
+        rows.push(row);
     }
-    Err(elm::Error::UnsupportedService)
+    Ok(rows)
 }
 
 fn availability(error: elm::Error) -> Result<Availability, elm::Error> {
@@ -630,13 +632,8 @@ pub(crate) fn faults<A: Adapter + ?Sized>(
     adapter: &mut A,
     link: &mut Link,
 ) -> Result<Faults, elm::Error> {
-    let lamp = match readiness(adapter, link) {
-        Ok(r) => Some(r.lamp),
-        Err(e) if e.requires_reconnect() => return Err(e),
-        Err(_) => None,
-    };
     let mut report = Faults {
-        lamp,
+        readiness: vec![],
         codes: vec![],
         services: vec![],
         targets: vec![],
@@ -708,6 +705,7 @@ pub(crate) fn faults<A: Adapter + ?Sized>(
             link.profiles.entry(id).or_default().services.extend(states);
         }
     }
+    report.readiness = readiness(adapter, link)?;
     Ok(report)
 }
 
@@ -1107,7 +1105,7 @@ mod tests {
         let report = session.obd_faults().unwrap();
         assert_eq!(report.targets, ["7E3"]);
         assert_eq!(report.codes[0].code, "P0420");
-        assert!(session.readiness().is_err());
+        assert_eq!(session.readiness().unwrap()[0].lamp, None);
         assert!(session.obd_pids().unwrap().is_empty());
         assert!(session.obd_read(&[13]).is_err());
     }
@@ -1192,6 +1190,26 @@ mod tests {
     }
 
     #[test]
+    fn reports_opposite_lamps_and_monitor_states_by_ecu() {
+        let mut car = Car::on(
+            ENGINE,
+            &[("0100", "410080000000"), ("0101", "410100010000")],
+        )
+        .with("7E1", &[("0100", "410080000000"), ("0101", "410180110000")]);
+        let mut link = connect(&mut car, None).unwrap();
+        let rows = faults(&mut car, &mut link).unwrap().readiness;
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            (rows[0].ecu, rows[0].lamp, rows[0].monitors[0].ready),
+            ("7E0", Some(false), true)
+        );
+        assert_eq!(
+            (rows[1].ecu, rows[1].lamp, rows[1].monitors[0].ready),
+            ("7E1", Some(true), false)
+        );
+    }
+
+    #[test]
     fn finds_a_non_engine_responder() {
         let mut car = Car::on((ENGINE.0, "7E1"), &[("0100", "410000180000")]);
         assert_eq!(connect(&mut car, None).unwrap().source, ELEVEN_BIT[1]);
@@ -1212,7 +1230,7 @@ mod tests {
         let mut car = Car::on(ENGINE, &engine).with("7E1", &gearbox);
         let mut link = link(&[1]);
         let report = faults(&mut car, &mut link).unwrap();
-        assert_eq!(report.lamp, Some(true));
+        assert_eq!(report.readiness[0].lamp, Some(true));
         assert_eq!(report.targets, ["7E0", "7E1"]);
         assert_eq!(report.codes.len(), 2);
         assert!(report.codes[0].stored && report.codes[0].permanent);
@@ -1222,7 +1240,7 @@ mod tests {
                 && s.service == PERMANENT
                 && s.status == Availability::Silent)
         );
-        let monitors = readiness(&mut car, &link).unwrap().monitors;
+        let monitors = readiness(&mut car, &link).unwrap().remove(0).monitors;
         assert_eq!(
             monitors
                 .iter()
@@ -1331,7 +1349,7 @@ mod tests {
         let mut link = connect(&mut car, None).unwrap();
         assert_eq!(read(&mut car, &mut link, &[13]).unwrap()[&13], 50.0);
         let report = faults(&mut car, &mut link).unwrap();
-        assert_eq!(report.lamp, None);
+        assert!(report.readiness.iter().all(|row| row.lamp.is_none()));
         assert_eq!(report.targets, ["7E0"]);
         assert_eq!(
             report

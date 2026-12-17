@@ -661,7 +661,7 @@ mod tests {
                 .collect()
         };
         let before = obd::faults(&mut simulator, &mut link).unwrap();
-        assert_eq!(before.lamp, Some(true));
+        assert_eq!(before.readiness[0].lamp, Some(true));
         assert_eq!(before.targets, [OBD_ENGINE, OBD_GEARBOX]);
         assert_eq!(
             codes(&before),
@@ -671,23 +671,21 @@ mod tests {
             ]
         );
         assert!(
-            obd::readiness(&mut simulator, &link)
-                .unwrap()
+            obd::readiness(&mut simulator, &link).unwrap()[0]
                 .monitors
                 .iter()
                 .all(|monitor| monitor.ready)
         );
         assert!(!obd::clear(&mut simulator, &link, &before.targets).1);
         let after = obd::faults(&mut simulator, &mut link).unwrap();
-        assert_eq!(after.lamp, Some(false));
+        assert_eq!(after.readiness[0].lamp, Some(false));
         assert_eq!(
             codes(&after),
             [("P0420".to_owned(), OBD_ENGINE, [false, false, true])],
             "a permanent code stays until its test passes"
         );
         assert!(
-            obd::readiness(&mut simulator, &link)
-                .unwrap()
+            obd::readiness(&mut simulator, &link).unwrap()[0]
                 .monitors
                 .iter()
                 .any(|monitor| !monitor.ready)

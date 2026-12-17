@@ -75,7 +75,7 @@ impl<A: Adapter> Session<A> {
                 .filter(|d| *d < Duration::from_secs(5)),
         ))
     }
-    pub fn readiness(&mut self) -> Result<obd::Readiness, Error> {
+    pub fn readiness(&mut self) -> Result<Vec<obd::Readiness>, Error> {
         self.with_obd(|a, l| obd::readiness(a, l))
     }
     pub fn obd_faults(&mut self) -> Result<obd::Faults, Error> {

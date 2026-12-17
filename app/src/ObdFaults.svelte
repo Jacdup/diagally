@@ -57,11 +57,11 @@
 
 <section class="panel">
   <div class="toolbar">
-    {#if faults && faults.lamp !== null}
-      <span class="tag {faults.lamp ? 'fail' : 'ok'}">{faults.lamp ? s.obd.lampOn : s.obd.lampOff}</span>
-    {:else if faults}
-      {s.obd.unavailable}
-    {/if}
+    {#each faults?.readiness ?? [] as row (row.ecu)}
+      <span class="tag" class:fail={row.lamp === true} class:ok={row.lamp === false}>
+        {s.obd.ecu(row.ecu)} {row.lamp === null ? s.obd.unavailable : row.lamp ? s.obd.lampOn : s.obd.lampOff}
+      </span>
+    {/each}
     <span class="grow"></span>
     <button onclick={read} disabled={busy}>{s.obd.refresh}</button>
     <button

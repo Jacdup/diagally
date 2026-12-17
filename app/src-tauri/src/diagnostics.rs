@@ -55,7 +55,7 @@ pub async fn obd_faults(app: AppHandle) -> Result<obd::Faults> {
 }
 
 #[tauri::command]
-pub async fn obd_readiness(app: AppHandle) -> Result<obd::Readiness> {
+pub async fn obd_readiness(app: AppHandle) -> Result<Vec<obd::Readiness>> {
     work(app, |state, app| {
         on_session(state, app, Job::ReadOnly, Session::readiness)
     })
