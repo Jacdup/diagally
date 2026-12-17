@@ -210,7 +210,7 @@ pub(crate) fn discover<A: Adapter + ?Sized>(
     fixed: Option<CanBitRate>,
     include_faults: bool,
 ) -> Result<(Link, Option<Faults>), elm::Error> {
-    let known = adapter.obd_rate()?.or(fixed);
+    let mut known = adapter.obd_rate()?.or(fixed);
     let mut rejected = None;
     for (rate, ecus) in BUSES {
         if known.is_some_and(|r| r != rate) || rejected == Some(rate) {
@@ -231,7 +231,7 @@ pub(crate) fn discover<A: Adapter + ?Sized>(
                         profile.pids[usize::from(uds)] = ids;
                     }
                     Err(elm::Error::UnsupportedService) => {
-                        responded = true;
+                        known = Some(rate);
                         adapter.confirm_obd_rate(rate);
                     }
                     Err(e) if unavailable(&e) => continue,
@@ -298,10 +298,20 @@ pub(crate) fn discover<A: Adapter + ?Sized>(
                     Availability::Available | Availability::Unsupported
                 )
             }) {
+                known = Some(rate);
                 adapter.confirm_obd_rate(rate);
+            }
+            if report
+                .services
+                .iter()
+                .any(|s| s.status == Availability::Available)
+            {
                 return Ok((link, Some(report)));
             }
         }
+    }
+    if known.is_some() && fixed.is_none() {
+        return Err(elm::Error::UnsupportedService);
     }
     Err(elm::Error::Invalid(
         "No OBD response. Check the ignition and connection.".into(),
@@ -1098,6 +1108,17 @@ mod tests {
         assert!(session.readiness().is_err());
         assert!(session.obd_pids().unwrap().is_empty());
         assert!(session.obd_read(&[13]).is_err());
+    }
+
+    #[test]
+    fn requires_positive_evidence_before_selecting_an_address_format() {
+        let mut car = Car::on(ENGINE, &[("22F400", "7F2231"), ("03", "7F0311")])
+            .with("18DA10F1", &[("0100", "410000180000")]);
+        let (link, _) = discover(&mut car, None, true).unwrap();
+        assert_eq!(link.source.request_id, "18DA10F1");
+        let mut negative = Car::on(ENGINE, &[("0100", "7F0111"), ("03", "7F0311")]);
+        assert!(discover(&mut negative, None, true).is_err());
+        assert!(!negative.log.iter().any(|line| line.contains("Kbps250")));
     }
 
     #[test]
