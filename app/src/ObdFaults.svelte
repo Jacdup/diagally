@@ -1,6 +1,7 @@
 <script lang="ts">
+  import { operations } from "./operations";
   import { onMount } from "svelte";
-  import { api, type ObdFaults } from "./api";
+  import { api, type ClearResult, type ObdFaults } from "./api";
   import { confirm, report } from "./notice.svelte";
   import { meanings, type CodeInfo } from "./obdCodes";
   import { s } from "./strings";
@@ -14,12 +15,17 @@
   /** The standard codes' meanings, once loaded. */
   let meaning = $state.raw<Record<string, CodeInfo>>({});
 
+  let results = $state.raw<ClearResult[]>([]);
+  const conventional = $derived(faults?.codes.filter((c) => c.uds_status === null) ?? []);
+  const enhanced = $derived(faults?.codes.filter((c) => c.uds_status !== null) ?? []);
+  const hex = (n: number) => n.toString(16).toUpperCase().padStart(2, "0");
   const kinds = ["stored", "pending", "permanent"] as const;
 
   async function read() {
     busy = true;
     try {
       faults = await api.obdFaults();
+      if (faults.codes.some((c) => c.uds_status === null)) meanings().then((all) => (meaning = all), report);
       failed = "";
     } catch (error) {
       faults = null;
@@ -30,42 +36,72 @@
   }
 
   async function clear() {
-    if (!(await confirm(s.obd.confirmClear, s.obd.clear))) return;
+    if (!faults?.targets.length || busy) return;
+    const preview = faults;
     busy = true;
     try {
-      await api.clearObdFaults();
+      if (!(await confirm([s.obd.confirmClear, preview.targets.join(", ")].join(" "), s.obd.clear))) return;
+      results = [];
+      faults = null;
+      results = await api.clearObdFaults(preview.confirmation);
+      await read();
     } catch (error) {
-      report(error);
+      failed = String(error);
+    } finally {
+      busy = false;
     }
-    await read();
   }
 
-  onMount(() => {
-    read();
-    meanings().then((all) => (meaning = all), report);
-  });
+  onMount(read);
 </script>
 
 <section class="panel">
   <div class="toolbar">
-    {#if faults}
+    {#if faults && faults.lamp !== null}
       <span class="tag {faults.lamp ? 'fail' : 'ok'}">{faults.lamp ? s.obd.lampOn : s.obd.lampOff}</span>
+    {:else if faults}
+      {s.obd.unavailable}
     {/if}
     <span class="grow"></span>
     <button onclick={read} disabled={busy}>{s.obd.refresh}</button>
     <button
       class="danger"
-      onclick={clear}
-      disabled={busy || !expert || !faults}
+      onclick={() => operations.run(clear).catch(report)}
+      disabled={busy || !expert || !faults?.targets.length}
       title={expert ? undefined : s.obd.expertToClear}
     >
       {s.obd.clear}
     </button>
   </div>
+  {#if results.length}
+    <h3>{s.obd.results}</h3>
+    {#each results as result}
+      <p class:problem={result.outcome !== "Cleared"}>
+        {s.obd.ecu(result.ecu)} {s.obd.outcomes[result.outcome]} {result.reason ?? ""}
+      </p>
+    {/each}
+  {/if}
   {#if faults}
-    {#if faults.codes.length}
+    <p class="muted small">{s.obd.scope}</p>
+    <details open>
+      <summary>{s.obd.coverage}</summary>
+      {#each faults.services as item}
+        <div class="small" class:problem={item.status !== "Available"}>
+          {s.obd.ecu(item.ecu)} / {hex(item.service)} {s.obd.availability[item.status]}
+        </div>
+      {/each}
+    </details>
+    {#if faults.services.some((item) => item.service === 25 && item.status === "Available")}
+      <h3>{s.obd.enhanced}</h3>
+      <p>{s.obd.enhancedScope}</p>
+      {#each enhanced as code}
+        <p>{s.obd.ecu(code.ecu)} <strong>{code.code}</strong> {s.obd.status} {hex(code.uds_status!)}</p>
+      {/each}
+    {/if}
+    {#if conventional.length}
+      <h3>{s.obd.emissions}</h3>
       <ul class="fault-rows">
-        {#each faults.codes as code (`${code.ecu} ${code.code}`)}
+        {#each conventional as code (`${code.ecu} ${code.code}`)}
           {@const info = meaning[code.code]}
           {#snippet row()}
             <strong class="code">{code.code}</strong>
@@ -103,7 +139,7 @@
           </li>
         {/each}
       </ul>
-    {:else}
+    {:else if faults.services.some((item) => item.service !== 25 && item.status === "Available")}
       <p>{s.obd.none}</p>
     {/if}
   {:else if busy}

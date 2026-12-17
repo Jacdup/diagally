@@ -180,7 +180,7 @@ Found at 1 Mbaud:
   serial port, so close your instance or disconnect it when done.
 - Before testing against the owner's setup:
   - Back up `settings.json`, `cars.json`, `history.json` and the logs, and restore them
-    afterwards. Demo's drive adds to `history.json` while Dashboards is open.
+    afterwards. Demo drives stay in memory and are discarded on exit.
   - Don't kill processes you didn't start: the owner often runs their own
     `npm run release`.
 

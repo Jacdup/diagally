@@ -47,6 +47,14 @@ pub(crate) const TRANSFERS: [u8; 4] = [0x34, 0x35, 0x36, 0x37];
 /// What a session needs from an adapter: `Elm` provides it; tests and a
 /// simulator can stand in.
 pub trait Adapter {
+    /// Only transports with physical OBD CAN addressing may opt in.
+    fn obd_rate(&self) -> Result<Option<CanBitRate>, elm::Error> {
+        Err(elm::Error::Invalid(
+            "OBD requires a CAN adapter. Ethernet is unsupported.".into(),
+        ))
+    }
+    fn confirm_obd_rate(&mut self, _rate: CanBitRate) {}
+
     /// Reaches the CAN ECU at diagnostic address `address` (hex), which takes
     /// requests on CAN ID `request_id` and answers on `response_id` (hex, 11- or
     /// 29-bit) at `rate`, or at the car's own speed if `None`. Over Ethernet, the
@@ -99,6 +107,13 @@ pub trait Adapter {
 }
 
 impl<T: Transport> Adapter for Elm<T> {
+    fn obd_rate(&self) -> Result<Option<CanBitRate>, elm::Error> {
+        Ok(self.known_rate())
+    }
+    fn confirm_obd_rate(&mut self, rate: CanBitRate) {
+        self.confirm_rate(rate)
+    }
+
     fn connect_can(
         &mut self,
         _address: &str,
@@ -149,6 +164,13 @@ impl<T: Transport> Adapter for Elm<T> {
 
 /// So an app can pick the adapter at run time.
 impl<A: Adapter + ?Sized> Adapter for Box<A> {
+    fn obd_rate(&self) -> Result<Option<CanBitRate>, elm::Error> {
+        (**self).obd_rate()
+    }
+    fn confirm_obd_rate(&mut self, rate: CanBitRate) {
+        (**self).confirm_obd_rate(rate)
+    }
+
     fn connect_can(
         &mut self,
         address: &str,
@@ -369,7 +391,9 @@ struct OpenEcu {
     connected: bool,
 }
 
+mod connection;
 pub struct Session<A> {
+    connection: connection::Connection,
     adapter: A,
     /// Allows requests that can change the ECU: writes, routines, resets.
     pub expert: bool,
@@ -381,6 +405,7 @@ impl<A: Adapter> Session<A> {
     pub fn new(adapter: A) -> Self {
         Self {
             adapter,
+            connection: Default::default(),
             expert: false,
             ecu: None,
             screen_log: None,
@@ -410,6 +435,7 @@ impl<A: Adapter> Session<A> {
             expert,
             ecu,
             screen_log,
+            ..
         } = self;
         drop(adapter);
         move |adapter| {
@@ -418,6 +444,7 @@ impl<A: Adapter> Session<A> {
                 expert,
                 ecu,
                 screen_log,
+                connection: Default::default(),
             };
             session.reconnect_target()?;
             Ok(session)
@@ -428,6 +455,7 @@ impl<A: Adapter> Session<A> {
     /// unplugged: reconnects to the open ECU, whose session is entered again on
     /// the next request.
     pub fn replace_adapter(&mut self, adapter: A) -> Result<(), Error> {
+        self.connection = Default::default();
         self.adapter = adapter;
         self.reconnect_target()
     }
@@ -461,10 +489,8 @@ impl<A: Adapter> Session<A> {
     pub fn aside<T>(&mut self, job: impl FnOnce(&mut Self) -> T) -> T {
         let open = self.ecu.take();
         let done = job(self);
-        if open.is_some() {
-            self.ecu = open;
-            self.forget_target();
-        }
+        self.ecu = open;
+        self.forget_target();
         done
     }
 
@@ -489,6 +515,7 @@ impl<A: Adapter> Session<A> {
         mut progress: impl FnMut(usize, usize, Option<&Found>),
     ) -> Result<Vec<Found>, Error> {
         self.ecu = None;
+        self.connection.scanned.clear();
         let targets = scan_targets(db, project);
         let mut found = Vec::new();
         for (done, (bus, address)) in targets.iter().enumerate() {
@@ -512,6 +539,7 @@ impl<A: Adapter> Session<A> {
             found.extend(ecu);
         }
         self.adapter.close_protocol();
+        self.connection.scanned = found.clone();
         Ok(found)
     }
 

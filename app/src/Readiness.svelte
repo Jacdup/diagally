@@ -1,9 +1,9 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { api, type ObdFaults } from "./api";
+  import { api, type Readiness } from "./api";
   import { s } from "./strings";
 
-  let faults = $state.raw<ObdFaults | null>(null);
+  let faults = $state.raw<Readiness | null>(null);
   /** Why it couldn't be read, which mustn't pass for no self-tests. */
   let failed = $state("");
   let busy = $state(true);
@@ -11,7 +11,7 @@
   async function read() {
     busy = true;
     try {
-      faults = await api.obdFaults();
+      faults = await api.obdReadiness();
       failed = "";
     } catch (error) {
       faults = null;
@@ -30,6 +30,7 @@
     <button onclick={read} disabled={busy}>{s.obd.refresh}</button>
   </div>
   {#if faults}
+    <p>{s.obd.ecu(faults.ecu)} / {faults.lamp ? s.obd.lampOn : s.obd.lampOff}</p>
     {#if faults.monitors.length}
       <ul class="monitors">
         {#each faults.monitors as monitor (monitor.name)}

@@ -22,7 +22,7 @@ test("leaves metric, and units both share, as they are", () => {
   assert.deepEqual(convert(62, "%", "imperial"), [62, "%"]);
 });
 
-const day = { distance_km: 100, fuel_l: 6, driving_s: 7200, engine_s: 7500, max_speed_kmh: 130 };
+const day = { speed_s: 7500, sampled_s: 7500, fuel_s: 7500, estimated_s: 0, distance_km: 100, fuel_l: 6, driving_s: 7200, engine_s: 7500, max_speed_kmh: 130 };
 
 test("sums a day up in metric", () => {
   const metric = summary(day, "metric");
@@ -46,4 +46,12 @@ test("tells no economy or average speed it can't work out", () => {
   const parked = summary({ ...day, distance_km: 0, driving_s: 0 }, "metric");
   assert.equal(parked.average, null);
   assert.equal(parked.economy, null);
+});
+
+test("partial and legacy measurements cannot imply full-trip economy", () => {
+  for (const change of [{ fuel_s: 3000 }, { speed_s: 0 }, { sampled_s: 0 }]) {
+    const result = summary({ ...day, ...change }, "imperial");
+    assert.equal(result.complete, false);
+    assert.equal(result.economy, null);
+  }
 });

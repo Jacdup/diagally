@@ -20,7 +20,7 @@ use std::io::BufWriter;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use diag::db::{Addressing, AutoIdent, Database, EcuFile, Fault, Layout, Match, Protocol};
 use diag::doip::{self, Doip};
@@ -108,7 +108,6 @@ struct State {
     can_rate: Option<elm::CanBitRate>,
     session: Option<DiagSession>,
     db: Option<Database>,
-    found: Vec<Found>,
     layout: Option<Layout>,
     /// The Live screen being recorded to a CSV file.
     recording: Option<recording::Recording<BufWriter<File>>>,
@@ -117,12 +116,6 @@ struct State {
     log_reading: Option<String>,
     /// Open plugin windows' plugins, by plugin id.
     plugins: BTreeMap<String, plugin_windows::Open>,
-    /// Where the car's engine answers OBD, once Dashboards or Diagnostics found it.
-    obd: Option<diag::obd::Link>,
-    /// The emissions ECUs answering OBD, once Diagnostics found them.
-    obd_ecus: Option<Vec<diag::obd::Ecu>>,
-    /// When Dashboards last read, to add the time since to the history.
-    obd_read_at: Option<Instant>,
 }
 
 /// Stops a closest-match search. Kept apart from `State`, which the search holds.
@@ -174,6 +167,7 @@ struct Vehicles {
 
 #[derive(Debug, Clone, Serialize)]
 struct Progress {
+    request: u32,
     done: usize,
     total: usize,
     /// What is counted: "addresses", "definitions" or "commands".
@@ -323,6 +317,7 @@ fn recover(state: &mut State, app: &AppHandle, error: Error) -> String {
     let Some(old) = state.session.take() else {
         return text(error);
     };
+    let _ = app.emit("inventory-invalidated", ());
     let resume = old.release_adapter();
     let reopened = open_adapter(state.can_rate, &state.adapter, app)
         .and_then(|(link, _)| resume(link).map_err(text));
@@ -396,36 +391,6 @@ fn session(state: &mut State) -> Result<&mut DiagSession> {
         .session
         .as_mut()
         .ok_or_else(|| "Not connected".to_owned())
-}
-
-/// Where the car's engine answers OBD, found the first time it is needed.
-fn obd_link(state: &mut State, app: &AppHandle) -> Result<diag::obd::Link> {
-    if let Some(link) = &state.obd {
-        return Ok(link.clone());
-    }
-    let rate = state.can_rate;
-    let link = on_session(state, app, Job::ReadOnly, |session| {
-        session.run_on_adapter(|adapter| diag::obd::connect(adapter, rate).map_err(Error::from))
-    })?;
-    state.obd = Some(link.clone());
-    Ok(link)
-}
-
-/// The emissions ECUs answering OBD on `link`'s bus, found the first time they
-/// are needed: asking where none is takes a while.
-fn obd_ecus(
-    state: &mut State,
-    app: &AppHandle,
-    link: &diag::obd::Link,
-) -> Result<Vec<diag::obd::Ecu>> {
-    if let Some(ecus) = &state.obd_ecus {
-        return Ok(ecus.clone());
-    }
-    let ecus = on_session(state, app, Job::ReadOnly, |session| {
-        session.run_on_adapter(|adapter| diag::obd::ecus(adapter, link).map_err(Error::from))
-    })?;
-    state.obd_ecus = Some(ecus.clone());
-    Ok(ecus)
 }
 
 fn card(db: &Database, ecu: &Found) -> Card {
@@ -576,7 +541,7 @@ async fn open_database(app: AppHandle, database: String) -> Result<Vehicles> {
         let mut settings = load_settings(app);
         settings.database = database;
         save_settings(app, &settings);
-        state.found.clear();
+        session(state)?.discovered_mut().clear();
         state.layout = None;
         let opened = Vehicles {
             vehicles: vehicles(&db),
@@ -590,11 +555,12 @@ async fn open_database(app: AppHandle, database: String) -> Result<Vehicles> {
 
 #[tauri::command]
 async fn disconnect(app: AppHandle) -> Result<()> {
-    work(app, |state, _| {
+    work(app.clone(), |state, _| {
         reset(state);
         Ok(())
     })
-    .await
+    .await?;
+    history::flush(&app)
 }
 
 /// Starts afresh, keeping Expert mode, and lets the adapter go.
@@ -611,14 +577,12 @@ fn reset(state: &mut State) {
 /// Scans the vehicle (or every address with no vehicle), reporting each address
 /// as "scan-progress".
 #[tauri::command]
-async fn scan(app: AppHandle, vehicle: String) -> Result<Vec<Card>> {
+async fn scan(app: AppHandle, vehicle: String, request: u32) -> Result<Vec<Card>> {
     work(app, move |state, app| {
         let mut settings = load_settings(app);
         settings.vehicle = vehicle.clone();
         save_settings(app, &settings);
-        let State {
-            session, db, found, ..
-        } = state;
+        let State { session, db, .. } = state;
         let (Some(session), Some(db)) = (session, db) else {
             return Err("Not connected".into());
         };
@@ -627,6 +591,7 @@ async fn scan(app: AppHandle, vehicle: String) -> Result<Vec<Card>> {
             let ecu = ecu.map(|ecu| card(db, ecu));
             let unit = "addresses";
             let progress = Progress {
+                request,
                 done,
                 total,
                 unit,
@@ -635,10 +600,7 @@ async fn scan(app: AppHandle, vehicle: String) -> Result<Vec<Card>> {
             let _ = app.emit("scan-progress", progress);
         });
         match scanned {
-            Ok(scanned) => {
-                *found = scanned;
-                Ok(found.iter().map(|ecu| card(db, ecu)).collect())
-            }
+            Ok(scanned) => Ok(scanned.iter().map(|ecu| card(db, ecu)).collect()),
             Err(e) => Err(recover(state, app, e)),
         }
     })
@@ -649,33 +611,39 @@ async fn scan(app: AppHandle, vehicle: String) -> Result<Vec<Card>> {
 /// exactly, reporting each definition read and each command sent as
 /// "scan-progress". Once cancelled, the ECUs searched in full keep their match.
 #[tauri::command]
-async fn find_closest(app: AppHandle) -> Result<Vec<Card>> {
+async fn find_closest(app: AppHandle, request: u32) -> Result<Vec<Card>> {
     app.state::<Cancel>().0.store(false, Ordering::Relaxed);
-    work(app, |state, app| {
+    work(app, move |state, app| {
         let vehicle = load_settings(app).vehicle;
-        let State {
-            session, db, found, ..
-        } = state;
+        let State { session, db, .. } = state;
         let (Some(session), Some(db)) = (session, db) else {
             return Err("Not connected".into());
         };
         let project = (!vehicle.is_empty()).then_some(vehicle.as_str());
         let cancel = &app.state::<Cancel>().0;
-        let searched = session.find_closest(db, found, project, cancel, |stage, done, total| {
-            let unit = match stage {
-                Stage::Reading => "definitions",
-                Stage::Testing => "commands",
-            };
-            let progress = Progress {
-                done,
-                total,
-                unit,
-                ecu: None,
-            };
-            let _ = app.emit("scan-progress", progress);
-        });
+        let mut found = std::mem::take(session.discovered_mut());
+        let searched =
+            session.find_closest(db, &mut found, project, cancel, |stage, done, total| {
+                let unit = match stage {
+                    Stage::Reading => "definitions",
+                    Stage::Testing => "commands",
+                };
+                let progress = Progress {
+                    request,
+                    done,
+                    total,
+                    unit,
+                    ecu: None,
+                };
+                let _ = app.emit("scan-progress", progress);
+            });
+        *session.discovered_mut() = found;
         match searched {
-            Ok(()) | Err(Error::Cancelled) => Ok(found.iter().map(|ecu| card(db, ecu)).collect()),
+            Ok(()) | Err(Error::Cancelled) => Ok(session
+                .discovered()
+                .iter()
+                .map(|ecu| card(db, ecu))
+                .collect()),
             Err(e) => Err(recover(state, app, e)),
         }
     })
@@ -703,7 +671,7 @@ async fn save_car(app: AppHandle, name: String) -> Result<Vec<String>> {
         if name.is_empty() {
             return Err("Give the car a name".into());
         }
-        if state.found.is_empty() {
+        if state.found().is_empty() {
             return Err("Scan the car first".into());
         }
         let mut cars = load_cars(app)?;
@@ -711,7 +679,7 @@ async fn save_car(app: AppHandle, name: String) -> Result<Vec<String>> {
         cars.push(SavedCar {
             name,
             vehicle: load_settings(app).vehicle,
-            ecus: state.found.clone(),
+            ecus: state.found().to_vec(),
         });
         cars.sort_by(|a, b| a.name.cmp(&b.name));
         save_cars(app, &cars)?;
@@ -730,7 +698,7 @@ async fn load_car(app: AppHandle, name: String) -> Result<Loaded> {
             .ok_or("That car is no longer saved")?;
         let db = state.db.as_ref().ok_or(NO_DATABASE)?;
         let cards = car.ecus.iter().map(|ecu| card(db, ecu)).collect();
-        state.found = car.ecus;
+        *session(state)?.discovered_mut() = car.ecus;
         // A closest-match search goes by the car's vehicle, as after its scan.
         let mut settings = load_settings(app);
         settings.vehicle = car.vehicle.clone();
@@ -747,7 +715,7 @@ async fn load_car(app: AppHandle, name: String) -> Result<Loaded> {
 async fn open_ecu(app: AppHandle, address: String, bus: Protocol) -> Result<EcuView> {
     work(app, move |state, app| {
         let found = state
-            .found
+            .found()
             .iter()
             .find(|ecu| ecu.address == address && ecu.bus == bus)
             .cloned()
@@ -806,7 +774,7 @@ async fn definitions(
         let hrefs: Vec<String> = match (address, bus) {
             (Some(address), Some(bus)) => {
                 let scanned = state
-                    .found
+                    .found()
                     .iter()
                     .find(|ecu| ecu.address == address && ecu.bus == bus)
                     .ok_or("Scan again: that ECU is gone")?;
@@ -853,24 +821,24 @@ async fn choose_definition(app: AppHandle, href: String) -> Result<Chosen> {
             .get(&href)
             .ok_or("That definition is not in the database")?;
         let (address, bus) = (entry.address.clone(), entry.protocol);
-        let at = state
-            .found
+        let inventory = session(state)?.discovered_mut();
+        let at = inventory
             .iter()
             .position(|ecu| ecu.bus == bus && ecu.address.eq_ignore_ascii_case(&address));
         let at = at.unwrap_or_else(|| {
-            state.found.push(Found {
+            inventory.push(Found {
                 address,
                 bus,
                 ident: AutoIdent::default(),
                 definition: None,
             });
-            state.found.len() - 1
+            inventory.len() - 1
         });
-        state.found[at].definition = Some((href, Match::Chosen));
-        let found = state.found[at].clone();
+        inventory[at].definition = Some((href, Match::Chosen));
+        let found = inventory[at].clone();
         let ecu = open_found(state, app, &found)?;
         let db = state.db.as_ref().ok_or(NO_DATABASE)?;
-        let cards = state.found.iter().map(|ecu| card(db, ecu)).collect();
+        let cards = state.found().iter().map(|ecu| card(db, ecu)).collect();
         Ok(Chosen { ecu, cards })
     })
     .await
@@ -1061,6 +1029,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Mutex::new(State::default()))
+        .manage(history::Store::default())
         .manage(Cancel::default())
         .manage(utilities::MacroControl::default())
         .manage(sniffer::SnifferControl::default())
@@ -1109,6 +1078,7 @@ fn main() {
             diagnostics::read_system_ecu,
             diagnostics::evaluate_system,
             diagnostics::obd_faults,
+            diagnostics::obd_readiness,
             diagnostics::clear_obd_faults,
             diagnostics::read_ecu_faults,
             dashboards::obd_pids,
@@ -1118,6 +1088,9 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("the window opens")
         .run(|app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                let _ = history::flush(app);
+            }
             // A command still running holds the adapter, which then goes as it is.
             if let tauri::RunEvent::Exit = event
                 && let Ok(mut state) = app.state::<Mutex<State>>().try_lock()
@@ -1125,6 +1098,12 @@ fn main() {
                 reset(&mut state);
             }
         });
+}
+
+impl State {
+    fn found(&self) -> &[Found] {
+        self.session.as_ref().map_or(&[], Session::discovered)
+    }
 }
 
 #[cfg(test)]

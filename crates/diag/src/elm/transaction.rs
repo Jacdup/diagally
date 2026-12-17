@@ -167,6 +167,11 @@ pub(crate) fn answers(request: &[u8], reply: &[u8]) -> bool {
         return true;
     }
     let data = &reply[1..];
+    // OBD-on-UDS batches may return a requested subset in another order.
+    // obd::parse checks the complete set, lengths and duplicates.
+    if service == 0x22 && args.len() > 2 && args.chunks(2).all(|did| matches!(did, [0xf4, _])) {
+        return args.chunks(2).any(|did| data.starts_with(did));
+    }
     let (count, subfunction) = match service {
         0x3e if args.is_empty() => return true,
         0x10 | 0x11 | 0x19 | 0x27 | 0x28 | 0x3e | 0x85 => (1, true),
@@ -207,4 +212,11 @@ mod tests {
         }
         assert!(!answers(&[0x10, 3], &[0x50]));
     }
+}
+
+#[test]
+fn accepts_only_requested_f4_batch_identifiers() {
+    let batch = &[0x22, 0xf4, 12, 0xf4, 13];
+    assert!(answers(batch, &[0x62, 0xf4, 13, 1]));
+    assert!(!answers(batch, &[0x62, 0xf4, 14, 1]));
 }

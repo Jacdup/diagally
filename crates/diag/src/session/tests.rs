@@ -246,6 +246,20 @@ fn scans_every_address_without_a_vehicle() {
 }
 
 #[test]
+fn rejects_obd_before_any_traffic_on_non_can_adapters() {
+    let mut session = Session::new(Fake::default());
+    assert!(
+        session
+            .obd_faults()
+            .unwrap_err()
+            .to_string()
+            .contains("Ethernet")
+    );
+    assert!(session.obd_pids().is_err());
+    assert!(session.adapter.log.is_empty());
+}
+
+#[test]
 fn scans_and_opens_ecus_on_ethernet() {
     // As ddt4all's converter lists them: no protocol.
     let index = r#"{"GW.json": {"ecuname": "Gateway", "group": "GW", "protocol": "",
@@ -757,6 +771,29 @@ fn lends_the_adapter_over_and_over_without_reconnecting_the_open_ecu() {
     assert_eq!(session.adapter.log[3], "1003");
 }
 
+#[test]
+fn restores_even_an_empty_target_after_a_diagnostic_job() {
+    for opened_first in [true, false] {
+        for success in [true, false] {
+            let mut session = opened();
+            if !opened_first {
+                session.ecu = None;
+            }
+            let other = UCH.replace("745", "746");
+            let result = session.aside(|session| {
+                session
+                    .open(EcuFile::from_json(other.as_bytes()).unwrap())
+                    .unwrap();
+                if success { Ok(()) } else { Err(()) }
+            });
+            assert_eq!(result.is_ok(), success);
+            assert_eq!(
+                session.ecu().map(|f| f.obd.send_id.as_str()),
+                opened_first.then_some("745")
+            );
+        }
+    }
+}
 #[test]
 fn puts_back_the_open_ecu_after_working_on_others() {
     let mut session = opened();

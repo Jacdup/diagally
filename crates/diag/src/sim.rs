@@ -136,6 +136,9 @@ impl<R: Read + Seek> Simulator<R> {
 }
 
 impl<R: Read + Seek> Adapter for Simulator<R> {
+    fn obd_rate(&self) -> Result<Option<CanBitRate>, elm::Error> {
+        Ok(Some(CanBitRate::Kbps500))
+    }
     fn connect_can(
         &mut self,
         address: &str,
@@ -629,7 +632,7 @@ mod tests {
     #[test]
     fn answers_obd_as_a_car_on_the_move() {
         let mut simulator = Simulator::new(Database::empty());
-        let link = obd::connect(&mut simulator, None).unwrap();
+        let mut link = obd::connect(&mut simulator, None).unwrap();
         let simulated: Vec<u8> = (1..=0xFF)
             .filter(|&pid| driving(pid, Duration::ZERO).is_some())
             .collect();
@@ -638,7 +641,7 @@ mod tests {
             "{:?}",
             link.supported
         );
-        let values = obd::read(&mut simulator, &link, &simulated).unwrap();
+        let values = obd::read(&mut simulator, &mut link, &simulated).unwrap();
         assert_eq!(values.len(), simulated.len());
         assert!((20.0..=80.0).contains(&values[&0x0D]), "{values:?}");
         assert_eq!(values[&0x05], 88.0);
@@ -648,11 +651,8 @@ mod tests {
     #[test]
     fn has_an_emissions_fault_until_cleared() {
         let mut simulator = Simulator::new(Database::empty());
-        let link = obd::connect(&mut simulator, None).unwrap();
+        let mut link = obd::connect(&mut simulator, None).unwrap();
         assert!(link.supported.contains(&obd::MONITOR_STATUS));
-        let ecus = obd::ecus(&mut simulator, &link).unwrap();
-        let ids: Vec<&str> = ecus.iter().map(|ecu| ecu.request_id).collect();
-        assert_eq!(ids, [OBD_ENGINE, OBD_GEARBOX]);
         let codes = |faults: &obd::Faults| -> Vec<_> {
             faults
                 .codes
@@ -660,8 +660,9 @@ mod tests {
                 .map(|c| (c.code.clone(), c.ecu, [c.stored, c.pending, c.permanent]))
                 .collect()
         };
-        let before = obd::faults(&mut simulator, &link, &ecus).unwrap();
-        assert!(before.lamp);
+        let before = obd::faults(&mut simulator, &mut link).unwrap();
+        assert_eq!(before.lamp, Some(true));
+        assert_eq!(before.targets, [OBD_ENGINE, OBD_GEARBOX]);
         assert_eq!(
             codes(&before),
             [
@@ -669,16 +670,28 @@ mod tests {
                 ("P0715".to_owned(), OBD_GEARBOX, [false, true, false])
             ]
         );
-        assert!(before.monitors.iter().all(|monitor| monitor.ready));
-        obd::clear(&mut simulator, &link, &ecus).unwrap();
-        let after = obd::faults(&mut simulator, &link, &ecus).unwrap();
-        assert!(!after.lamp, "{after:?}");
+        assert!(
+            obd::readiness(&mut simulator, &link)
+                .unwrap()
+                .monitors
+                .iter()
+                .all(|monitor| monitor.ready)
+        );
+        assert!(!obd::clear(&mut simulator, &link, &before.targets).1);
+        let after = obd::faults(&mut simulator, &mut link).unwrap();
+        assert_eq!(after.lamp, Some(false));
         assert_eq!(
             codes(&after),
             [("P0420".to_owned(), OBD_ENGINE, [false, false, true])],
             "a permanent code stays until its test passes"
         );
-        assert!(after.monitors.iter().any(|monitor| !monitor.ready));
+        assert!(
+            obd::readiness(&mut simulator, &link)
+                .unwrap()
+                .monitors
+                .iter()
+                .any(|monitor| !monitor.ready)
+        );
     }
 
     #[test]

@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { onMount } from "svelte";
+  import { operations, operating } from "./operations";
   import { api, type Card, type EcuView } from "./api";
   import { report } from "./notice.svelte";
   import { screens, type ScreenId } from "./screens";
@@ -45,6 +47,14 @@
     main.scrollTo(0, 0);
   });
 
+  onMount(() => {
+    const listener = api.onInventoryInvalidated(() => {
+      cards = [];
+      searched = false;
+    }).catch(report);
+    return () => { listener.then((stop) => stop?.()); };
+  });
+
   function onconnected(identity: string) {
     adapter = identity;
     database = "";
@@ -54,29 +64,31 @@
     ecu = null;
   }
 
+  let disconnecting = $state(false);
   function disconnect() {
+    disconnecting = true;
     adapter = "";
     database = "";
     cards = [];
     ecu = null;
-    api.disconnect().catch(report);
+    operations.run(api.disconnect).catch(report).finally(() => (disconnecting = false));
   }
 </script>
 
 <header class="bar">
   <nav class="menus">
-    <Menu>
+    <Menu disabled={$operating}>
       {#snippet label()}<Icon name="tools" />{s.utilities.title}{/snippet}
       {#each bySection(menu) as [group, items] (group)}
         <div role="group" aria-label={group || undefined}>
           {#if group}<span class="menu-group" aria-hidden="true">{group}</span>{/if}
           {#each items as utility (utility.id)}
-            <button onclick={() => openUtility(utility).catch(report)}>{utility.name}</button>
+            <button disabled={$operating} onclick={() => openUtility(utility).catch(report)}>{utility.name}</button>
           {/each}
         </div>
       {/each}
     </Menu>
-    <button onclick={() => (showSettings = true)}>
+    <button disabled={$operating} onclick={() => (showSettings = true)}>
       <Icon name="settings" />{s.settings}
     </button>
   </nav>
@@ -86,21 +98,23 @@
   {/if}
   {#if connected}
     <span class="connection" title={adapter}>{s.connectedTo(adapter)}</span>
-    <button onclick={disconnect}>{s.disconnect}</button>
+    <button disabled={$operating} onclick={disconnect}>{s.disconnect}</button>
   {/if}
 </header>
 
 <div class="body">
   <nav class="rail" aria-label={s.screens.label}>
     {#each screens as item (item.id)}
-      <button aria-current={item.id === active ? "page" : undefined} onclick={() => (active = item.id)}>
+      <button disabled={$operating} aria-current={item.id === active ? "page" : undefined} onclick={() => (active = item.id)}>
         <Icon name={item.icon} />{s.screens[item.id]}
       </button>
     {/each}
   </nav>
 
   <main bind:this={main}>
-    {#if screen.needs && !connected}
+    {#if disconnecting}
+      <p role="status">{s.disconnect}</p>
+    {:else if screen.needs && !connected}
       <Connect {onconnected} />
     {:else if active === "ecu"}
       <EcuEdit bind:database bind:vehicles bind:vehicle bind:cards bind:searched bind:ecu {expert} />

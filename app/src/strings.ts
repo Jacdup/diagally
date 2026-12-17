@@ -146,12 +146,18 @@ const en = {
     lampOn: "Fault lamp on",
     lampOff: "Fault lamp off",
     kinds: { stored: "Stored", pending: "Pending", permanent: "Permanent" },
-    none: "No fault codes.",
-    /** The emissions ECU asked on `id`. */
-    ecu: (id: string) =>
-      ({ "7E0": "Engine", "18DA10F1": "Engine", "7E1": "Gearbox", "18DA18F1": "Gearbox" } as Record<string, string>)[
-        id
-      ] ?? `ECU ${id}`,
+    none: "No emissions codes in the available replies.",
+    scope: "Checks physical CAN addresses 7E0-7E7 or 18DA10F1 and 18DA18F1. Other ECUs may be missed.",
+    emissions: "OBD emissions codes",
+    enhanced: "Enhanced UDS faults (read only)",
+    enhancedScope: "May include non-emissions faults. Raw three-byte codes and status only. Permanent status unavailable.",
+    status: "Status",
+    unavailable: "Fault lamp unavailable",
+    coverage: "Replies by ECU and service",
+    availability: { Available: "Available", Silent: "No reply", Failed: "Failed", Unsupported: "Unsupported", Malformed: "Invalid reply" },
+    outcomes: { Cleared: "Cleared", Refused: "Refused", Unknown: "Unknown - verify before retrying", NotAttempted: "Not attempted" },
+    results: "Last clear attempt",
+    ecu: (id: string) => `ECU ${id}`,
     ownCode: "The manufacturer's own code",
     causes: "Likely causes",
     symptoms: "Symptoms",
@@ -160,10 +166,10 @@ const en = {
     notReady: "Not ready",
     noMonitors: "The engine reports no self-tests.",
     refresh: "Read again",
-    clear: "Clear codes",
+    clear: "Clear emissions codes",
     expertToClear: "Clearing needs Expert mode.",
     confirmClear:
-      "Clear the OBD fault codes? The engine's self-tests start over, and an emissions test fails until they have run.",
+      "Clear conventional OBD emissions codes and reset self-tests? Permanent codes remain. Enhanced UDS faults are outside this request. Target ECUs",
     monitors: {
       misfire: "Misfire",
       fuelSystem: "Fuel system",
@@ -221,7 +227,10 @@ const en = {
     add: "Add gauge",
     value: "Value",
     remove: (name: string) => `Remove ${name}`,
-    recording: "Today's drive is recorded in Logs.",
+    recording: "Recording this connection in Logs.",
+    paused: "No live data. Recording paused.",
+    age: (seconds: number) => `Last reading ${seconds}s ago.`,
+    missing: (names: string) => `Unavailable: ${names}`,
     notRecorded: (problem: string) => `Not recorded in Logs: ${problem}`,
     /** Gauge names, by OBD PID. */
     pids: {
@@ -244,7 +253,13 @@ const en = {
     },
   },
   logs: {
-    intro: "Each day's driving, recorded while Dashboards is open.",
+    intro: "Driving recorded while Dashboards is open, grouped by day and connection.",
+    demo: "Demo (temporary)",
+    connection: "Connection",
+    legacy: "Unassigned legacy data (coverage unknown)",
+    partial: "Incomplete measurements",
+    estimate: "Includes estimated fuel",
+    measured: "Reported fuel",
     none: "No drives recorded yet.",
     date: "Date",
     distance: "Distance",

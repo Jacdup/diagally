@@ -1,10 +1,13 @@
 //! The Logs screen's history: what each day's driving added up to, from the
-//! OBD values Dashboards read while open. One small JSON file, a day an entry.
+//! OBD values Dashboards read while open. One JSON file with a row per day and connection.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::ErrorKind;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use diag::obd;
 use serde::{Deserialize, Serialize};
@@ -27,6 +30,11 @@ const PETROL_DENSITY: f64 = 745.0;
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Day {
+    pub sampled_s: f64,
+    pub speed_s: f64,
+    pub fuel_s: f64,
+    pub fuel_distance_km: f64,
+    pub estimated_s: f64,
     pub distance_km: f64,
     /// `None` while fuel use couldn't be told, as on diesels that don't report
     /// their fuel rate.
@@ -41,16 +49,27 @@ pub struct Day {
 impl Day {
     /// Adds `seconds` spent at `values`, by PID.
     pub fn add(&mut self, seconds: f64, values: &BTreeMap<u8, f64>) {
-        let speed = values.get(&0x0D).copied().unwrap_or(0.0);
-        self.distance_km += speed * seconds / 3600.0;
-        if speed > 0.0 {
-            self.driving_s += seconds;
+        self.sampled_s += seconds;
+        if let Some(&speed) = values.get(&0x0D) {
+            self.speed_s += seconds;
+            self.distance_km += speed * seconds / 3600.0;
+            if speed > 0.0 {
+                self.driving_s += seconds;
+            }
+            self.max_speed_kmh = self.max_speed_kmh.max(speed);
         }
         if values.get(&0x0C).is_some_and(|&rpm| rpm > 0.0) {
             self.engine_s += seconds;
         }
-        self.max_speed_kmh = self.max_speed_kmh.max(speed);
+
         if let Some(rate) = fuel_rate(values) {
+            self.fuel_s += seconds;
+            if let Some(speed) = values.get(&13) {
+                self.fuel_distance_km += speed * seconds / 3600.0;
+            }
+            if !values.contains_key(&0x5e) {
+                self.estimated_s += seconds;
+            }
             *self.fuel_l.get_or_insert(0.0) += rate * seconds / 3600.0;
         }
     }
@@ -84,25 +103,148 @@ fn load(path: &Path) -> Result<BTreeMap<String, Day>> {
     }
 }
 
-/// Adds `seconds` spent at `values` to `day`. A history that can't be read is
-/// left as it is, for the user to recover.
-pub fn record(path: &Path, day: &str, seconds: f64, values: &BTreeMap<u8, f64>) -> Result<()> {
-    let mut days = load(path)?;
-    days.entry(day.to_owned()).or_default().add(seconds, values);
-    let json = serde_json::to_vec_pretty(&days).map_err(text)?;
+type Days = BTreeMap<String, Day>;
+
+impl Day {
+    fn merge(&mut self, d: &Self) {
+        self.distance_km += d.distance_km;
+        self.driving_s += d.driving_s;
+        self.engine_s += d.engine_s;
+        self.max_speed_kmh = self.max_speed_kmh.max(d.max_speed_kmh);
+        if let Some(fuel) = d.fuel_l {
+            *self.fuel_l.get_or_insert(0.) += fuel;
+        }
+        self.sampled_s += d.sampled_s;
+        self.speed_s += d.speed_s;
+        self.fuel_s += d.fuel_s;
+        self.fuel_distance_km += d.fuel_distance_km;
+        self.estimated_s += d.estimated_s;
+    }
+}
+
+#[derive(Default)]
+struct Buffer {
+    pending: Days,
+    demo: Days,
+    last: Option<Instant>,
+}
+
+#[derive(Default)]
+pub struct Store {
+    buffer: Mutex<Buffer>,
+    writer: Mutex<()>,
+    epoch: std::sync::OnceLock<u128>,
+}
+
+impl Store {
+    fn add(
+        &self,
+        generation: u64,
+        demo: bool,
+        day: &str,
+        seconds: f64,
+        values: &BTreeMap<u8, f64>,
+    ) -> bool {
+        let mut buffer = self.buffer.lock().unwrap();
+        if demo {
+            buffer
+                .demo
+                .entry(format!("{day}|demo"))
+                .or_default()
+                .add(seconds, values);
+            return false;
+        }
+        let epoch = self.epoch.get_or_init(|| {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        });
+        let key = format!("{day}|{epoch:x}-{}-{generation}", std::process::id());
+        buffer.pending.entry(key).or_default().add(seconds, values);
+        buffer
+            .last
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(5))
+    }
+    fn flush(&self, path: &Path) -> Result<()> {
+        let _writer = self.writer.lock().map_err(text)?;
+        let delta = std::mem::take(&mut self.buffer.lock().unwrap().pending);
+        if delta.is_empty() {
+            return Ok(());
+        }
+        let result = append(path, &delta);
+        let mut buffer = self.buffer.lock().unwrap();
+        if result.is_err() {
+            for (key, d) in delta {
+                buffer.pending.entry(key).or_default().merge(&d)
+            }
+        } else {
+            buffer.last = Some(Instant::now())
+        }
+        result
+    }
+}
+
+pub fn sample(
+    app: &AppHandle,
+    generation: u64,
+    demo: bool,
+    day: &str,
+    seconds: f64,
+    values: &BTreeMap<u8, f64>,
+) -> bool {
+    app.state::<Store>()
+        .add(generation, demo, day, seconds, values)
+}
+
+pub fn flush(app: &AppHandle) -> Result<()> {
+    app.state::<Store>().flush(&path(app)?)
+}
+
+fn append(path: &Path, delta: &Days) -> Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(text)?;
     }
-    // Written whole beside it, then put in its place: a crash mid-write can't
-    // lose the days recorded before.
-    let partial = path.with_extension("json.partial");
-    fs::write(&partial, json).map_err(text)?;
-    fs::rename(partial, path).map_err(text)
+    let lock = fs::File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path.with_extension("lock"))
+        .map_err(text)?;
+    lock.lock().map_err(text)?;
+    let mut days = load(path)?;
+    for (key, d) in delta {
+        days.entry(key.clone()).or_default().merge(d)
+    }
+    let partial = path.with_extension(format!(
+        "{}.{}.partial",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let mut out = fs::File::create_new(&partial).map_err(text)?;
+    let result = (|| {
+        out.write_all(&serde_json::to_vec(&days).map_err(text)?)
+            .map_err(text)?;
+        out.sync_all().map_err(text)?;
+        drop(out);
+        fs::rename(&partial, path).map_err(text)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(partial);
+    }
+    result
 }
 
 #[tauri::command]
-pub fn history(app: AppHandle) -> Result<BTreeMap<String, Day>> {
-    load(&path(&app)?)
+pub fn history(app: AppHandle) -> Result<Days> {
+    flush(&app)?;
+    let mut days = load(&path(&app)?)?;
+    days.extend(app.state::<Store>().buffer.lock().unwrap().demo.clone());
+    Ok(days)
 }
 
 #[cfg(test)]
@@ -123,6 +265,11 @@ mod tests {
         assert_eq!(
             day,
             Day {
+                sampled_s: 3600.,
+                speed_s: 3600.,
+                fuel_s: 3600.,
+                fuel_distance_km: 60.,
+                estimated_s: 0.,
                 distance_km: 60.0,
                 fuel_l: Some(6.0),
                 driving_s: 3600.0,
@@ -191,6 +338,51 @@ mod tests {
         }
     }
 
+    #[test]
+    fn separates_demo_and_connections_and_retains_failed_flushes() {
+        let folder = Folder::new("sources");
+        let path = folder.0.join("history.json");
+        let store = Store::default();
+        for (id, demo) in [(1, false), (2, true), (3, false)] {
+            store.add(id, demo, "2026-01-01", 60., &values(&[(13, 60.)]));
+        }
+        fs::create_dir_all(&folder.0).unwrap();
+        fs::write(&path, "bad").unwrap();
+        assert!(store.flush(&path).is_err());
+        fs::write(&path, "{}").unwrap();
+        store.flush(&path).unwrap();
+        let days = load(&path).unwrap();
+        assert_eq!(days.len(), 2);
+        assert!(days.values().all(|day| day.distance_km == 1.));
+        assert_eq!(store.buffer.lock().unwrap().demo.len(), 1);
+    }
+    #[test]
+    fn tracks_partial_coverage() {
+        let mut d = Day::default();
+        d.add(60., &values(&[(13, 60.), (94, 5.)]));
+        d.add(60., &values(&[(13, 60.)]));
+        d.add(60., &values(&[(94, 5.)]));
+        assert_eq!(
+            (d.sampled_s, d.speed_s, d.fuel_s, d.fuel_distance_km),
+            (180., 120., 120., 1.)
+        );
+    }
+    #[test]
+    fn serializes_concurrent_writers() {
+        let folder = Folder::new("concurrent");
+        let path = folder.0.join("history.json");
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| record(&path, "day", 1., &values(&[(13, 20.)])).unwrap());
+            }
+        });
+        assert_eq!(load(&path).unwrap()["day"].speed_s, 4.);
+    }
+    fn record(path: &Path, day: &str, seconds: f64, values: &BTreeMap<u8, f64>) -> Result<()> {
+        let mut d = Day::default();
+        d.add(seconds, values);
+        append(path, &Days::from([(day.into(), d)]))
+    }
     #[test]
     fn records_each_day_apart() {
         let folder = Folder::new("history-days");

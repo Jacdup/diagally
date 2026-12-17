@@ -2,7 +2,7 @@
   import { onMount } from "svelte";
   import { api, type ObdPid } from "./api";
   import { savedGauges } from "./dashboards";
-  import { report } from "./notice.svelte";
+  import { interrupted, sample, type Live } from "./live";
   import { s } from "./strings";
   import { convert, type Units } from "./units";
   import Gauge from "./Gauge.svelte";
@@ -16,9 +16,8 @@
   let failed = $state("");
   /** The gauges chosen, in order; kept for other cars where this one lacks some. */
   let chosen = $state.raw(savedGauges(localStorage.getItem("gauges")));
-  let values = $state.raw<Record<number, number>>({});
-  /** Why the last reading isn't in Logs. */
-  let unrecorded = $state<string | null>(null);
+  let live = $state.raw<Live>({ reading: null, last: null, error: "" });
+  let now = $state(Date.now());
   /** The value picked to add a gauge for. */
   let adding = $state("");
   /** While the screen is shown. */
@@ -40,31 +39,37 @@
   function inUnits(pid: ObdPid) {
     const [min, unit] = convert(pid.min, pid.unit, units);
     const [max] = convert(pid.max, pid.unit, units);
-    const read = values[pid.id];
+    const read = live.reading?.values[pid.id];
     return { unit, min, max, value: read === undefined ? null : convert(read, pid.unit, units)[0] };
   }
 
   /** Finds the engine's values, then reads the gauges' over and over while shown. */
   async function start() {
     failed = "";
+    let generation: number;
     try {
-      pids = await api.obdPids();
+      const supported = await api.obdPids();
+      pids = supported.pids;
+      generation = supported.generation;
     } catch (error) {
       failed = String(error);
       return;
     }
-    // After an error, such as the adapter unplugged, it says so once and keeps trying.
-    let failing = false;
-    while (shown) {
+    while (shown && pids.length) {
       try {
         const reading = await api.obdRead(gauges.map((pid) => pid.id));
         if (!shown) break;
-        values = reading.values;
-        unrecorded = reading.problem;
-        failing = false;
+        if (generation !== reading.generation) {
+          live = interrupted(live, s.dashboards.finding);
+          const supported = await api.obdPids();
+          pids = supported.pids;
+          generation = supported.generation;
+          continue;
+        }
+        live = sample(reading, Date.now());
       } catch (error) {
-        if (shown && !failing) report(error);
-        failing = true;
+        if (!shown) break;
+        live = interrupted(live, error);
         await pause(1000);
       }
       await pause(250);
@@ -77,7 +82,11 @@
 
   onMount(() => {
     start();
-    return () => (shown = false);
+    const timer = setInterval(() => (now = Date.now()), 1000);
+    return () => {
+      shown = false;
+      clearInterval(timer);
+    };
   });
 </script>
 
@@ -101,10 +110,22 @@
         </select>
       </label>
       <button onclick={add} disabled={!addable.length}>{s.dashboards.add}</button>
-      <span class={unrecorded ? "problem small" : "muted small"}>
-        {unrecorded ? s.dashboards.notRecorded(unrecorded) : s.dashboards.recording}
-      </span>
+      {#if live.reading}
+        {@const reading = live.reading}
+        <span class={reading.problem ? "problem small" : "muted small"}>
+          {reading.problem ? s.dashboards.notRecorded(reading.problem) : reading.demo ? s.logs.demo : s.dashboards.recording}
+        </span>
+        {#if reading.missing.length}
+          <span class="problem small">{s.dashboards.missing(reading.missing.map(name).join(", "))}</span>
+        {/if}
+      {/if}
     </div>
+    {#if live.error}
+      <p class="problem" role="status">
+        {s.dashboards.paused} {live.error}
+        {#if live.last !== null}{s.dashboards.age(Math.max(0, Math.floor((now - live.last) / 1000)))}{/if}
+      </p>
+    {/if}
     <div class="gauges">
       {#each gauges as pid (pid.id)}
         <div class="gauge-card">

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { operating } from "./operations";
   import { type Card } from "./api";
   import { s } from "./strings";
   import EcuFaults from "./EcuFaults.svelte";
@@ -18,7 +19,7 @@
 
 <nav class="tabs" aria-label={s.screens.diagnostics}>
   {#each tabs as name (name)}
-    <button aria-current={tab === name} onclick={() => (tab = name)}>{s.diagnostics.tabs[name]}</button>
+    <button disabled={$operating} aria-current={tab === name} onclick={() => (tab = name)}>{s.diagnostics.tabs[name]}</button>
   {/each}
 </nav>
 {#if tab === "obd"}

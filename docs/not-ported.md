@@ -205,3 +205,20 @@ Not ported:
 - **"MoreDTC" follow-up fault reads:** these never worked in ddt4all (`param_widget.py` `readDTC` sends the Python list's text).
 - **Editing:** the data editor, screen designer, JSON export, "Create new ECU" and "Identify ECU".
 - **Simulation mode:** canned replies.
+
+## Generic CAN diagnostics and dashboards
+
+These screens extend the database-driven workflow. The diagnostic session owns
+the adapter and its confirmed or fixed speed, the scan inventory and each CAN
+responder's PID and service capabilities. Commands hold the session exclusively.
+Reopening the adapter starts a new discovery generation and invalidates clear
+confirmations and the previous sample time.
+
+Functional CAN requests with multiple source IDs are still unsupported. Discovery
+uses physical requests to 7E0-7E7 or 18DA10F1 and 18DA18F1. A PID source with
+engine speed is preferred. Faults can come from other addresses. Service 01 and
+UDS F4 identifiers are checked separately. Conventional services 03, 07 and 0A
+are reported individually. The read-only 19 02 0C fallback has no verified SAE
+format, emissions filter or permanent status. It cannot authorize a clear.
+Only conventional service 04 is enabled for confirmed targets in Expert mode.
+Generic OBD over K-line and DoIP is unsupported.

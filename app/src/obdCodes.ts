@@ -15,6 +15,9 @@ let loading: Promise<Record<string, CodeInfo>> | undefined;
 export function meanings(): Promise<Record<string, CodeInfo>> {
   loading ??= fetch("/obd-codes.json").then((reply) =>
     reply.ok ? reply.json() : Promise.reject(new Error(`obd-codes.json: ${reply.status}`)),
-  );
+  ).catch((error) => {
+    loading = undefined;
+    throw error;
+  });
   return loading;
 }

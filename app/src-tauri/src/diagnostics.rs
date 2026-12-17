@@ -13,12 +13,12 @@ use std::path::PathBuf;
 
 use diag::db::{Fault, Protocol};
 use diag::obd;
-use diag::session::{self, Error};
+use diag::session::{Error, Session};
 use serde::Serialize;
 use systems::{Part, Reading, Report, System};
 use tauri::{AppHandle, Manager};
 
-use crate::{Job, NO_DATABASE, Result, card, obd_ecus, obd_link, on_session, text, work};
+use crate::{Job, NO_DATABASE, Result, card, on_session, recover, session, text, work};
 
 /// The systems to choose from, and where more can be added.
 #[derive(Debug, Serialize)]
@@ -45,33 +45,33 @@ fn folder(app: &AppHandle) -> Option<PathBuf> {
     Some(app.path().app_config_dir().ok()?.join("systems"))
 }
 
-/// The emissions ECUs' OBD fault codes, and which of the engine's monitors
-/// have run.
 #[tauri::command]
 pub async fn obd_faults(app: AppHandle) -> Result<obd::Faults> {
     work(app, |state, app| {
-        let link = obd_link(state, app)?;
-        let ecus = obd_ecus(state, app, &link)?;
-        on_session(state, app, Job::ReadOnly, |session| {
-            session
-                .run_on_adapter(|adapter| obd::faults(adapter, &link, &ecus).map_err(Error::from))
-        })
+        on_session(state, app, Job::ReadOnly, Session::obd_faults)
     })
     .await
 }
 
-/// Clears the emissions ECUs' OBD fault codes, in Expert mode only: the
-/// engine's monitors go back to not ready, which fails an emissions inspection
-/// until they have run.
 #[tauri::command]
-pub async fn clear_obd_faults(app: AppHandle) -> Result<()> {
+pub async fn obd_readiness(app: AppHandle) -> Result<obd::Readiness> {
     work(app, |state, app| {
-        session::allowed(&[obd::CLEAR], state.expert).map_err(text)?;
-        let link = obd_link(state, app)?;
-        let ecus = obd_ecus(state, app, &link)?;
-        on_session(state, app, Job::Write, |session| {
-            session.run_on_adapter(|adapter| obd::clear(adapter, &link, &ecus).map_err(Error::from))
-        })
+        on_session(state, app, Job::ReadOnly, Session::readiness)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn clear_obd_faults(
+    app: AppHandle,
+    confirmation: String,
+) -> Result<Vec<obd::ClearResult>> {
+    work(app, move |state, app| {
+        let (results, lost) = session(state)?.clear_obd(&confirmation).map_err(text)?;
+        if lost {
+            recover(state, app, Error::Adapter(diag::elm::Error::Desynchronized));
+        }
+        Ok(results)
     })
     .await
 }
@@ -82,7 +82,7 @@ pub async fn clear_obd_faults(app: AppHandle) -> Result<()> {
 pub async fn read_ecu_faults(app: AppHandle, address: String, bus: Protocol) -> Result<Vec<Fault>> {
     work(app, move |state, app| {
         let href = state
-            .found
+            .found()
             .iter()
             .find(|found| found.address == address && found.bus == bus)
             .and_then(|found| found.definition.as_ref())
@@ -142,7 +142,7 @@ pub fn list_systems(app: AppHandle) -> Systems {
 pub async fn system_ecus(app: AppHandle, system: System) -> Result<Vec<Taking>> {
     work(app, move |state, _| {
         let db = state.db.as_ref().ok_or(NO_DATABASE)?;
-        Ok(systems::participants(&system, &db.ecus, &state.found)
+        Ok(systems::participants(&system, &db.ecus, state.found())
             .into_iter()
             .map(|participant| Taking {
                 address: participant.found.address.clone(),
@@ -167,7 +167,7 @@ pub async fn read_system_ecu(
 ) -> Result<Reading> {
     work(app, move |state, app| {
         let db = state.db.as_ref().ok_or(NO_DATABASE)?;
-        let participant = systems::participants(&system, &db.ecus, &state.found)
+        let participant = systems::participants(&system, &db.ecus, state.found())
             .into_iter()
             .find(|p| p.found.address == address && p.found.bus == bus)
             .ok_or("Scan again: that ECU is gone")?;

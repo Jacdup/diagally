@@ -26,13 +26,16 @@ export function convert(value: number, unit: string, units: Units): [number, str
 
 /** A day's driving in `units`: each measure as [value, unit], null where it can't be told. */
 export function summary(day: Day, units: Units) {
-  const hours = day.driving_s / 3600;
+  const speed = day.sampled_s > 0 && day.speed_s >= day.sampled_s;
+  const fuel = day.sampled_s > 0 && day.fuel_s >= day.sampled_s;
+  const hours = speed ? day.driving_s / 3600 : 0;
   return {
-    distance: convert(day.distance_km, "km", units),
+    complete: speed && fuel,
+    distance: speed ? convert(day.distance_km, "km", units) : null,
     average: hours ? convert(day.distance_km / hours, "km/h", units) : null,
-    top: convert(day.max_speed_kmh, "km/h", units),
-    fuel: day.fuel_l === null ? null : convert(day.fuel_l, "L", units),
-    economy: economy(day, units),
+    top: speed ? convert(day.max_speed_kmh, "km/h", units) : null,
+    fuel: !fuel || day.fuel_l === null ? null : convert(day.fuel_l, "L", units),
+    economy: speed && fuel ? economy(day, units) : null,
   };
 }
 

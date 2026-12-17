@@ -2,18 +2,13 @@
 //! while it is open, each reading added to the day's history (`history`).
 
 use std::collections::BTreeMap;
-use std::time::{Duration, Instant};
 
 use diag::obd;
-use diag::session::Error;
+use diag::session::Session;
 use serde::Serialize;
 use tauri::AppHandle;
 
-use crate::{Job, Result, history, obd_link, on_session, work};
-
-/// Longest gap between readings still counted as driving: a longer one, as
-/// when Dashboards was closed or the adapter lost, adds nothing to the history.
-const GAP: Duration = Duration::from_secs(5);
+use crate::{Job, Result, SIMULATOR, history, on_session, session, work};
 
 /// A value a gauge can show.
 #[derive(Debug, Serialize)]
@@ -30,25 +25,36 @@ pub struct ObdPid {
 pub struct Reading {
     values: BTreeMap<u8, f64>,
     problem: Option<String>,
+    demo: bool,
+    missing: Vec<u8>,
+    generation: u64,
+}
+
+#[derive(Serialize)]
+pub struct Supported {
+    generation: u64,
+    pids: Vec<ObdPid>,
 }
 
 /// The values the car supports.
 #[tauri::command]
-pub async fn obd_pids(app: AppHandle) -> Result<Vec<ObdPid>> {
+pub async fn obd_pids(app: AppHandle) -> Result<Supported> {
     work(app, |state, app| {
-        // A new dashboard: the time before it wasn't driving it saw.
-        state.obd_read_at = None;
-        let link = obd_link(state, app)?;
-        Ok(obd::PIDS
+        let supported = on_session(state, app, Job::ReadOnly, Session::obd_pids)?;
+        let pids = obd::PIDS
             .iter()
-            .filter(|pid| pid.id != obd::FUEL_TYPE && link.supported.contains(&pid.id))
+            .filter(|pid| pid.id != obd::FUEL_TYPE && supported.contains(&pid.id))
             .map(|pid| ObdPid {
                 id: pid.id,
                 unit: pid.unit,
                 min: pid.min,
                 max: pid.max,
             })
-            .collect())
+            .collect();
+        Ok(Supported {
+            generation: session(state)?.generation(),
+            pids,
+        })
     })
     .await
 }
@@ -57,25 +63,35 @@ pub async fn obd_pids(app: AppHandle) -> Result<Vec<ObdPid>> {
 /// UI's local date, if the last one came less than `GAP` before.
 #[tauri::command]
 pub async fn obd_read(app: AppHandle, pids: Vec<u8>, day: String) -> Result<Reading> {
-    work(app, move |state, app| {
-        let link = obd_link(state, app)?;
-        let wanted: Vec<u8> = pids.iter().chain(&history::NEEDS).copied().collect();
-        let values = on_session(state, app, Job::ReadOnly, |session| {
-            session
-                .run_on_adapter(|adapter| obd::read(adapter, &link, &wanted).map_err(Error::from))
-        })?;
-        let now = Instant::now();
-        let since = state
-            .obd_read_at
-            .replace(now)
-            .map(|at| now - at)
-            .filter(|since| *since < GAP);
-        let problem = since.and_then(|since| {
-            history::path(app)
-                .and_then(|path| history::record(&path, &day, since.as_secs_f64(), &values))
-                .err()
+    let (mut reading, due) = work(app.clone(), move |state, app| {
+        let wanted: Vec<_> = pids.iter().chain(&history::NEEDS).copied().collect();
+        let (values, elapsed) = on_session(state, app, Job::ReadOnly, |s| s.obd_read(&wanted))?;
+        let generation = session(state)?.generation();
+        let demo = state.adapter == SIMULATOR;
+        let missing = pids
+            .into_iter()
+            .filter(|id| !values.contains_key(id))
+            .collect();
+        let due = elapsed.is_some_and(|elapsed| {
+            history::sample(app, generation, demo, &day, elapsed.as_secs_f64(), &values)
         });
-        Ok(Reading { values, problem })
+        Ok((
+            Reading {
+                values,
+                problem: None,
+                missing,
+                demo,
+                generation,
+            },
+            due,
+        ))
     })
-    .await
+    .await?;
+    if due {
+        reading.problem = tauri::async_runtime::spawn_blocking(move || history::flush(&app))
+            .await
+            .map_err(crate::text)?
+            .err();
+    }
+    Ok(reading)
 }

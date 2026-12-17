@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { operating } from "./operations";
   import Icon from "./Icon.svelte";
   import { s } from "./strings";
 
@@ -7,6 +8,6 @@
 </script>
 
 <div class="page-head">
-  <button class="back" onclick={onback}><Icon name="back" />{s.back}</button>
+  <button disabled={$operating} class="back" onclick={onback}><Icon name="back" />{s.back}</button>
   <strong class="page" {title}>{title}</strong>
 </div>

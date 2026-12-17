@@ -28,15 +28,17 @@ cargo test --workspace
 
 ## Diagnostics
 
-**Diagnostics** reads the OBD-II fault codes (stored, pending and permanent) of every emissions ECU, such as the engine and the gearbox, the fault lamp, and which emissions self-tests have run. That needs no ECU database. Open a standard code to see what it means, its likely causes and its symptoms. Clearing the codes needs Expert mode, as it sets the self-tests back to not ready.
+**Diagnostics** reads stored, pending and permanent emissions codes where each ECU supports them. It shows which services answered, and reads readiness independently. No ECU database is needed. Standard codes include explanations, likely causes and symptoms. Expert mode can clear conventional OBD emissions codes on the listed ECUs after confirmation. This resets self-tests. Permanent codes remain until their tests pass.
+
+Discovery checks physical CAN addresses 7E0 through 7E7 or 18DA10F1 and 18DA18F1. Other ECUs can be missed. Where conventional fault services are unavailable, a separate read-only UDS list shows raw three-byte codes and status. These faults can include non-emissions systems. Their SAE format and permanent status are unknown.
 
 Once ECU Edit has scanned the car, Diagnostics also reads every ECU's own faults, as its definition describes them, and checks a whole system, such as air conditioning, across the car's ECUs, naming the first step that fails. Systems are JSON files, so adding one needs no code: see [docs/systems.md](docs/systems.md).
 
 ## Dashboards and Logs
 
-**Dashboards** shows gauges of what the engine reports over OBD-II, such as speed, engine speed, temperatures and fuel level. Add a gauge from the values the car supports, or remove one. diagally finds the engine on the car's CAN bus as ISO 15765-4 sets out and reads ISO 15031-5 (SAE J1979) current data; OBD-II over K-line isn't supported.
+**Dashboards** shows gauges of what the engine reports over OBD-II, such as speed, engine speed, temperatures and fuel level. Add a gauge from the values the car supports, or remove one. ECU Edit, Diagnostics and Dashboards share the confirmed CAN speed. Generic OBD requires CAN. K-line and DoIP are unsupported for these OBD requests.
 
-While Dashboards is open, each day's driving adds up, and **Logs** shows it: distance, driving time, average speed, fuel and economy. Fuel comes from the engine's fuel rate, or from its air flow on petrol engines. The days are kept in `history.json` in the app's data folder (`%APPDATA%\app.diagally` on Windows).
+**Logs** groups readings by local day and connection while Dashboards is open. Demo stays in memory. Real drives are buffered and saved to `history.json` in the app data folder (`%APPDATA%\app.diagally` on Windows). Older totals are unassigned. Missing speed or fuel data limits the figures shown. Fuel estimates based on petrol air flow assume a fixed mixture and can overstate consumption during fuel cut.
 
 ## Translations
 

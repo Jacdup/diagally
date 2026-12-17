@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { operations, operating } from "./operations";
   import { onMount } from "svelte";
   import { api, type Card, type Definition, type EcuView, type Progress } from "./api";
   import Chooser from "./Chooser.svelte";
@@ -66,22 +67,24 @@
   };
 
   /** Runs a command that reports progress like a scan; true if it succeeded. */
-  async function run(task: "scan" | "search", command: () => Promise<Card[]>) {
+  async function run(task: "scan" | "search", command: (request: number) => Promise<Card[]>) {
     busy = task;
     progress = { done: 0, total: 0, unit: task === "scan" ? "addresses" : "definitions" };
     // ECUs appear as they answer; the final list replaces them.
-    const stop = await api.onScanProgress(({ ecu, ...update }) => {
-      progress = update;
-      if (ecu) cards = [...cards, ecu];
-    });
     try {
-      cards = await command();
+      cards = await operations.withProgress<Progress, Card[]>(
+        api.onScanProgress,
+        ({ ecu, ...update }) => {
+          progress = update;
+          if (ecu) cards = [...cards, ecu];
+        },
+        command,
+      );
       return true;
     } catch (error) {
       report(error);
       return false;
     } finally {
-      stop();
       busy = null;
     }
   }
@@ -89,7 +92,7 @@
   async function scan() {
     cards = [];
     searched = false;
-    if (await run("scan", () => api.scan(vehicle))) scanned = true;
+    if (await run("scan", (request) => api.scan(vehicle, request))) scanned = true;
   }
 
   async function findClosest() {
@@ -150,21 +153,21 @@
   <div class="toolbar">
     <label class="field inline">
       <span>{s.vehicle.vehicle}</span>
-      <select bind:value={vehicle} disabled={!!busy}>
+      <select bind:value={vehicle} disabled={!!busy || $operating}>
         <option value="">{s.vehicle.all}</option>
         {#each vehicles as [code, name] (code)}
           <option value={code}>{name}</option>
         {/each}
       </select>
     </label>
-    <button class="primary" onclick={scan} disabled={!!busy}>
+    <button class="primary" onclick={scan} disabled={!!busy || $operating}>
       {scanned || cards.length ? s.vehicle.rescan : s.vehicle.scan}
     </button>
-    {#if !busy && unidentified && !searched}
+    {#if !busy && !$operating && unidentified && !searched}
       <button onclick={findClosest}>{s.vehicle.findClosest}</button>
     {/if}
-    <button onclick={() => (choosing = null)} disabled={!!busy}>{s.vehicle.choose}</button>
-    {#if !busy && cards.length}
+    <button onclick={() => (choosing = null)} disabled={!!busy || $operating}>{s.vehicle.choose}</button>
+    {#if !busy && !$operating && cards.length}
       {#if naming === null}
         <button onclick={() => (naming = vehicles.find(([code]) => code === vehicle)?.[1] ?? "")}>
           {s.vehicle.save}
@@ -184,7 +187,7 @@
       {/if}
     {/if}
     {#if cars.length}
-      <Menu disabled={!!busy}>
+      <Menu disabled={!!busy || $operating}>
         {#snippet label()}{s.vehicle.openSaved}{/snippet}
         {#each cars as car (car)}
           <button onclick={() => load(car)}>{car}</button>
@@ -221,7 +224,7 @@
       <button
         class="card"
         onclick={() => (card.matched === "unknown" ? (choosing = card) : open(card))}
-        disabled={!!busy}
+        disabled={!!busy || $operating}
       >
         <span class="title">{card.name}</span>
         {#if meaning}<span class="small">{meaning}</span>{/if}

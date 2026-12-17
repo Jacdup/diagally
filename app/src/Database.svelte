@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { operations, operating } from "./operations";
   import { onMount } from "svelte";
   import { open } from "@tauri-apps/plugin-dialog";
   import { api, type Vehicles } from "./api";
@@ -13,8 +14,11 @@
 
   let busy = $state(!path);
 
-  onMount(async () => {
-    if (path) return;
+  onMount(() => {
+    if (!path) operations.run(restore).catch(report);
+  });
+
+  async function restore() {
     try {
       const saved = (await api.settings()).database;
       if (saved) await load(saved);
@@ -23,7 +27,7 @@
     } finally {
       busy = false;
     }
-  });
+  }
 
   async function load(chosen: string) {
     busy = true;
@@ -54,7 +58,7 @@
     <span>{s.database.label}</span>
     <div class="row">
       <input readonly value={path} placeholder={s.database.hint} title={path} aria-label={s.database.label} />
-      <button type="button" onclick={browse} disabled={busy}>{s.database.browse}</button>
+      <button type="button" onclick={() => operations.run(browse).catch(report)} disabled={busy || $operating}>{s.database.browse}</button>
     </div>
     {#if busy}
       <p class="muted small" role="status">{s.database.opening}</p>
