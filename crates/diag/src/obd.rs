@@ -194,14 +194,12 @@ pub fn connect<A: Adapter + ?Sized>(adapter: &mut A) -> Result<Link, elm::Error>
 fn supported<A: Adapter + ?Sized>(adapter: &mut A) -> Result<Vec<u8>, elm::Error> {
     let mut supported = Vec::new();
     for block in (0..=0xE0u8).step_by(0x20) {
-        let reply = adapter.request(&[CURRENT_DATA, block])?;
-        let [0x41, echoed, a, b, c, d] = reply[..] else {
-            return Err(unexpected(&reply));
+        let bits = match support_bitmap(adapter, block) {
+            Ok(bits) => bits,
+            // Some engines flag a next block, then leave it unanswered: keep what they said.
+            Err(e) if block > 0 && !matches!(e, elm::Error::Io(_)) => break,
+            Err(e) => return Err(e),
         };
-        if echoed != block {
-            return Err(unexpected(&reply));
-        }
-        let bits = u32::from_be_bytes([a, b, c, d]);
         supported.extend(
             (1..=32u8)
                 .filter(|i| bits & (1 << (32 - i)) != 0)
@@ -212,6 +210,15 @@ fn supported<A: Adapter + ?Sized>(adapter: &mut A) -> Result<Vec<u8>, elm::Error
         }
     }
     Ok(supported)
+}
+
+/// Which of the 32 PIDs after `block` the ECU supports, a bit each.
+fn support_bitmap<A: Adapter + ?Sized>(adapter: &mut A, block: u8) -> Result<u32, elm::Error> {
+    let reply = adapter.request(&[CURRENT_DATA, block])?;
+    match reply[..] {
+        [0x41, echoed, a, b, c, d] if echoed == block => Ok(u32::from_be_bytes([a, b, c, d])),
+        _ => Err(unexpected(&reply)),
+    }
 }
 
 /// Connects to `ecu` on a bus at `rate`, as the adapter may have talked to
@@ -586,6 +593,17 @@ mod tests {
         expected.extend([0x10, 0x11, 0x13, 0x15, 0x1C, 0x1F, 0x20, 0x21]);
         assert_eq!(link.supported, expected);
         assert!(!car.log.contains(&"0140".to_owned()), "{:?}", car.log);
+    }
+
+    #[test]
+    fn keeps_the_first_block_when_the_next_goes_unanswered() {
+        // PIDs 01 and 20, which says 01 20 answers; it doesn't.
+        let mut car = Car::on(ENGINE, &[("0100", "410080000001")]);
+        let link = connect(&mut car).unwrap();
+        assert_eq!(
+            (link.rate, link.supported),
+            (CanBitRate::Kbps500, vec![0x01, 0x20])
+        );
     }
 
     #[test]
