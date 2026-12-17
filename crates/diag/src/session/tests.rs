@@ -685,13 +685,15 @@ fn clearing_faults_reports_a_refusal() {
 }
 
 #[test]
-fn carries_on_over_a_new_adapter() {
+fn replacement_requires_an_explicit_reopen_before_any_command() {
     let mut session = opened();
-    let again = Fake::default().answers("745", &[("1003", "5003"), ("2101", "61015002")]);
-    session.replace_adapter(again).unwrap();
-    session.read_screen(&screen()).unwrap();
-    assert!(session.adapter.log[0].starts_with("can 745 "));
-    assert_eq!(session.adapter.log[1], "1003");
+    session.expert = true;
+    let other = Fake::default().answers("746", &[("1003", "5003")]);
+    session.replace_adapter(other).unwrap();
+    assert!(session.ecu().is_none());
+    assert!(session.read_screen(&screen()).is_err());
+    assert!(session.send_command(&[0x2e, 1, 0, 1]).is_err());
+    assert!(session.adapter.log.is_empty());
 }
 
 #[test]

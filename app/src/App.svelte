@@ -49,6 +49,8 @@
 
   onMount(() => {
     const listener = api.onInventoryInvalidated(() => {
+      ecu = null;
+      inventory++;
       cards = [];
       searched = false;
     }).catch(report);
@@ -64,6 +66,7 @@
     ecu = null;
   }
 
+  let inventory = $state(0);
   let disconnecting = $state(false);
   function disconnect() {
     disconnecting = true;
@@ -119,7 +122,7 @@
     {:else if active === "ecu"}
       <EcuEdit bind:database bind:vehicles bind:vehicle bind:cards bind:searched bind:ecu {expert} />
     {:else if active === "diagnostics"}
-      <Diagnostics {cards} {expert} />
+      <Diagnostics {cards} {expert} {inventory} />
     {:else if active === "dashboards"}
       <Dashboards {units} />
     {:else if active === "logs"}

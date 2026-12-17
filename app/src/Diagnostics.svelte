@@ -8,7 +8,7 @@
   import SystemChecks from "./SystemChecks.svelte";
 
   /** `cards`: the ECUs ECU Edit's last scan found. */
-  let { cards, expert }: { cards: Card[]; expert: boolean } = $props();
+  let { cards, expert, inventory }: { inventory: number; cards: Card[]; expert: boolean } = $props();
 
   const tabs = ["obd", "ecu", "readiness", "systems"] as const;
   let tab = $state<(typeof tabs)[number]>("obd");
@@ -29,5 +29,5 @@
 {:else if tab === "readiness"}
   <Readiness />
 {:else}
-  <SystemChecks scanned={defined.length > 0} />
+  {#key inventory}<SystemChecks scanned={defined.length > 0} />{/key}
 {/if}

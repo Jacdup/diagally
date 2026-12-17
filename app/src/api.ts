@@ -93,7 +93,7 @@ export type Systems = {
   problems: string[];
 };
 /** One of the car's ECUs taking part in a system. */
-export type Taking = {
+export type Taking = { generation: number;
   address: string;
   bus: Card["bus"];
   name: string;
@@ -305,7 +305,7 @@ export const api = {
    * reading, then only the checks' values.
    */
   readSystemEcu: (system: System, ecu: Taking, previous: Reading | null) =>
-    invoke<Reading>("read_system_ecu", { system, address: ecu.address, bus: ecu.bus, previous }),
+    invoke<Reading>("read_system_ecu", { system, generation: ecu.generation, address: ecu.address, bus: ecu.bus, previous }),
   evaluateSystem: (system: System, readings: Reading[]) =>
     invoke<Report>("evaluate_system", { system, readings }),
   /** The OBD values the car supports, finding where its engine answers the first time. */

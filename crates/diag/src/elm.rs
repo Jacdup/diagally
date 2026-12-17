@@ -2777,7 +2777,7 @@ mod tests {
     }
 
     #[test]
-    fn an_open_session_recovers_the_target_on_a_fresh_link() {
+    fn a_fresh_link_requires_reopening_the_target() {
         use crate::{
             db::EcuFile,
             session::{Error as SessionError, Session},
@@ -2793,9 +2793,9 @@ mod tests {
             session.send_command(&[0x21, 1]),
             Err(SessionError::Adapter(Error::Desynchronized))
         ));
-        script.push(says("022101", &["036101AA"]));
-        let mut resumed = session.release_adapter()(elm(script, Bus::None)).unwrap();
-        assert_eq!(resumed.send_command(&[0x21, 1]).unwrap(), [0x61, 1, 0xaa]);
+        let mut resumed = session.release_adapter()(elm(vec![], Bus::None)).unwrap();
+        assert!(resumed.ecu().is_none());
+        assert!(resumed.send_command(&[0x21, 1]).is_err());
     }
 
     #[test]

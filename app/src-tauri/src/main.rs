@@ -317,7 +317,7 @@ fn recover(state: &mut State, app: &AppHandle, error: Error) -> String {
     let Some(old) = state.session.take() else {
         return text(error);
     };
-    let _ = app.emit("inventory-invalidated", ());
+    invalidate_vehicle(state, app);
     let resume = old.release_adapter();
     let reopened = open_adapter(state.can_rate, &state.adapter, app)
         .and_then(|(link, _)| resume(link).map_err(text));
@@ -333,6 +333,7 @@ fn recover(state: &mut State, app: &AppHandle, error: Error) -> String {
 #[derive(Clone, Copy)]
 enum Job {
     ReadOnly,
+    Definition,
     // Screen presends and display requests come from the database and can write.
     Screen,
     Write,
@@ -542,7 +543,7 @@ async fn open_database(app: AppHandle, database: String) -> Result<Vehicles> {
         settings.database = database;
         save_settings(app, &settings);
         session(state)?.discovered_mut().clear();
-        state.layout = None;
+        invalidate_vehicle(state, app);
         let opened = Vehicles {
             vehicles: vehicles(&db),
             vehicle: settings.vehicle,
@@ -739,7 +740,7 @@ fn open_found(state: &mut State, app: &AppHandle, found: &Found) -> Result<EcuVi
     let card = card(db, found);
     let (units, choices) = field_details(&file, layout.as_ref());
     let protocol = file.obd.protocol;
-    on_session(state, app, Job::ReadOnly, |session| {
+    on_session(state, app, Job::Definition, |session| {
         session.open(file.clone())
     })?;
     if let Some(log) = session(state)?.screen_log() {
@@ -976,7 +977,7 @@ async fn press_button(
 #[tauri::command]
 async fn read_faults(app: AppHandle) -> Result<Vec<Fault>> {
     work(app, |state, app| {
-        on_session(state, app, Job::ReadOnly, Session::read_faults)
+        on_session(state, app, Job::Definition, Session::read_faults)
     })
     .await
 }
@@ -1008,7 +1009,7 @@ async fn send_command(app: AppHandle, command: String) -> Result<String> {
 #[tauri::command]
 async fn tester_present(app: AppHandle) -> Result<()> {
     work(app, |state, app| {
-        on_session(state, app, Job::ReadOnly, Session::tester_present)
+        on_session(state, app, Job::Definition, Session::tester_present)
     })
     .await
 }
@@ -1100,6 +1101,14 @@ fn main() {
         });
 }
 
+fn invalidate_vehicle(state: &mut State, app: &AppHandle) {
+    state.layout = None;
+    state.recording = None;
+    state.log_reading = None;
+    state.plugins.clear();
+    let _ = app.emit("inventory-invalidated", ());
+}
+
 impl State {
     fn found(&self) -> &[Found] {
         self.session.as_ref().map_or(&[], Session::discovered)
@@ -1112,6 +1121,7 @@ mod recovery_tests {
     #[test]
     fn reconnects_without_repeating_an_interrupted_screen_write() {
         for (kind, expert, retries) in [
+            (Job::Definition, false, false),
             (Job::Screen, true, false),
             (Job::Screen, false, false),
             (Job::Write, true, false),

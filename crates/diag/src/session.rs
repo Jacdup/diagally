@@ -427,42 +427,26 @@ impl<A: Adapter> Session<A> {
         self.adapter.close();
     }
 
-    /// Release the exclusive port before opening a replacement. Keep the
-    /// selected ECU, but never replay the command interrupted by the loss.
+    /// Drop the port and vehicle-specific state before reopening the adapter.
     pub fn release_adapter(self) -> impl FnOnce(A) -> Result<Self, Error> {
         let Self {
-            adapter,
-            expert,
-            ecu,
-            screen_log,
-            ..
+            expert, screen_log, ..
         } = self;
-        drop(adapter);
         move |adapter| {
-            let mut session = Self {
-                adapter,
+            Ok(Self {
                 expert,
-                ecu,
                 screen_log,
-                connection: Default::default(),
-            };
-            session.reconnect_target()?;
-            Ok(session)
+                ..Self::new(adapter)
+            })
         }
     }
 
-    /// Carries on over `adapter`, such as the same one opened again after it was
-    /// unplugged: reconnects to the open ECU, whose session is entered again on
-    /// the next request.
+    /// A replacement adapter can be connected to a different car.
     pub fn replace_adapter(&mut self, adapter: A) -> Result<(), Error> {
         self.connection = Default::default();
+        self.ecu = None;
         self.adapter = adapter;
-        self.reconnect_target()
-    }
-
-    fn reconnect_target(&mut self) -> Result<(), Error> {
-        self.forget_target();
-        self.reconnect()
+        Ok(())
     }
 
     /// The adapter is no longer set up for the open ECU, nor the ECU in its session.

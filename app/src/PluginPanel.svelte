@@ -33,9 +33,15 @@
     const focusing = window.onFocusChanged(({ payload: focused }) => {
       if (focused && failed) open();
     });
+    const invalidated = api.onInventoryInvalidated(() => {
+      view = undefined;
+      values = {};
+      failed = s.connectionChanged;
+    });
     const closing = window.onCloseRequested(() => api.pluginClose(id).catch(report));
     return () => {
       focusing.then((unlisten) => unlisten());
+      invalidated.then((unlisten) => unlisten());
       closing.then((unlisten) => unlisten());
     };
   });

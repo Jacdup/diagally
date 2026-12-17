@@ -13,6 +13,7 @@ const en = {
   proceed: "Continue",
   close: "Close",
   disconnect: "Disconnect",
+  connectionChanged: "Connection changed. Reopen this window.",
   connectedTo: (adapter: string) => `Connected to ${adapter}`,
   screens: {
     label: "Screens",

@@ -33,6 +33,7 @@ pub struct Systems {
 /// One of the car's ECUs taking part in a system.
 #[derive(Debug, Serialize)]
 pub struct Taking {
+    generation: u64,
     address: String,
     bus: Protocol,
     name: String,
@@ -90,7 +91,7 @@ pub async fn read_ecu_faults(app: AppHandle, address: String, bus: Protocol) -> 
             .ok_or("Scan again: that ECU is gone")?;
         let db = state.db.as_mut().ok_or(NO_DATABASE)?;
         let file = db.ecu_file(&href).map_err(text)?;
-        on_session(state, app, Job::ReadOnly, |session| {
+        on_session(state, app, Job::Definition, |session| {
             session.aside(|session| {
                 session.open(file.clone())?;
                 session.read_faults()
@@ -142,9 +143,11 @@ pub fn list_systems(app: AppHandle) -> Systems {
 pub async fn system_ecus(app: AppHandle, system: System) -> Result<Vec<Taking>> {
     work(app, move |state, _| {
         let db = state.db.as_ref().ok_or(NO_DATABASE)?;
+        let generation = state.session.as_ref().ok_or("Not connected")?.generation();
         Ok(systems::participants(&system, &db.ecus, state.found())
             .into_iter()
             .map(|participant| Taking {
+                generation,
                 address: participant.found.address.clone(),
                 bus: participant.found.bus,
                 name: card(db, participant.found).name,
@@ -163,9 +166,13 @@ pub async fn read_system_ecu(
     system: System,
     address: String,
     bus: Protocol,
+    generation: u64,
     previous: Option<Reading>,
 ) -> Result<Reading> {
     work(app, move |state, app| {
+        if session(state)?.generation() != generation {
+            return Err("Connection changed. Scan again.".into());
+        }
         let db = state.db.as_ref().ok_or(NO_DATABASE)?;
         let participant = systems::participants(&system, &db.ecus, state.found())
             .into_iter()
@@ -187,7 +194,7 @@ pub async fn read_system_ecu(
             .ok_or(NO_DATABASE)?
             .ecu_file(&href)
             .map_err(text)?;
-        on_session(state, app, Job::ReadOnly, |session| {
+        on_session(state, app, Job::Definition, |session| {
             session.aside(|session| {
                 systems::read(
                     session,
