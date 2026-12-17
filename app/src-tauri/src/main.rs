@@ -403,8 +403,9 @@ fn obd_link(state: &mut State, app: &AppHandle) -> Result<diag::obd::Link> {
     if let Some(link) = &state.obd {
         return Ok(link.clone());
     }
+    let rate = state.can_rate;
     let link = on_session(state, app, Job::ReadOnly, |session| {
-        session.run_on_adapter(|adapter| diag::obd::connect(adapter).map_err(Error::from))
+        session.run_on_adapter(|adapter| diag::obd::connect(adapter, rate).map_err(Error::from))
     })?;
     state.obd = Some(link.clone());
     Ok(link)

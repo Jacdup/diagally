@@ -184,9 +184,15 @@ pub struct Link {
 }
 
 /// Finds the bus the engine ECU answers OBD requests on, trying each in turn,
-/// and asks it which values it supports.
-pub fn connect<A: Adapter + ?Sized>(adapter: &mut A) -> Result<Link, elm::Error> {
+/// or only those at the speed `fixed`, and asks it which values it supports.
+pub fn connect<A: Adapter + ?Sized>(
+    adapter: &mut A,
+    fixed: Option<CanBitRate>,
+) -> Result<Link, elm::Error> {
     for (rate, ecus) in BUSES {
+        if fixed.is_some_and(|fixed| fixed != rate) {
+            continue;
+        }
         reach(adapter, rate, ecus[0])?;
         // UDS first: an engine that has it may answer 01 00 and no more.
         for uds in [true, false] {
@@ -199,7 +205,7 @@ pub fn connect<A: Adapter + ?Sized>(adapter: &mut A) -> Result<Link, elm::Error>
                         supported,
                     });
                 }
-                Err(e @ elm::Error::Io(_)) => return Err(e),
+                Err(e) if e.requires_reconnect() => return Err(e),
                 Err(_) => {}
             }
         }
@@ -216,8 +222,9 @@ fn supported<A: Adapter + ?Sized>(adapter: &mut A, uds: bool) -> Result<Vec<u8>,
     for block in (0..=0xE0u8).step_by(0x20) {
         let bits = match support_bitmap(adapter, uds, block) {
             Ok(bits) => bits,
+            Err(e) if e.requires_reconnect() => return Err(e),
             // Some engines flag a next block, then leave it unanswered: keep what they said.
-            Err(e) if block > 0 && !matches!(e, elm::Error::Io(_)) => break,
+            Err(_) if block > 0 => break,
             Err(e) => return Err(e),
         };
         supported.extend(
@@ -400,7 +407,7 @@ pub fn ecus<A: Adapter + ?Sized>(adapter: &mut A, link: &Link) -> Result<Vec<Ecu
         reach(adapter, link.rate, ecu)?;
         match ask(adapter, link.uds, 0x00) {
             Ok(_) => answering.push(ecu),
-            Err(e @ elm::Error::Io(_)) => return Err(e),
+            Err(e) if e.requires_reconnect() => return Err(e),
             Err(_) => {}
         }
     }
@@ -486,7 +493,7 @@ fn obd_codes<A: Adapter + ?Sized>(adapter: &mut A) -> Result<Vec<(String, u8)>, 
     for service in [STORED, PENDING, PERMANENT] {
         let codes = match codes(adapter, service) {
             // Not kept: refused, or left unanswered.
-            Err(e) if service == PERMANENT && !matches!(e, elm::Error::Io(_)) => continue,
+            Err(e) if service == PERMANENT && !e.requires_reconnect() => continue,
             codes => codes?,
         };
         listed.extend(codes.into_iter().map(|code| (code, service)));
@@ -638,9 +645,11 @@ mod tests {
                 .ecus
                 .get(id.as_str())
                 .and_then(|ecu| ecu.get(request.as_str()));
-            reply
-                .map(|reply| hex::parse(reply).unwrap())
-                .ok_or_else(|| elm::Error::Adapter("NO DATA".into()))
+            match reply {
+                Some(&"?") => Err(elm::Error::Configuration("AT SH".into())),
+                Some(reply) => Ok(hex::parse(reply).unwrap()),
+                None => Err(elm::Error::Adapter("NO DATA".into())),
+            }
         }
     }
 
@@ -689,7 +698,7 @@ mod tests {
             ENGINE,
             &[("0100", "4100BE1FA813"), ("0120", "412080000000")],
         );
-        let link = connect(&mut car).unwrap();
+        let link = connect(&mut car, None).unwrap();
         let mut expected = vec![0x01, 0x03, 0x04, 0x05, 0x06, 0x07, 0x0C, 0x0D, 0x0E, 0x0F];
         expected.extend([0x10, 0x11, 0x13, 0x15, 0x1C, 0x1F, 0x20, 0x21]);
         assert_eq!(link.supported, expected);
@@ -700,7 +709,7 @@ mod tests {
     fn keeps_the_first_block_when_the_next_goes_unanswered() {
         // PIDs 01 and 20, which says 01 20 answers; it doesn't.
         let mut car = Car::on(ENGINE, &[("0100", "410080000001")]);
-        let link = connect(&mut car).unwrap();
+        let link = connect(&mut car, None).unwrap();
         assert_eq!(
             (link.rate, link.supported),
             (CanBitRate::Kbps500, vec![0x01, 0x20])
@@ -713,7 +722,7 @@ mod tests {
             (CanBitRate::Kbps250, "18DA10F1"),
             &[("0100", "410000180000")],
         );
-        let link = connect(&mut car).unwrap();
+        let link = connect(&mut car, None).unwrap();
         assert_eq!(
             (link.rate, link.ecus[0]),
             (CanBitRate::Kbps250, ecu("18DA10F1", "18DAF110"))
@@ -737,9 +746,28 @@ mod tests {
     }
 
     #[test]
+    fn tries_only_the_speed_chosen() {
+        let replies = [("0100", "410000180000")];
+        let mut car = Car::on((CanBitRate::Kbps250, "7E0"), &replies);
+        connect(&mut car, Some(CanBitRate::Kbps250)).unwrap();
+        assert_eq!(car.log[0], "can 7E0 Some(Kbps250)");
+        assert!(connect(&mut car, Some(CanBitRate::Kbps500)).is_err());
+    }
+
+    #[test]
+    fn does_not_take_a_failed_set_up_for_silence() {
+        // Else the engine would pass for one without UDS, until disconnecting.
+        let replies = [("22F400", "?"), ("0100", "410000180000")];
+        let error = connect(&mut Car::on(ENGINE, &replies), None).unwrap_err();
+        assert!(matches!(error, elm::Error::Configuration(_)), "{error}");
+        let mut car = Car::on(ENGINE, &[]).with("7E1", &[("0100", "?")]);
+        assert!(ecus(&mut car, &link(&[])).is_err());
+    }
+
+    #[test]
     fn says_so_when_no_bus_answers() {
         let mut car = Car::on(ENGINE, &[]);
-        let error = connect(&mut car).unwrap_err();
+        let error = connect(&mut car, None).unwrap_err();
         assert!(error.to_string().contains("ignition"), "{error}");
     }
 
@@ -866,7 +894,7 @@ mod tests {
             ("22F40D", "62F40D32"),
         ];
         let mut car = Car::on(ENGINE, &replies);
-        let link = connect(&mut car).unwrap();
+        let link = connect(&mut car, None).unwrap();
         assert!(link.uds);
         assert_eq!(link.supported, [0x04, 0x05, 0x0C, 0x0D]);
         let values = read(&mut car, &link, &[0x0D, 0x0C, 0x05, 0x04]).unwrap();

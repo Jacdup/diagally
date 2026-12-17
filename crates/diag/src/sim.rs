@@ -629,7 +629,7 @@ mod tests {
     #[test]
     fn answers_obd_as_a_car_on_the_move() {
         let mut simulator = Simulator::new(Database::empty());
-        let link = obd::connect(&mut simulator).unwrap();
+        let link = obd::connect(&mut simulator, None).unwrap();
         let simulated: Vec<u8> = (1..=0xFF)
             .filter(|&pid| driving(pid, Duration::ZERO).is_some())
             .collect();
@@ -648,7 +648,7 @@ mod tests {
     #[test]
     fn has_an_emissions_fault_until_cleared() {
         let mut simulator = Simulator::new(Database::empty());
-        let link = obd::connect(&mut simulator).unwrap();
+        let link = obd::connect(&mut simulator, None).unwrap();
         assert!(link.supported.contains(&obd::MONITOR_STATUS));
         let ecus = obd::ecus(&mut simulator, &link).unwrap();
         let ids: Vec<&str> = ecus.iter().map(|ecu| ecu.request_id).collect();
