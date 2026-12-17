@@ -224,19 +224,13 @@ pub(crate) fn discover<A: Adapter + ?Sized>(
             let mut profile = Capabilities::default();
             let mut responded = false;
             for uds in [false, true] {
+                let service = if uds { READ_DATA } else { CURRENT_DATA };
                 match supported(adapter, uds) {
                     Ok(ids) => {
+                        profile.services.insert(service, Availability::Available);
                         responded = true;
                         adapter.confirm_obd_rate(rate);
                         profile.pids[usize::from(uds)] = ids;
-                    }
-                    Err(elm::Error::UnsupportedService) => {
-                        known = Some(rate);
-                        adapter.confirm_obd_rate(rate);
-                    }
-                    Err(e) if unavailable(&e) => continue,
-                    Err(elm::Error::Invalid(_) | elm::Error::Mismatch) if include_faults => {
-                        continue;
                     }
                     Err(elm::Error::Adapter(note))
                         if note == "CAN ERROR" && !responded && profiles.is_empty() =>
@@ -244,7 +238,16 @@ pub(crate) fn discover<A: Adapter + ?Sized>(
                         rejected = Some(rate);
                         break;
                     }
-                    Err(e) => return Err(e),
+                    Err(e) => {
+                        if matches!(
+                            e,
+                            elm::Error::UnsupportedService | elm::Error::NegativeReply(_)
+                        ) {
+                            known = Some(rate);
+                            adapter.confirm_obd_rate(rate);
+                        }
+                        profile.services.insert(service, availability(e)?);
+                    }
                 }
             }
             if rejected == Some(rate) {
@@ -359,6 +362,7 @@ fn query<A: Adapter + ?Sized>(adapter: &mut A, request: &[u8]) -> Result<Vec<u8>
         [0x7f, sid, 0x11 | 0x12 | 0x31] if *sid == request[0] => {
             Err(elm::Error::UnsupportedService)
         }
+        [0x7f, sid, code] if *sid == request[0] => Err(elm::Error::NegativeReply(*code)),
         _ => Ok(reply),
     }
 }
@@ -701,7 +705,7 @@ pub(crate) fn faults<A: Adapter + ?Sized>(
                     service,
                     status,
                 }));
-            link.profiles.entry(id).or_default().services = states;
+            link.profiles.entry(id).or_default().services.extend(states);
         }
     }
     Ok(report)
@@ -1163,6 +1167,27 @@ mod tests {
             assert_eq!(values, BTreeMap::from([(12, 1024.), (13, 50.)]));
             link.profiles.get_mut("7E0").unwrap().pids[1].push(5);
             assert_eq!(read(&mut car, &mut link, &[5, 12, 13]).unwrap()[&5], 40.);
+        }
+    }
+
+    #[test]
+    fn optional_probes_preserve_verified_capabilities() {
+        for (reply, status) in [
+            ("7F2222", Availability::Failed),
+            ("62F400FF", Availability::Malformed),
+        ] {
+            let mut car = Car::on(ENGINE, &[("0100", "4100FF")]).with(
+                "7E1",
+                &[
+                    ("0100", "410080180000"),
+                    ("22F400", reply),
+                    ("0101", "410100000000"),
+                ],
+            );
+            let link = connect(&mut car, None).unwrap();
+            assert!(link.supported.contains(&13));
+            assert_eq!(link.profiles["7E1"].services[&READ_DATA], status);
+            assert!(readiness(&mut car, &link).is_ok());
         }
     }
 

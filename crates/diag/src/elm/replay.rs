@@ -80,6 +80,7 @@ fn error_kind(error: &Error) -> &'static str {
         Error::PendingTimeout => "PendingTimeout",
         Error::Desynchronized => "Desynchronized",
         Error::StpxUnsupported => "StpxUnsupported",
+        Error::NegativeReply(_) => "NegativeReply",
         Error::UnsupportedService => "UnsupportedService",
         Error::NotConnected => "NotConnected",
     }
