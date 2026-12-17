@@ -55,3 +55,16 @@ test("partial and legacy measurements cannot imply full-trip economy", () => {
     assert.equal(result.economy, null);
   }
 });
+
+test("legacy totals stay visible with unverified coverage", () => {
+  const legacy = JSON.parse('{"distance_km":100,"fuel_l":6,"driving_s":7200,"max_speed_kmh":130}');
+  for (const row of [legacy, { ...legacy, sampled_s: 0, speed_s: 0, fuel_s: 0 }]) {
+    const result = summary(row, "metric", true);
+    assert.deepEqual(result.distance, [100, "km"]);
+    assert.deepEqual(result.average, [50, "km/h"]);
+    assert.deepEqual(result.top, [130, "km/h"]);
+    assert.deepEqual(result.fuel, [6, "L"]);
+    assert.equal(result.complete, false);
+    assert.equal(result.economy, null);
+  }
+});

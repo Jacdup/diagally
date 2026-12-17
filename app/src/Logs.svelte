@@ -35,8 +35,8 @@
           </thead>
           <tbody>
             {#each days as [day, driven] (day)}
-              {@const sum = summary(driven, units)}
               {@const [when, connection] = day.split("|")}
+              {@const sum = summary(driven, units, !connection)}
               <tr>
                 <th scope="row">
                   {date(when)}
@@ -45,13 +45,13 @@
                     {:else if connection === "demo"}{s.logs.demo}
                     {:else}{s.logs.connection} {connection}{/if}
                   </div>
-                  {#if !sum.complete}<div class="small">{s.logs.partial}</div>{/if}
+                  {#if connection && !sum.complete}<div class="small">{s.logs.partial}</div>{/if}
                 </th>
                 <td>{figure(sum.distance)}</td>
                 <td>{sum.distance ? s.logs.duration(driven.driving_s) : figure(null)}</td>
                 <td>{figure(sum.average, 0)}</td>
                 <td>{figure(sum.fuel)}
-                  {#if sum.fuel}<div class="small">{driven.estimated_s ? s.logs.estimate : s.logs.measured}</div>{/if}</td>
+                  {#if connection && sum.fuel}<div class="small">{driven.estimated_s ? s.logs.estimate : s.logs.measured}</div>{/if}</td>
                 <td>{figure(sum.economy)}</td>
                 <td>{figure(sum.top, 0)}</td>
               </tr>
