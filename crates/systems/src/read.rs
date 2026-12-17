@@ -291,7 +291,7 @@ mod tests {
             _: &str,
             _: &str,
             _: &str,
-            _: CanBitRate,
+            _: Option<CanBitRate>,
         ) -> Result<(), elm::Error> {
             Ok(())
         }

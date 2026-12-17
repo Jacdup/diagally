@@ -12,6 +12,7 @@ use crate::elm::log::tests::Captured;
 /// written "<session>:<request>" gets its reply only in that session.
 #[derive(Default)]
 struct Fake {
+    fail_setup: bool,
     replies: BTreeMap<(String, String), String>,
     target: String,
     session: String,
@@ -34,8 +35,11 @@ impl Adapter for Fake {
         _: &str,
         tx: &str,
         rx: &str,
-        rate: CanBitRate,
+        rate: Option<CanBitRate>,
     ) -> Result<(), elm::Error> {
+        if self.fail_setup {
+            return Err(elm::Error::Configuration("AT SH".into()));
+        }
         self.target = tx.into();
         self.log.push(format!("can {tx} {rx} {rate:?}"));
         Ok(())
@@ -160,6 +164,18 @@ fn found(address: &str, bus: Protocol, href: &str, ident: [&str; 4]) -> Found {
 }
 
 #[test]
+fn scan_stops_on_failed_adapter_setup() {
+    let mut adapter = vehicle();
+    adapter.fail_setup = true;
+    let mut session = Session::new(adapter);
+    let result = session.scan(&database(), Some("X84"), |_, _, _| {});
+    assert!(matches!(
+        result,
+        Err(Error::Adapter(elm::Error::Configuration(_)))
+    ));
+}
+
+#[test]
 fn scans_a_vehicle_like_ddt4all() {
     let mut session = Session::new(vehicle());
     let mut progress = Vec::new();
@@ -198,13 +214,13 @@ fn scans_a_vehicle_like_ddt4all() {
     );
     let expected = [
         // EPS refuses UDS: the KWP2000 identification record instead.
-        "can 742 762 Kbps500",
+        "can 742 762 None",
         "1003",
         "10C0",
         "2180",
         "1081",
         // UCH identifies over UDS, then goes back to its default session.
-        "can 745 765 Kbps500",
+        "can 745 765 None",
         "1003",
         "22F1A0",
         "22F18A",
@@ -388,7 +404,7 @@ fn finds_the_definition_an_ecu_answers_in_full() {
     // isn't a read.
     assert_eq!(
         session.adapter.log,
-        ["can 745 765 Kbps500", "10C0", "2101", "2103", "2102"]
+        ["can 745 765 None", "10C0", "2101", "2103", "2102"]
     );
 }
 
@@ -499,7 +515,7 @@ fn opened() -> Session<Fake> {
             ("2101", "61015002"),
             ("2102", "610207"),
             ("2103", "7F2112"),
-            ("2E010082", "6E01"),
+            ("2E010082", "6E0100"),
             ("1902FF", "5902FF90121609"),
             ("14FFFFFF", "7F1422"),
         ],
@@ -523,7 +539,7 @@ fn screen() -> Screen {
 fn opens_in_the_extended_session_at_the_scans_speed() {
     // The definition says 250 kbit/s, but the scan found the ECU at 500.
     let session = opened();
-    assert_eq!(session.adapter.log, ["can 745 765 Kbps500", "1003"]);
+    assert_eq!(session.adapter.log, ["can 745 765 None", "1003"]);
     let names: Vec<&str> = session
         .sessions()
         .iter()
@@ -678,7 +694,7 @@ fn sends_commands_typed_by_the_user() {
         Err(Error::Blocked(0x2E))
     ));
     session.expert = true;
-    assert_eq!(session.send_command(&write).unwrap(), [0x6E, 0x01]);
+    assert_eq!(session.send_command(&write).unwrap(), [0x6E, 0x01, 0]);
     assert!(
         matches!(session.send_command(&[0x21, 0x03]), Err(Error::Refused(n)) if n.code == 0x12)
     );
@@ -713,7 +729,7 @@ fn sends_commands_typed_by_the_user() {
 fn reconnects_the_open_ecu_after_working_on_the_adapter() {
     let mut session = opened();
     session
-        .run_on_adapter(|adapter| adapter.connect_can("7A", "7E0", "7E8", CanBitRate::Kbps500))
+        .run_on_adapter(|adapter| adapter.connect_can("7A", "7E0", "7E8", None))
         .unwrap()
         .unwrap();
     session.read_screen(&screen()).unwrap();
@@ -733,6 +749,22 @@ fn starts_the_session_again_after_the_ignition_was_off() {
     session.send_command(&[0x21, 0x01]).unwrap();
     session.send_command(&[0x21, 0x01]).unwrap();
     assert_eq!(session.adapter.log, ["1003", "2101", "2101"]);
+}
+
+#[test]
+fn leaves_a_refused_session_unknown_without_repeating_it_on_reads() {
+    let mut session = opened();
+    session
+        .adapter
+        .replies
+        .insert(("745".into(), "10C0".into()), "7F1012".into());
+    session.set_session(&[0x10, 0xc0]).unwrap();
+    assert!(matches!(
+        session.open_ecu().unwrap().state,
+        SessionState::Unconfirmed(_)
+    ));
+    session.send_command(&[0x21, 1]).unwrap();
+    assert_eq!(&session.adapter.log[2..], ["10C0", "2101"]);
 }
 
 #[test]

@@ -25,7 +25,13 @@ impl Fake {
 }
 
 impl Adapter for Fake {
-    fn connect_can(&mut self, _: &str, tx: &str, _: &str, _: CanBitRate) -> Result<(), elm::Error> {
+    fn connect_can(
+        &mut self,
+        _: &str,
+        tx: &str,
+        _: &str,
+        _: Option<CanBitRate>,
+    ) -> Result<(), elm::Error> {
         self.log.push(format!("can {tx}"));
         Ok(())
     }
@@ -214,7 +220,13 @@ fn lists_each_plugin_once_with_a_window() {
 struct Echo;
 
 impl Adapter for Echo {
-    fn connect_can(&mut self, _: &str, _: &str, _: &str, _: CanBitRate) -> Result<(), elm::Error> {
+    fn connect_can(
+        &mut self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: Option<CanBitRate>,
+    ) -> Result<(), elm::Error> {
         Ok(())
     }
 

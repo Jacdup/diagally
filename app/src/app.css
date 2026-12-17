@@ -190,6 +190,9 @@ h3 {
 main {
   flex: 1;
   overflow: auto;
+  /* Room for the scrollbar is kept, so it can't narrow a screen's layout, whose
+     height follows its width, and come and go with it. */
+  scrollbar-gutter: stable;
   padding: 1.25rem;
 }
 

@@ -190,8 +190,8 @@ export const api = {
   logFolder: () => invoke<string>("log_folder"),
   adapters: () => invoke<Port[]>("adapters"),
   carsOnEthernet: () => invoke<EthernetCar[]>("cars_on_ethernet"),
-  connect: (adapter: string, database: string) =>
-    invoke<Connected>("connect", { adapter, database }),
+  connect: (adapter: string, database: string, canRate: number | null) =>
+    invoke<Connected>("connect", { adapter, database, canRate }),
   disconnect: () => invoke<void>("disconnect"),
   scan: (vehicle: string) => invoke<Card[]>("scan", { vehicle }),
   onScanProgress: (handle: (progress: Progress) => void): Promise<UnlistenFn> =>

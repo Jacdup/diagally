@@ -27,7 +27,7 @@ impl Adapter for Fake {
         _: &str,
         tx: &str,
         rx: &str,
-        rate: CanBitRate,
+        rate: Option<CanBitRate>,
     ) -> Result<(), elm::Error> {
         self.log.push(format!("can {tx} {rx} {rate:?}"));
         Ok(())
@@ -107,7 +107,7 @@ fn connects_by_address_and_sends_requests() {
     );
     assert_eq!(
         adapter.log,
-        ["can 745 765 Kbps500", "session 10C0", "3B2400"]
+        ["can 745 765 Some(Kbps500)", "session 10C0", "3B2400"]
     );
     assert!(
         screen.lines.contains(&"7B 24".to_owned()),

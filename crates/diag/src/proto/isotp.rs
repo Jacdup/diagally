@@ -161,7 +161,7 @@ fn kind(frame: &[u8]) -> u8 {
 }
 
 fn single_payload(frame: &[u8]) -> Option<&[u8]> {
-    if kind(frame) != SINGLE {
+    if frame.len() > 8 || kind(frame) != SINGLE {
         return None;
     }
     match usize::from(frame[0] & 0x0F) {
@@ -186,17 +186,26 @@ fn multi(frames: &[&[u8]]) -> Result<Vec<u8>, Error> {
     if len < 8 {
         return Err(Error::BadReply("first frame for a single-frame length"));
     }
-    let mut payload = first.get(2..8).unwrap_or(&first[2..]).to_vec();
+    if first.len() != 8 || rest.len() != (len - 6).div_ceil(7) {
+        return Err(Error::BadReply(
+            "invalid first frame or consecutive frame count",
+        ));
+    }
+    let mut payload = first[2..].to_vec();
     for (i, frame) in rest.iter().enumerate() {
-        if kind(frame) != CONSECUTIVE || usize::from(frame[0] & 0x0F) != (i + 1) % 16 {
-            return Err(Error::BadReply("consecutive frame missing or out of order"));
+        let needed = (len - payload.len()).min(7);
+        // Only the last frame may be short. Any trailing CAN padding
+        // is outside the advertised payload, regardless of its byte value.
+        if frame.len() > 8
+            || frame.len() <= needed
+            || frame[0] != (CONSECUTIVE << 4) | (((i + 1) % 16) as u8)
+        {
+            return Err(Error::BadReply(
+                "incomplete or out-of-order consecutive frame",
+            ));
         }
-        payload.extend_from_slice(frame.get(1..8).unwrap_or(&frame[1..]));
+        payload.extend_from_slice(&frame[1..=needed]);
     }
-    if payload.len() < len {
-        return Err(Error::BadReply("reply ends before its length"));
-    }
-    payload.truncate(len);
     Ok(payload)
 }
 
@@ -292,6 +301,24 @@ mod tests {
         assert_eq!(reply(&broadcasts, 0x21).unwrap(), "01020304");
     }
 
+    #[test]
+    fn rejects_short_frames_even_if_later_padding_covers_the_length() {
+        for frames in [
+            vec!["1009620102AA", "21BBCCDDEEFF0011"],
+            vec!["100E620102AABBCC", "21DDEE", "22FFAABBCCDDEEFF"],
+            vec!["1009620102AABBCC", "21DDEEFF", "2200"],
+            vec!["1009620102AABBCC", "21DDEEFF0000000000"],
+            vec!["036201020000000000"],
+        ] {
+            assert!(reply(&frames, 0x22).is_err());
+        }
+        for last in ["21DDEEFF", "21DDEEFFAAAAAAAA"] {
+            assert_eq!(
+                reply(&["1009620102AABBCC", last], 0x22).unwrap(),
+                "620102AABBCCDDEEFF"
+            );
+        }
+    }
     #[test]
     fn rejects_broken_replies() {
         assert_eq!(reply(&[], 0x22), Err(Error::NoReply));

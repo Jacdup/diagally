@@ -1,7 +1,8 @@
 //! Replays real ELM327 sessions recorded by ddt4all (`tests/fixtures/elm_traces.txt`,
 //! cut from ddt4all logs by `tools/elm_traces.py`). Each case's recorded exchanges
 //! must be used up in order, so diagally sends exactly what ddt4all sent, and its
-//! results must be what ddt4all made of the same replies.
+//! results must be what ddt4all made of the same replies. Reads aren't counted here:
+//! ddt4all doesn't count them by default.
 
 use std::cell::RefCell;
 use std::io::{Cursor, Write};
@@ -74,6 +75,11 @@ fn error_kind(error: &Error) -> &'static str {
         Error::Adapter(_) => "Adapter",
         Error::Frames(_) => "Frames",
         Error::Invalid(_) => "Invalid",
+        Error::Configuration(_) => "Configuration",
+        Error::Mismatch => "Mismatch",
+        Error::PendingTimeout => "PendingTimeout",
+        Error::Desynchronized => "Desynchronized",
+        Error::StpxUnsupported => "StpxUnsupported",
         Error::NotConnected => "NotConnected",
     }
 }
@@ -138,7 +144,7 @@ fn run(case: &Case) {
         };
         let words: Vec<&str> = action.split_whitespace().collect();
         if words == ["init"] {
-            let got = match Elm::init(adapter.clone()) {
+            let got = match Elm::init_within(adapter.clone(), None, &mut None) {
                 Ok(started) => elm.insert(started).identity().to_owned(),
                 Err(error) => format!("error {}", error_kind(&error)),
             };
@@ -146,19 +152,25 @@ fn run(case: &Case) {
             continue;
         }
         let elm = elm.get_or_insert_with(|| Elm::new(adapter.clone()));
+        elm.counting = Counting::Off;
         match words.as_slice() {
-            ["manual"] => elm.manual_flow_control = true,
+            ["manual"] => elm.flow = Flow::Manual,
             ["unmasked"] => elm.mask_fault_reads = false,
             ["connect", "can", tx, rx, bit_rate] => {
-                elm.connect_can(tx, rx, rate(bit_rate)).expect("connects");
+                elm.connect_can(tx, rx, Some(rate(bit_rate)))
+                    .expect("connects");
             }
             ["connected", "can", tx, rx, bit_rate, manual @ ..] => {
                 elm.bus = Bus::Can {
                     request_id: tx.to_string(),
                     response_id: rx.to_string(),
-                    rate: rate(bit_rate),
+                    rate: Some(rate(bit_rate)),
                 };
-                elm.manual_flow_control = manual == ["manual"];
+                elm.flow = if manual == ["manual"] {
+                    Flow::Manual
+                } else {
+                    Flow::Auto
+                };
             }
             ["connected", "kline"] => {
                 elm.bus = Bus::KLine {

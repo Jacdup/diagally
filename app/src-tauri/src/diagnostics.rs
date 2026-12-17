@@ -14,7 +14,7 @@ use serde::Serialize;
 use systems::{Part, Reading, Report, System};
 use tauri::{AppHandle, Manager};
 
-use crate::{Result, card, on_session, text, work};
+use crate::{Job, Result, card, on_session, text, work};
 
 /// The systems to choose from, and where more can be added.
 #[derive(Debug, Serialize)]
@@ -128,7 +128,7 @@ pub async fn read_system_ecu(
             .ok_or("Not connected")?
             .ecu_file(&href)
             .map_err(text)?;
-        on_session(state, app, true, |session| {
+        on_session(state, app, Job::ReadOnly, |session| {
             systems::read(
                 session,
                 file.clone(),

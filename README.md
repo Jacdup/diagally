@@ -2,7 +2,7 @@
 
 Diagnostics for Renault and Nissan vehicles through an ELM327-compatible adapter, or over Ethernet (DoIP) on newer cars, with a deliberately minimal interface.
 
-**Status:** early development. Not yet tried on a car.
+**Status:** early development. Scans and live reads have been tested on one car with an ELM327 clone and a Renolink cable. See [hardware validation](docs/hardware-validation.md) for limits.
 
 ## Run
 
@@ -13,6 +13,8 @@ cd app
 npm install
 npm run tauri dev
 ```
+
+`npm run release` starts it the same way from an optimized build: slower to build, but faster to use.
 
 Choose **Demo** as the connection to try diagally without an adapter or a car: a simulated vehicle answers from your `ecu.zip`.
 

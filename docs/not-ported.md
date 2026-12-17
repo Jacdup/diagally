@@ -32,6 +32,30 @@ Differences from ddt4all:
 - "Response pending" while the chip does ISO-TP is waited out with
   `STPX D:3E80,R:1`, as on plain ELMs.
 
+### The Renolink cable
+
+The OBDLink SX copy sold for Renolink is a special case (`elm/renolink.rs`). It says
+"OBDLink SX r4.3.1" and "STN2120 v2.0.1". Both must match. Two consistent,
+complete STI replies are required even for a plain adapter (two question marks).
+Unknown old STN profiles are refused. STN1110 before 4.2 uses plain framing.
+Monitoring and K-line are disabled on the cable. ddt4all doesn't know
+the cable, and can't reach an ECU through it:
+
+- **Header:** the cable forgets the header, the filter and formatting on `AT SP`, so
+  diagally sets the protocol before the header and flow control. ddt4all sets the
+  header first, so its requests go to `7DF`.
+- **Framing:** even with `AT CAF0` the cable adds the length byte to what it sends, and
+  runs the frames of a reply together on one line. diagally sends requests without the
+  length byte, cuts replies apart by their frame headers, and doesn't count reads or
+  do flow control itself. Requests must fit one frame (7 bytes); longer ones, such as
+  writing a VIN, are refused. ddt4all frames requests itself, so the ECU reads the
+  length byte as the service: on an engine ECU, a 4-byte request would arrive as OBD
+  service 04, clear fault codes.
+- **Timing:** it garbles commands sent soon after its prompt, so diagally waits 20 ms
+  before each. About 1 in 250 was still garbled in testing. CAN setup now requires a
+  positive acknowledgement and prompt at each step. A failure requires fresh setup. `AT ST` can't make it wait past
+  0.5 s for a reply, so diagally sends `STPTO 1020`.
+
 Not ported:
 
 | Feature | ddt4all | Where it goes in diagally |
@@ -48,12 +72,8 @@ Not ported:
   - It saves settings per port (RTS/CTS, DSR/DTR, timeouts) in `core/elm/device_manager.py` and `options.py`.
   - ELS27 V5 also gets `ATSP6`, `ATSH81` at connect.
   - diagally uses one setting for every adapter: 8N1, no flow control.
-- **Reply-count cache:** ddt4all can append the expected number of reply frames to a request, so the adapter answers without waiting out its timeout (`l1_cache`). It is off by default (`opt_n1c`).
-- **Double bit-rate detection:** when an ECU's bit rate is uncertain, ddt4all tries 250k, sends `0210C0`, and switches to 500k on `CAN ERROR` (`set_can_addr`, `brp`). It can also force the CAN line by choice (`canline`). diagally takes the rate from the ECU file.
 - **CAN timeout option:** `cantimeout` sends `AT ST`. diagally keeps `AT ST FF`, the most an ELM327 waits (1.02 s), as ddt4all does by default. ddt4all's 1500 ms while clearing faults (`param_widget.py` `clearDTC`) comes to the same `FF`.
-- **Logging:** diagally writes `elm_ddt.txt`, `ecu_ddt.txt` and `screens.txt` in ddt4all's formats, with UTC times, and not in the demo, as ddt4all. It leaves out:
-  - adapter init (`ATZ`, `ATI`), which runs before the log is attached
-  - the `Connect to: [<ECU>]` markers, so `tools/elm_traces.py` cuts no scan cases from diagally's logs
+- **Logging:** diagally writes `elm_ddt.txt`, `ecu_ddt.txt` and `screens.txt` in ddt4all's formats, with UTC times, and not in the demo, as ddt4all. It leaves out the `Connect to: [<ECU>]` markers, so `tools/elm_traces.py` cuts no scan cases from diagally's logs
 - **Error counters:** frame errors, `BUFFER FULL`, `?`, `NO DATA`, timeouts, RX and CAN errors. diagally only uses frame errors and `BUFFER FULL`, to switch to manual flow control.
 - **Custom USB-CAN device** (`core/usbdevice`).
 - **DoIP settings:** the gateway's address, port and timeout. diagally finds cars itself. Also the entity status and power mode requests, which ddt4all defines but doesn't send, and TLS connections.
@@ -61,7 +81,7 @@ Not ported:
 ## Session omissions (scanning, screens, faults)
 
 - **Scanning:**
-  - other CAN lines and scanning at 250k (`ecu_scanner.py` `scan`, `canline`)
+  - other CAN lines (`ecu_scanner.py` `scan`, `canline`)
   - ISO 9141 addresses, which ddt4all doesn't scan either
 - **Writing to the adapter:** raw ELM commands (ddt4all's manual command sends them unchecked), and per-request ELM logging in the UI log.
 - **Simulation mode:** ddt4all's canned replies (`param_widget.py`, `ecu_scanner.py`).
@@ -76,10 +96,21 @@ Not ported:
 
 **Adapter**
 - **Separation time:** ISO-TP separation times F1–F9 mean 100–900 µs, as in ISO 15765-2. ddt4all reads them as 100–900 ms, which is only slower.
-- **Speed probing:** speeds the user didn't pick get 1.5 s to answer. ddt4all gives 5 s for `ATZ` and 0.75 s for `ATI`.
+- **Speed probing:** the speed last verified on that port is tried first. Each speed is first asked `ATI`: 5 s to answer with a prompt at the first, as the adapter may still be resetting after the last session, and 1.5 s at the others. Only a speed that answers is reset (`ATZ`), with 5 s for it: the Renolink cable takes 4. ddt4all tries the speed the user picks, and resets at every speed, with 5 s for `ATZ` and 0.75 s for `ATI`.
 - **Connecting:** no bare carriage return is sent, because that repeats the adapter's last command.
 - **Manual flow control:** diagally stops asking for consecutive frames that never come. ddt4all loops forever.
-- **"Response pending":** every such notice is ignored when the real reply also came. ddt4all drops only the first. On CAN, when only the notice came, diagally keeps the adapter listening with tester presents that want no reply (`3E 80`) until the real reply comes, or the ECU stays silent for 5 s. ddt4all returns the notice, and the reply turns up unread during its next tester present. On K-line, where anything sent could collide with the ECU's reply, diagally listens instead with `AT MA`, which sends nothing, and stops it with a space. ELM327s from v2.1 wait by themselves on CAN and KWP2000; clones don't.
+- **Counted reads:** an ELM327 waits for more frames after a reply: about 1 s for each of the first four requests to an ECU, until it has learned how fast that one is. Told how many frames to expect, it answers at once, so diagally counts its reads (sessions, `1A`, `21`, `22`, tester present) as with manual flow control: one frame, then the rest of a longer reply.
+  - It starts once an ECU has answered, and stops for good if the adapter can't do it.
+  - A reply that doesn't answer the read, as from an ECU that also broadcasts on its reply ID, is asked for again uncounted, as are that ECU's later ones.
+  - Writes and fault reads aren't counted, so a late reply isn't missed. The first few to an ECU can take 1 s longer.
+  - Multi-frame requests retain the full timeout and require clearance before each block. WAIT is accepted up to three times within the same adapter exchange. Without clearance by the prompt, transmission stops. Writes are never retried on an ambiguous reply.
+
+  ddt4all counts replies with manual flow control only, or from the second time a request is sent (`l1_cache`), which is off by default (`opt_n1c`).
+- **"Response pending":** every such notice is ignored when the real reply also came. ddt4all drops only the first. On CAN, when only the notice came, diagally keeps the adapter listening with tester presents that want no reply (`3E 80`) until the real reply comes, or the 5 s deadline expires. A timeout ends the request without resending it. ddt4all returns the notice, and the reply turns up unread during its next tester present. On K-line, where anything sent could collide with the ECU's reply, diagally listens instead with `AT MA`, which sends nothing, and stops it with a space. ELM327s from v2.1 wait by themselves on CAN and KWP2000; clones don't.
+- **Adapter recovery.** Setup commands require a positive acknowledgement. A lost
+  prompt requires reopening and identifying the adapter before configuring a
+  target again. Screen jobs are never replayed after reconnection. Only accepted
+  sessions are kept alive.
 - **K-line replies:** adapter notes such as `BUS INIT: ...OK` aren't mixed into the reply bytes.
 - **Reply cache:** every request goes to the ECU. ddt4all's plugins get the first reply to a request again each time they send it, as its cache (`rsp_cache`) is never cleared. Its screens bypass the cache.
 
@@ -99,7 +130,7 @@ Not ported:
 - **Identification by address:** where several definitions fit an ECU's identity, one at the ECU's address wins. ddt4all takes the first in its database wherever it is: left and right twins share an identity, and some definitions a placeholder one, so it can name an ECU after one at another address.
 - **Scan results:** a scan also lists ECUs that answer but have no definition in the database. ddt4all only logs them.
 - **Closest matches:** ECUs a scan didn't identify exactly can be matched by testing. diagally tries every definition in the database for the ECU's address and bus, sending only its reads (21 and 22). It keeps the definition whose reads the ECU answers the largest share of, and stops at one it answers in full. The search can be cancelled: ECUs searched in full keep their match. ddt4all has no such search.
-- **CAN speed:** ECUs are reached at the speed the scan found them at (500 kbit/s), whatever their definition says. ddt4all uses the definition's (250 kbit/s for 250000 or 10400). A closest match from another model can name the wrong speed, and sending at it fills the car's bus with errors.
+- **CAN speed:** the car's own, which diagally finds itself. It starts at 500 kbit/s. If the adapter can't send the start of a session (`CAN ERROR`), it tries once more and then at 250 kbit/s, the speed of some older cars (Laguna II, Vel Satis, Espace IV), and stays at whichever works. If the first target is silent at 250 after transmission failed at 500, the next target starts at 250 provisionally. A matching reply locks the speed. across targets until disconnect. The connection screen also offers fixed 250 and 500 kbit/s speeds. ddt4all scans at 500 kbit/s unless the user picks 250, and then uses the definition's speed (250 for 250000 or 10400, a placeholder most definitions have), or tries both for ECUs marked so ("double BRP"). Sending at the wrong speed fills the car's bus with errors.
 - **Tester present:** if an ECU refuses its definition's tester present as an unsupported sub-function (3E 01 to a UDS ECU), diagally sends the standard 3E 00 from then on. ddt4all keeps sending the refused one, and the ECU's session can lapse.
 - **Opening screens:** a screen's opening requests ("presend") go out once, when the screen opens. ddt4all sends them on every manual refresh and never in continuous refresh.
 - **Buttons:** a button's requests stop at the first one the ECU refuses. ddt4all carries on.
@@ -118,6 +149,7 @@ Not ported:
   - ZOE water pump: the pump timer is read only. ddt4all's reset of it writes 0x40000000, not 0, and what 0 is for that signed 32-bit data is unclear.
   - Clio III EPS: writing the VIN works. ddt4all's has failed since its move to Python 3.
 - **Command macros:**
+  - Harmless identity, voltage and protocol queries preserve the target. Other adapter commands require a new bus initialization before the next diagnostic request. Failed setup or lost synchronization stops the macro.
   - The engine is ddt4all's (`plugins/cmd_macros_lib/cmd_engine.py`, from pyren3's `mod_term.py`), with the same commands and quirks.
   - Macros run in Expert mode only, and refuse reprogramming (programming sessions, transfers), like typed commands.
   - `.txt` definitions such as `init.txt` load from the macro's folder and the one above it, and includes are looked up there. ddt4all loads its own bundled library.

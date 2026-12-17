@@ -25,7 +25,7 @@ use diag::doip::{self, Doip};
 use diag::elm::{self, Elm, SessionLog};
 use diag::session::{self, Adapter, Error, Found, RequestValues, ScreenLog, Session, Stage};
 use diag::sim::Simulator;
-use diag::transport::{self, SerialPortType, Transport};
+use diag::transport::{self, SerialPortType};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -40,7 +40,7 @@ type Result<T> = std::result::Result<T, String>;
 type DiagSession = Session<Box<dyn Adapter + Send>>;
 
 /// What a command says when the adapter was lost and is back.
-const RECONNECTED: &str = "Adapter reconnected. Try again.";
+const RECONNECTED: &str = "Adapter reconnected. Check the result before repeating the last action.";
 
 /// Remembered between runs. Expert mode isn't: it starts off every time.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -53,6 +53,8 @@ struct Settings {
     database: String,
     /// Vehicle project code; empty for all.
     vehicle: String,
+    /// Last successful speed per serial port.
+    baud_rates: BTreeMap<String, u32>,
 }
 
 /// A car's ECUs, saved to open them again without scanning.
@@ -99,6 +101,7 @@ struct State {
     expert: bool,
     /// What `session` was opened on, to open it again.
     adapter: String,
+    can_rate: Option<elm::CanBitRate>,
     session: Option<DiagSession>,
     db: Option<Database>,
     found: Vec<Found>,
@@ -254,16 +257,10 @@ fn session_log(app: &AppHandle) -> Option<SessionLog> {
     log_dir(app).and_then(|dir| SessionLog::in_dir(&dir).ok())
 }
 
-fn logged<T: Transport>(mut elm: Elm<T>, app: &AppHandle) -> Elm<T> {
-    if let Some(log) = session_log(app) {
-        elm.log_to(log);
-    }
-    elm
-}
-
 /// Opens `adapter` (a serial port, "<ip>:<port>", or the simulator of `database`),
 /// returning it and its identity. Port 13400 is a car's DoIP gateway.
 fn open_adapter(
+    can_rate: Option<elm::CanBitRate>,
     adapter: &str,
     database: &str,
     app: &AppHandle,
@@ -284,11 +281,24 @@ fn open_adapter(
         return Ok((Box::new(car), identity));
     }
     if adapter.contains(':') {
-        let elm = logged(Elm::open_tcp(adapter).map_err(text)?, app);
+        let mut elm = Elm::open_tcp(adapter, session_log(app)).map_err(text)?;
+        elm.set_can_rate(can_rate);
         let identity = elm.identity().to_owned();
         Ok((Box::new(elm), identity))
     } else {
-        let elm = logged(Elm::open_serial(adapter, BAUD_RATE).map_err(text)?, app);
+        let mut settings = load_settings(app);
+        let first = settings
+            .baud_rates
+            .get(adapter)
+            .copied()
+            .unwrap_or(BAUD_RATE);
+        let mut elm = Elm::open_serial(adapter, first, session_log(app)).map_err(text)?;
+        // Trying it first next time saves probing the other speeds.
+        if let Some(rate) = elm.baud_rate() {
+            settings.baud_rates.insert(adapter.into(), rate);
+        }
+        save_settings(app, &settings);
+        elm.set_can_rate(can_rate);
         let identity = elm.identity().to_owned();
         Ok((Box::new(elm), identity))
     }
@@ -297,32 +307,74 @@ fn open_adapter(
 /// After the adapter's connection failed (unplugged, say), opens it again in
 /// case it is back. The message to show for `error`.
 fn recover(state: &mut State, app: &AppHandle, error: Error) -> String {
-    let Error::Adapter(elm::Error::Io(_)) = &error else {
+    if !matches!(&error, Error::Adapter(e) if e.requires_reconnect()) {
+        return text(error);
+    }
+    let Some(old) = state.session.take() else {
         return text(error);
     };
-    let reopened = open_adapter(&state.adapter, "", app)
-        .and_then(|(link, _)| session(state)?.replace_adapter(link).map_err(text));
+    let resume = old.release_adapter();
+    let reopened = open_adapter(state.can_rate, &state.adapter, "", app)
+        .and_then(|(link, _)| resume(link).map_err(text));
     match reopened {
-        Ok(()) => RECONNECTED.to_owned(),
-        Err(_) => "Adapter lost. Plug it back in and try again.".to_owned(),
+        Ok(session) => {
+            state.session = Some(session);
+            RECONNECTED.to_owned()
+        }
+        Err(reason) => format!("Reconnect the adapter. {reason}"),
     }
 }
 
-/// Runs `job` on the session. If the adapter's connection failed, opens it
-/// again and, when `job` only reads, runs it again; writes are left to the user.
+#[derive(Clone, Copy)]
+enum Job {
+    ReadOnly,
+    // Screen presends and display requests come from the database and can write.
+    Screen,
+    Write,
+}
+
 fn on_session<T>(
     state: &mut State,
     app: &AppHandle,
-    reads_only: bool,
+    kind: Job,
     job: impl Fn(&mut DiagSession) -> std::result::Result<T, Error>,
 ) -> Result<T> {
-    match job(session(state)?) {
-        Err(error @ Error::Adapter(elm::Error::Io(_))) => {
+    session(state)?;
+    run_job(
+        state,
+        kind,
+        state.expert,
+        |state| {
+            job(state
+                .session
+                .as_mut()
+                .ok_or(Error::Adapter(elm::Error::NotConnected))?)
+        },
+        |state, error| {
             let message = recover(state, app, error);
-            if reads_only && message == RECONNECTED {
-                job(session(state)?).map_err(text)
+            if state.session.is_some() {
+                Ok(())
             } else {
                 Err(message)
+            }
+        },
+    )
+}
+
+fn run_job<T, S>(
+    state: &mut S,
+    kind: Job,
+    expert: bool,
+    job: impl Fn(&mut S) -> std::result::Result<T, Error>,
+    reconnect: impl FnOnce(&mut S, Error) -> Result<()>,
+) -> Result<T> {
+    match job(state) {
+        Err(Error::Adapter(e)) if e.requires_reconnect() => {
+            reconnect(state, Error::Adapter(e))?;
+            if matches!(kind, Job::ReadOnly) && !expert {
+                job(state).map_err(text)
+            } else {
+                Err(RECONNECTED.into())
             }
         }
         result => result.map_err(text),
@@ -439,11 +491,22 @@ async fn cars_on_ethernet() -> Result<Vec<EthernetCar>> {
 }
 
 #[tauri::command]
-async fn connect(app: AppHandle, adapter: String, database: String) -> Result<Connected> {
+async fn connect(
+    app: AppHandle,
+    adapter: String,
+    database: String,
+    can_rate: Option<u16>,
+) -> Result<Connected> {
     work(app, move |state, app| {
         reset(state);
         let db = Database::open(&database).map_err(text)?;
-        let (link, identity) = open_adapter(&adapter, &database, app)?;
+        state.can_rate = match can_rate {
+            None => None,
+            Some(250) => Some(elm::CanBitRate::Kbps250),
+            Some(500) => Some(elm::CanBitRate::Kbps500),
+            _ => return Err("Invalid CAN speed".into()),
+        };
+        let (link, identity) = open_adapter(state.can_rate, &adapter, &database, app)?;
         state.adapter = adapter.clone();
         let mut settings = load_settings(app);
         settings.adapter = adapter;
@@ -652,7 +715,9 @@ fn open_found(state: &mut State, app: &AppHandle, found: &Found) -> Result<EcuVi
     let card = card(db, found);
     let (units, choices) = field_details(&file, layout.as_ref());
     let protocol = file.obd.protocol;
-    on_session(state, app, true, |session| session.open(file.clone()))?;
+    on_session(state, app, Job::ReadOnly, |session| {
+        session.open(file.clone())
+    })?;
     if let Some(log) = session(state)?.screen_log() {
         log.ecu(&href);
     }
@@ -804,7 +869,9 @@ async fn picture(app: AppHandle, name: String) -> Result<tauri::ipc::Response> {
 async fn open_screen(app: AppHandle, screen: String) -> Result<()> {
     work(app, move |state, app| {
         let layout = screen_of(state, &screen)?;
-        on_session(state, app, true, |session| session.open_screen(&layout))?;
+        on_session(state, app, Job::Screen, |session| {
+            session.open_screen(&layout)
+        })?;
         state.log_reading = Some(screen);
         Ok(())
     })
@@ -815,7 +882,9 @@ async fn open_screen(app: AppHandle, screen: String) -> Result<()> {
 async fn read_screen(app: AppHandle, screen: String) -> Result<BTreeMap<String, RequestValues>> {
     work(app, move |state, app| {
         let layout = screen_of(state, &screen)?;
-        let values = on_session(state, app, true, |session| session.read_screen(&layout))?;
+        let values = on_session(state, app, Job::Screen, |session| {
+            session.read_screen(&layout)
+        })?;
         if state.log_reading.as_ref() == Some(&screen) {
             state.log_reading = None;
             if let Some(log) = session(state)?.screen_log() {
@@ -870,7 +939,7 @@ async fn press_button(
     work(app, move |state, app| {
         let layout = screen_of(state, &screen)?;
         let button = layout.buttons.get(button).ok_or("No such button")?;
-        let replies = on_session(state, app, false, |session| {
+        let replies = on_session(state, app, Job::Write, |session| {
             session.press_button(button, &inputs)
         });
         // The next reading shows what the press did, however it went.
@@ -883,7 +952,7 @@ async fn press_button(
 #[tauri::command]
 async fn read_faults(app: AppHandle) -> Result<Vec<Fault>> {
     work(app, |state, app| {
-        on_session(state, app, true, Session::read_faults)
+        on_session(state, app, Job::ReadOnly, Session::read_faults)
     })
     .await
 }
@@ -891,7 +960,7 @@ async fn read_faults(app: AppHandle) -> Result<Vec<Fault>> {
 #[tauri::command]
 async fn clear_faults(app: AppHandle) -> Result<()> {
     work(app, |state, app| {
-        on_session(state, app, false, Session::clear_faults)
+        on_session(state, app, Job::Write, Session::clear_faults)
     })
     .await
 }
@@ -903,7 +972,9 @@ async fn send_command(app: AppHandle, command: String) -> Result<String> {
         .filter(|bytes| !bytes.is_empty())
         .ok_or("Type the request as pairs of hex digits, such as 22 F1 90")?;
     work(app, move |state, app| {
-        let reply = on_session(state, app, false, |session| session.send_command(&request))?;
+        let reply = on_session(state, app, Job::Write, |session| {
+            session.send_command(&request)
+        })?;
         let bytes: Vec<String> = reply.iter().map(|byte| format!("{byte:02X}")).collect();
         Ok(bytes.join(" "))
     })
@@ -913,7 +984,7 @@ async fn send_command(app: AppHandle, command: String) -> Result<String> {
 #[tauri::command]
 async fn tester_present(app: AppHandle) -> Result<()> {
     work(app, |state, app| {
-        on_session(state, app, true, Session::tester_present)
+        on_session(state, app, Job::ReadOnly, Session::tester_present)
     })
     .await
 }
@@ -991,4 +1062,44 @@ fn main() {
                 reset(&mut state);
             }
         });
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+    #[test]
+    fn reconnects_without_repeating_an_interrupted_screen_write() {
+        for (kind, expert, retries) in [
+            (Job::Screen, true, false),
+            (Job::Screen, false, false),
+            (Job::Write, true, false),
+            (Job::ReadOnly, true, false),
+            (Job::ReadOnly, false, true),
+        ] {
+            let mut calls = Vec::new();
+            let result = run_job(
+                &mut calls,
+                kind,
+                expert,
+                |calls| {
+                    calls.push("send");
+                    if calls.len() == 1 {
+                        Err(Error::Adapter(elm::Error::Desynchronized))
+                    } else {
+                        Ok(())
+                    }
+                },
+                |calls, _| {
+                    calls.push("reconnect");
+                    Ok(())
+                },
+            );
+            assert_eq!(result.is_ok(), retries);
+            if retries {
+                assert_eq!(calls, ["send", "reconnect", "send"])
+            } else {
+                assert_eq!(calls, ["send", "reconnect"])
+            }
+        }
+    }
 }

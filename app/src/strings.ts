@@ -15,6 +15,8 @@ const en = {
   disconnect: "Disconnect",
   connectedTo: (adapter: string) => `Connected to ${adapter}`,
   connect: {
+    canRate: "CAN speed",
+    rates: { auto: "Automatic", fast: "500 kbit/s", slow: "250 kbit/s" },
     title: "Connect your adapter",
     hint: "Plug in the adapter and switch the ignition on.",
     connection: "Connection",

@@ -471,8 +471,8 @@ impl<A: Adapter + ?Sized, C: Console> Machine<'_, A, C> {
                     };
                     match reply {
                         Ok(reply) => spaced(&reply),
-                        Err(elm::Error::Io(e)) => {
-                            return Err(Error::Adapter(elm::Error::Io(e)).into());
+                        Err(e) if e.requires_reconnect() => {
+                            return Err(Error::Adapter(e).into());
                         }
                         Err(e) => e.to_string(),
                     }
@@ -487,7 +487,7 @@ impl<A: Adapter + ?Sized, C: Console> Machine<'_, A, C> {
     fn command(&mut self, line: &str) -> Result<String, Stop> {
         match self.adapter.command(line) {
             Ok(reply) => Ok(reply),
-            Err(elm::Error::Io(e)) => Err(Error::Adapter(elm::Error::Io(e)).into()),
+            Err(e) if e.requires_reconnect() => Err(Error::Adapter(e).into()),
             Err(e) => Ok(e.to_string()),
         }
     }
@@ -507,7 +507,7 @@ impl<A: Adapter + ?Sized, C: Console> Machine<'_, A, C> {
                     self.variables["$txa"].clone(),
                     self.variables["$rxa"].clone(),
                 );
-                self.adapter.connect_can(&address, &tx, &rx, rate)
+                self.adapter.connect_can(&address, &tx, &rx, Some(rate))
             }
             "init_iso_slow" | "slow" | "init_iso_fast" | "fast" => {
                 let init = if name.contains("slow") {
@@ -525,14 +525,7 @@ impl<A: Adapter + ?Sized, C: Console> Machine<'_, A, C> {
                 Ok(())
             }
         };
-        match connected {
-            Ok(()) => Ok(()),
-            Err(elm::Error::Io(e)) => Err(Error::Adapter(elm::Error::Io(e)).into()),
-            Err(e) => {
-                self.print(&e.to_string());
-                Ok(())
-            }
-        }
+        connected.map_err(|e| Error::Adapter(e).into())
     }
 
     /// Waits, unless the user asks the macro to stop.
