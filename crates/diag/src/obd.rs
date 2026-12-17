@@ -677,10 +677,12 @@ pub(crate) fn faults<A: Adapter + ?Sized>(
             };
             states.insert(service, status);
         }
-        if states
-            .values()
-            .all(|s| matches!(s, Availability::Silent | Availability::Unsupported))
-        {
+        if [STORED, PENDING].iter().any(|service| {
+            matches!(
+                states[service],
+                Availability::Silent | Availability::Unsupported
+            )
+        }) {
             let status = match uds_codes(adapter, id) {
                 Ok(items) => {
                     report.codes.extend(items);
@@ -1128,6 +1130,22 @@ mod tests {
     }
 
     #[test]
+    fn supplements_missing_fault_services_even_with_permanent_support() {
+        let mut car = Car::on(
+            ENGINE,
+            &[
+                ("03", "7F0311"),
+                ("07", "7F0711"),
+                ("0A", "4A00"),
+                ("19020C", "5902FF12345608"),
+            ],
+        );
+        let report = faults(&mut car, &mut link(&[])).unwrap();
+        assert_eq!(report.codes[0].code, "1234-56");
+        assert!(report.targets.is_empty());
+    }
+
+    #[test]
     fn finds_a_non_engine_responder() {
         let mut car = Car::on((ENGINE.0, "7E1"), &[("0100", "410000180000")]);
         assert_eq!(connect(&mut car, None).unwrap().source, ELEVEN_BIT[1]);
@@ -1275,7 +1293,12 @@ mod tests {
                 .iter()
                 .map(|c| (c.code.as_str(), c.uds_status))
                 .collect::<Vec<_>>(),
-            [("P0420", None), ("0420-00", Some(8)), ("0420-11", Some(4))]
+            [
+                ("P0420", None),
+                ("0420-11", Some(4)),
+                ("0420-00", Some(8)),
+                ("0420-11", Some(4))
+            ]
         );
         assert_eq!(
             link.profiles["7E0"].services[&PERMANENT],
