@@ -128,6 +128,7 @@ Not ported:
 **Session**
 - **Identification** As of ddt4all v3.1.9, both scanners retain full UDS supplier and version fields. Exact casing takes priority. Approximate matches require the diagnostic version and address, except for DoIP logical addresses.
 - **ISO8** Short service 33 reads are allowed on ISO8. Other protocols retain the Expert guard for service 33.
+- **J2534** The PassThru adapter backend added in ddt4all v3.1.8 is outside the current adapter set.
 - **Scan results:** a scan also lists ECUs that answer but have no definition in the database. ddt4all only logs them.
 - **Closest matches:** ECUs a scan didn't identify exactly can be matched by testing. diagally tries every definition in the database for the ECU's address and bus, sending only its reads (21 and 22). It keeps the definition whose reads the ECU answers the largest share of, and stops at one it answers in full. The search can be cancelled: ECUs searched in full keep their match. ddt4all has no such search.
 - **CAN speed** Auto starts at 500 kbit/s. Two CAN transmission errors trigger a 250 kbit/s probe. Silence at that point allows another provisional attempt. A matching reply confirms the speed for the connection. Other probe failures discard the provisional speed. Fixed 250 and 500 kbit/s overrides take priority over ECU file metadata, including the 10400 placeholder.
@@ -147,7 +148,7 @@ Not ported:
   - A reset is offered once a check finds data to reset, except airbag resets, which ddt4all allows at any time.
   - Card programming: the PIN goes out in the order it is worked out, as ddt4all sends it, though its data is little-endian. ddt4all marks the plugin untested.
   - ZOE water pump: the pump timer is read only. ddt4all's reset of it writes 0x40000000, not 0, and what 0 is for that signed 32-bit data is unclear.
-  - Clio III EPS: writing the VIN works. ddt4all's has failed since its move to Python 3.
+  - Clio III EPS writes the VIN with its CRC, as in ddt4all v3.1.9.
 - **Command macros:**
   - Harmless identity, voltage and protocol queries preserve the target. Other adapter commands require a new bus initialization before the next diagnostic request. Failed setup or lost synchronization stops the macro.
   - The engine is ddt4all's (`plugins/cmd_macros_lib/cmd_engine.py`, from pyren3's `mod_term.py`), with the same commands and quirks.
