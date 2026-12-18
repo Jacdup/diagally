@@ -2,6 +2,8 @@
 
 use std::collections::BTreeMap;
 
+use diag::elm;
+
 use crate::view::{Action, Level, Status, View};
 use crate::{Ecu, Error, Use};
 
@@ -65,13 +67,31 @@ impl Reset {
                 };
                 let outcome = if let Some(check) = &self.crash_check {
                     let (name, inputs) = self.check.session;
-                    ecu.session(name, inputs).map(|()| {
-                        let now = ecu.send(check.current, &[]).ok().and_then(read);
-                        let saved = ecu
-                            .send(self.check.request, self.check.inputs)
-                            .ok()
-                            .and_then(read);
-                        crash_outcome(check.decode(now.as_deref()), check.decode(saved.as_deref()))
+                    ecu.session(name, inputs).and_then(|()| {
+                        let mut reading = |request, inputs| {
+                            let value = match ecu.send(request, inputs) {
+                                Ok(values) => read(values),
+                                Err(
+                                    Error::Missing(_)
+                                    | Error::Adapter(elm::Error::UnsupportedService),
+                                ) => None,
+                                Err(Error::Adapter(elm::Error::Adapter(message)))
+                                    if message == "NO DATA" =>
+                                {
+                                    None
+                                }
+                                Err(Error::Refused(negative))
+                                    if matches!(negative.code, 0x11 | 0x12 | 0x31) =>
+                                {
+                                    None
+                                }
+                                Err(error) => return Err(error),
+                            };
+                            Ok(check.decode(value.as_deref()))
+                        };
+                        let now = reading(check.current, &[])?;
+                        let saved = reading(self.check.request, self.check.inputs)?;
+                        Ok(crash_outcome(now, saved))
                     })
                 } else {
                     run(ecu, &self.check).map(|values| {

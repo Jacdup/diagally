@@ -6,11 +6,12 @@ use diag::hex;
 use diag::session::Adapter;
 
 use super::*;
-use crate::reset::{CODED, Reset, Step, UCH, VIRGIN, session};
+use crate::reset::{CODED, CRASH, CrashCheck, Reset, Step, UCH, VIRGIN, session};
 
 /// An ECU answering `replies` (request -> reply, hex), logging what it is sent.
 #[derive(Default)]
 struct Fake {
+    disconnect_on: Option<&'static str>,
     replies: BTreeMap<&'static str, &'static str>,
     log: Vec<String>,
 }
@@ -19,7 +20,7 @@ impl Fake {
     fn new(replies: &[(&'static str, &'static str)]) -> Self {
         Self {
             replies: replies.iter().copied().collect(),
-            log: Vec::new(),
+            ..Self::default()
         }
     }
 }
@@ -50,7 +51,11 @@ impl Adapter for Fake {
     fn request(&mut self, payload: &[u8]) -> Result<Vec<u8>, elm::Error> {
         let request = hex::upper(payload);
         let reply = self.replies.get(request.as_str()).copied();
+        let disconnected = self.disconnect_on == Some(request.as_str());
         self.log.push(request);
+        if disconnected {
+            return Err(elm::Error::Desynchronized);
+        }
         reply
             .map(|reply| hex::parse(reply).unwrap())
             .ok_or_else(|| elm::Error::Adapter("NO DATA".into()))
@@ -63,6 +68,8 @@ const ECU: &str = r#"{
     "requests": [
         {"name": "Session", "sentbytes": "10C0"},
         {"name": "Read state", "sentbytes": "2101", "receivebyte_dataitems": {
+            "State": {"firstbyte": 3}}},
+        {"name": "Read current state", "sentbytes": "2102", "receivebyte_dataitems": {
             "State": {"firstbyte": 3}}},
         {"name": "Erase", "sentbytes": "3B0100", "sendbyte_dataitems": {
             "Code": {"firstbyte": 3}}}
@@ -164,6 +171,47 @@ fn missing_status_cannot_select_a_default_outcome() {
     let view = act(&mut plugin, "check", &mut car, false);
     assert!(!action(&view, "reset").enabled);
     assert_eq!(view.status.unwrap().level, Level::Bad);
+}
+
+fn crash_reset() -> Reset {
+    let mut plugin = reset();
+    plugin.crash_check = Some(CrashCheck {
+        current: "Read current state",
+        crash: "Paired",
+        clear: "Blank",
+    });
+    plugin
+}
+
+#[test]
+fn reports_connection_loss_from_either_airbag_read() {
+    for (failed, expected) in [
+        ("2102", &["can 745", "10C0", "2102"][..]),
+        ("2101", &["can 745", "10C0", "2102", "2101"][..]),
+    ] {
+        let mut plugin = crash_reset();
+        let mut car = Fake::new(&[("10C0", "50C0"), ("2102", "610201"), ("2101", "610100")]);
+        car.disconnect_on = Some(failed);
+        let view = act(&mut plugin, "check", &mut car, false);
+        assert_eq!(car.log, expected);
+        assert_eq!(
+            view.status,
+            Some(Status::new(
+                elm::Error::Desynchronized.to_string(),
+                Level::Bad
+            ))
+        );
+        assert!(!action(&view, "reset").enabled);
+    }
+}
+
+#[test]
+fn an_unsupported_airbag_read_does_not_hide_a_known_crash() {
+    let mut plugin = crash_reset();
+    let mut car = Fake::new(&[("10C0", "50C0"), ("2102", "7F2111"), ("2101", "610101")]);
+    let view = act(&mut plugin, "check", &mut car, false);
+    assert_eq!(view.status, Some(Status::new(CRASH.text, CRASH.level)));
+    assert_eq!(car.log, ["can 745", "10C0", "2102", "2101"]);
 }
 
 #[test]
