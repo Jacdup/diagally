@@ -583,7 +583,7 @@ NO DATA
 >
 
 #> case scan finds UDS
-#> scan can 27 = ["12", "LEAR", "C40", "418 "]
+#> scan can 27 = ["12", "LEAR", "C40", "418"]
 > [11:57:10.930] Request: AT WS
 < [0.013] Response: AT WS
 

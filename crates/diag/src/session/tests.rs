@@ -176,6 +176,47 @@ fn scan_stops_on_failed_adapter_setup() {
 }
 
 #[test]
+fn closes_uds_and_tries_legacy_identification_after_a_refusal() {
+    let mut session = Session::new(Fake::default().answers(
+        "745",
+        &[
+            ("1003", "5003"),
+            ("22F1A0", "7F2231"),
+            ("1001", "5001"),
+            ("10C0", "50C0"),
+            ("2180", "618001414243440102030405060708"),
+            ("1081", "5081"),
+        ],
+    ));
+    let ident = session.identify_on_can("26", Some("X84")).unwrap().unwrap();
+    assert_eq!(ident.supplier_code, "ABCD");
+    assert_eq!(
+        session.adapter.log[1..],
+        ["1003", "22F1A0", "1001", "10C0", "2180", "1081"]
+    );
+}
+
+#[test]
+fn preserves_supplier_bytes_and_strips_version_padding() {
+    let mut session = Session::new(Fake::default().answers(
+        "745",
+        &[
+            ("22F1A0", "62F1A008"),
+            ("22F18A", "62F18A41DEFF"),
+            ("22F194", "62F1945300"),
+            ("22F195", "62F19556312000FF"),
+        ],
+    ));
+    session
+        .adapter
+        .connect_can("26", "745", "765", None)
+        .unwrap();
+    let ident = session.read_uds_ident().unwrap().unwrap();
+    assert_eq!(ident.supplier_code, "A\u{de}\u{ff}");
+    assert_eq!(ident.version, "V1");
+}
+
+#[test]
 fn scans_a_vehicle_like_ddt4all() {
     let mut session = Session::new(vehicle());
     let mut progress = Vec::new();
@@ -197,7 +238,7 @@ fn scans_a_vehicle_like_ddt4all() {
                 "26",
                 Protocol::Can,
                 "UCH.json",
-                ["8", "CONTINENTAL ", "1426", "1000    "]
+                ["8", "CONTINENTAL ", "1426", "1000"]
             ),
             found(
                 "7A",

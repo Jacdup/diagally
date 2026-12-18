@@ -719,13 +719,12 @@ impl<A: Adapter> Session<A> {
         Ok(ident)
     }
 
-    /// Like ddt4all, only a missing supplier, garbled frames or a missing diagnostic
-    /// version end it: other silences leave that part empty. The supplier and
-    /// version are read whole, as ddt4all does over DoIP; over CAN it keeps 63
-    /// characters of the supplier and 16 of the version, which leaves longer ones
-    /// unmatched.
+    /// Reject a missing diagnostic version before querying the other DIDs.
     fn read_uds_ident(&mut self) -> Result<Option<AutoIdent>, Error> {
-        let Some(diag) = self.lenient(&[0x22, 0xF1, 0xA0])? else {
+        let Some(diag) = self
+            .probe(&[0x22, 0xF1, 0xA0])?
+            .and_then(|r| r.get(3).copied())
+        else {
             return Ok(None);
         };
         let Some(supplier) = self.probe(&[0x22, 0xF1, 0x8A])?.filter(|r| r.len() >= 6) else {
@@ -737,20 +736,19 @@ impl<A: Adapter> Session<A> {
         let Some(version) = self.lenient(&[0x22, 0xF1, 0x95])? else {
             return Ok(None);
         };
-        let Some(&diag) = diag.get(3) else {
-            return Ok(None);
+        let field = |reply: &[u8]| {
+            let bytes = reply.get(3..).unwrap_or_default();
+            let end = bytes
+                .iter()
+                .rposition(|b| !matches!(b, 0 | 0xff | b' '))
+                .map_or(0, |last| last + 1);
+            text(&bytes[..end])
         };
-        // Like ddt4all, padding is dropped from the software only.
-        let soft = soft.get(3..).unwrap_or_default();
-        let end = soft
-            .iter()
-            .rposition(|b| !matches!(b, 0x00 | 0xFF | b' '))
-            .map_or(0, |last| last + 1);
         Ok(Some(AutoIdent {
             diagnostic_version: diag.to_string(),
-            supplier_code: text(&supplier[3..]),
-            soft_version: text(&soft[..end]),
-            version: text(version.get(3..).unwrap_or_default()),
+            supplier_code: supplier[3..].iter().copied().map(char::from).collect(),
+            soft_version: field(&soft),
+            version: field(&version),
         }))
     }
 
