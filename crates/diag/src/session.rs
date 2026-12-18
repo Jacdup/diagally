@@ -504,7 +504,7 @@ impl<A: Adapter> Session<A> {
         let mut found = Vec::new();
         for (done, (bus, address)) in targets.iter().enumerate() {
             let ident = match bus {
-                Protocol::Can => self.identify_on_can(address)?,
+                Protocol::Can => self.identify_on_can(address, project)?,
                 Protocol::Doip => {
                     let connected = self.adapter.connect_doip(address);
                     self.identify(connected)?
@@ -679,12 +679,13 @@ impl<A: Adapter> Session<A> {
         Ok(true)
     }
 
-    fn identify_on_can(&mut self, address: &str) -> Result<Option<AutoIdent>, Error> {
+    fn identify_on_can(
+        &mut self,
+        address: &str,
+        project: Option<&str>,
+    ) -> Result<Option<AutoIdent>, Error> {
         let addressing = Addressing::builtin();
-        let Some((tx, rx)) = addressing
-            .can_ids(address, false)
-            .or_else(|| addressing.can_ids(address, true))
-        else {
+        let Some((tx, rx)) = addressing.scan_ids(project, address) else {
             return Ok(None);
         };
         let connected = self.adapter.connect_can(address, tx, rx, None);

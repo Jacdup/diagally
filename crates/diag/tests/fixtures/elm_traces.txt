@@ -463,7 +463,7 @@ TIMEOUT
 < [2.001] Response: TIMEOUT
 
 #> case scan finds nothing
-#> scan can E1 = none
+#> scan can E1 X84 = none
 > [11:56:47.478] Request: AT WS
 < [0.012] Response: AT WS
 
