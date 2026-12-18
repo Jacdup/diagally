@@ -14,3 +14,43 @@ export function savedGauges(text: string | null): readonly number[] {
   }
   return defaultGauges;
 }
+
+export type DisplayStyle = "instruments" | "digital";
+
+export function savedStyle(value: string | null): DisplayStyle {
+  return value === "digital" ? value : "instruments";
+}
+
+export function dialScale(id: number, maximum: number) {
+  const divisor = id === 0x0c ? 1000 : 1;
+  const interval = id === 0x0c ? 1000 : 20;
+  const steps = Math.ceil(maximum / interval);
+  return { max: steps * interval, steps, divisor };
+}
+
+export type Sample = { time: number; values: Record<number, number> };
+export const trendSeconds = 30;
+
+/** Relative movement over time. Unit conversions are linear, so use the raw samples. */
+export function trendPath(samples: Sample[], id: number): string {
+  const values = samples.map((point) => point.values[id]).filter(Number.isFinite);
+  if (!values.length) return "";
+  const low = Math.min(...values);
+  const range = Math.max(...values) - low;
+  const end = samples[samples.length - 1].time;
+  let previous: number | undefined;
+  let path = "";
+  for (const { time, values } of samples) {
+    const value = values[id];
+    if (!Number.isFinite(value)) {
+      previous = undefined;
+      continue;
+    }
+    const x = 300 * (1 - (end - time) / (trendSeconds * 1000));
+    const y = range ? 44 - 40 * (value - low) / range : 24;
+    const move = previous === undefined || time - previous >= 5000;
+    path += (move ? "M" : "L") + x.toFixed(1) + " " + y.toFixed(1);
+    previous = time;
+  }
+  return path;
+}

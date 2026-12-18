@@ -8,6 +8,11 @@
     ecu: "M7 7h10v10H7zM10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4",
     // A dial and its needle.
     dashboards: "M3.5 17a9 9 0 1 1 17 0M12 17l4-5",
+    battery: "M2 7h20v13H2zM6 7V4h3v3m6 0V4h3v3M5 13h4m6 0h4m-2-2v4",
+    temperature: "M9 14V5a3 3 0 0 1 6 0v9a5 5 0 1 1-6 0M12 9v9m6-13h3m-3 4h2",
+    fuel: "M3 21h12M5 21V4h9v17M5 11h9m0 2h2a2 2 0 0 1 2 2v2a2 2 0 0 0 4 0V8l-4-4m4 7h-3V7",
+    engine: "M2 10v6m0-3h3m0-4h3l2-3h5l2 3h2v3l3-2v8l-3-2v3h-9l-3-3H5zM9 3h7m-4 0v3",
+    air: "M2 8h11a3 3 0 1 0-3-3M2 12h17a2 2 0 1 0-2-2M4 16h9a3 3 0 1 1-3 3",
     // A calendar.
     logs: "M4 5h16v15H4zM4 10h16M8 3v4M16 3v4",
     // Wrench.

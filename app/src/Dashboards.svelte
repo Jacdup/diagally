@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { api, type ObdPid } from "./api";
-  import { savedGauges } from "./dashboards";
+  import Segmented from "./Segmented.svelte";
+  import { savedGauges, savedStyle, trendSeconds, type Sample } from "./dashboards";
   import { interrupted, sample, visibleSample, type Live } from "./live";
   import { s } from "./strings";
   import { convert, type Units } from "./units";
@@ -16,6 +17,10 @@
   let failed = $state("");
   /** The gauges chosen, in order; kept for other cars where this one lacks some. */
   let chosen = $state.raw(savedGauges(localStorage.getItem("gauges")));
+  let style = $state(savedStyle(localStorage.getItem("dashboardStyle")));
+  let samples = $state.raw<Sample[]>([]);
+  $effect(() => localStorage.setItem("dashboardStyle", style));
+
   let live = $state.raw<Live>({ reading: null, last: null, error: "" });
   let now = $state(Date.now());
   const visible = $derived(visibleSample(live, now));
@@ -61,15 +66,22 @@
         const reading = await api.obdRead(gauges.map((pid) => pid.id));
         if (!shown) break;
         if (generation !== reading.generation) {
+          samples = [];
           live = interrupted(live, s.dashboards.finding);
           const supported = await api.obdPids();
           pids = supported.pids;
           generation = supported.generation;
           continue;
         }
-        live = sample(reading, Date.now());
+        const time = Date.now();
+        samples = [
+          ...samples.filter((point) => point.time >= time - trendSeconds * 1000),
+          { time, values: reading.values },
+        ];
+        live = sample(reading, time);
       } catch (error) {
         if (!shown) break;
+        samples = [];
         live = interrupted(live, error);
         await pause(1000);
         if (!shown) break;
@@ -101,7 +113,11 @@
 </script>
 
 <section class="panel">
-  <h2>{s.screens.dashboards}</h2>
+  <div class="toolbar">
+    <h2>{s.screens.dashboards}</h2>
+    <span class="grow"></span>
+    <Segmented label={s.dashboards.style} options={s.dashboards.styles} bind:value={style} />
+  </div>
   {#if failed}
     <p class="problem">{failed}</p>
     <button onclick={start}>{s.connect.refresh}</button>
@@ -119,7 +135,7 @@
           {/each}
         </select>
       </label>
-      <button onclick={add} disabled={!addable.length}>{s.dashboards.add}</button>
+      <button class="primary" onclick={add} disabled={!addable.length}>{s.dashboards.add}</button>
       {#if visible.reading}
         {@const reading = visible.reading}
         <span class={reading.problem ? "problem small" : "muted small"}>
@@ -136,10 +152,11 @@
         {#if live.last !== null}{s.dashboards.age(Math.max(0, Math.floor((now - live.last) / 1000)))}{/if}
       </p>
     {/if}
-    <div class="gauges">
+    <div class="gauges" class:digital={style === "digital"}>
       {#each gauges as pid (pid.id)}
-        <div class="gauge-card">
-          <Gauge label={name(pid.id)} {...inUnits(pid)} />
+        {@const dial = style === "instruments" && (pid.id === 12 || pid.id === 13)}
+        <div class="instrument" class:dial>
+          <Gauge label={name(pid.id)} id={pid.id} {dial} {samples} digital={style === "digital"} {...inUnits(pid)} />
           <button
             class="icon"
             aria-label={s.dashboards.remove(name(pid.id))}
@@ -149,7 +166,60 @@
             <Icon name="close" />
           </button>
         </div>
+      {:else}
+        <p class="muted">{s.dashboards.empty}</p>
       {/each}
     </div>
   {/if}
 </section>
+
+<style>
+  .gauges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    container-type: inline-size;
+  }
+
+  .instrument {
+    position: relative;
+    flex: 1 1 calc(25% - 9px);
+    min-width: min(100%, 184px);
+    border-radius: 16px;
+    overflow: hidden;
+    background: linear-gradient(150deg, #1c2a3c, #101926 75%);
+    box-shadow: inset 0 0 0 1px #ffffff12, 0 3px 8px #08172718;
+    color: #f6faff;
+  }
+
+  .digital .instrument {
+    flex-basis: calc(33.333% - 8px);
+    min-width: min(100%, 230px);
+  }
+
+  .instrument.dial {
+    flex-basis: calc(50% - 6px);
+    min-width: min(100%, 275px);
+    order: -1;
+  }
+
+  @container (max-width: 775px) {
+    .instrument:not(.dial) {
+      flex-basis: calc(50% - 6px);
+    }
+  }
+
+  .instrument .icon {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    color: #a4b5ca;
+    display: grid;
+    place-items: center;
+  }
+
+  .instrument .icon:hover:not(:disabled) {
+    background: #ffffff18;
+    color: white;
+  }
+</style>
