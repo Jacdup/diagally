@@ -112,7 +112,7 @@ Not ported:
   target again. Screen jobs are never replayed after reconnection. Only accepted
   sessions are kept alive.
 - **K-line replies:** adapter notes such as `BUS INIT: ...OK` aren't mixed into the reply bytes.
-- **Reply cache:** every request goes to the ECU. ddt4all's plugins get the first reply to a request again each time they send it, as its cache (`rsp_cache`) is never cleared. Its screens bypass the cache.
+- **Reply cache** Every request reaches the ECU. Plugin actions check the reply service and echoed identifier before reporting success.
 
 **Ethernet (DoIP)** (`doip.rs`; ddt4all's `core/doip` is marked experimental and off by default)
 - **Finding cars:** a vehicle identification request goes to the network the system prefers for broadcasts and to link-local ones (a cable straight to the car). ddt4all asks one address it is given (192.168.0.12 by default). An address ending in `:13400`, typed as a WiFi adapter's, connects to a gateway too.

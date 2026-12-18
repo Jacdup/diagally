@@ -20,8 +20,9 @@ use crate::transport::{self, Link, SerialPort, Tcp, Transport};
 mod adapter_io;
 pub(crate) mod log;
 mod transaction;
+pub(crate) use transaction::answers;
+pub use transaction::validate;
 use transaction::{Reply, select_reply};
-pub(crate) use transaction::{answers, validate};
 mod renolink;
 mod stn;
 pub use log::SessionLog;
@@ -133,9 +134,9 @@ pub enum KLineInit {
     Slow,
     /// ISO 9141-2, 5-baud init.
     Iso9141,
-}
     /// The five-baud wake-up address differs from the message header.
     Iso9141At(u8),
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Bus {
@@ -824,11 +825,11 @@ impl<T: Transport> Elm<T> {
         }
         self.car_rate = Rate::Probing;
         let reply = self.reconnect_can().and_then(|()| self.request(request));
-        // NO DATA after CAN ERROR is evidence of transmission, not of
         self.finish_probe(reply)
     }
 
     fn finish_probe(&mut self, reply: Result<Vec<u8>, Error>) -> Result<Vec<u8>, Error> {
+        // NO DATA after CAN ERROR is evidence of transmission, not of
         // an ECU at this address. Try the next target at this provisional rate.
         if self.car_rate == Rate::Probing
             && !matches!(&reply,Err(Error::Adapter(note)) if note=="NO DATA")
@@ -1692,7 +1693,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn drops_a_provisional_speed_after_a_later_receive_error() {
         let mut script = vec![says("021003", &["CAN ERROR"]); 2];
         script.extend(can_setup("AT SP 8"));
@@ -1708,6 +1708,7 @@ mod tests {
         adapter.transport.assert_finished();
     }
 
+    #[test]
     fn discards_an_inconclusive_probe() {
         for bad in ["RX ERROR\r>", "026102\r>"] {
             let mut script = vec![says("021003", &["CAN ERROR"]); 2];
@@ -2936,8 +2937,8 @@ mod tests {
         ok_script.extend([
             ok("AT AT 0"),
             ok("AT SP 4"),
-            says("AT SI", &["BUS INIT: ...OK"]),
             ok("AT IIA 7A"),
+            says("AT SI", &["BUS INIT: ...OK"]),
         ]);
         ok_script.extend([ok("AT AT 1"), says("81", &["C1 EF 8F"])]);
         let mut slow = elm(ok_script, Bus::None);
@@ -2948,8 +2949,8 @@ mod tests {
         fallback.extend([
             ok("AT AT 0"),
             ok("AT SP 4"),
-            says("AT SI", &["BUS INIT: ...ERROR"]),
             ok("AT IIA 7A"),
+            says("AT SI", &["BUS INIT: ...ERROR"]),
         ]);
         fallback.extend([
             ok("AT SP 5"),
@@ -2962,7 +2963,6 @@ mod tests {
         slow.transport.assert_finished();
     }
 
-    #[test]
     #[test]
     fn retries_a_failed_fast_init_only_once_after_slow_init() {
         for (slow, success) in [(true, true), (false, true), (false, false)] {
@@ -3025,6 +3025,7 @@ mod tests {
         adapter.transport.assert_finished();
     }
 
+    #[test]
     fn connects_to_iso9141_ecu() {
         let mut script = kline_setup();
         script.extend(oks(&[

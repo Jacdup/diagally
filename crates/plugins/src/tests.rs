@@ -25,6 +25,9 @@ impl Fake {
 }
 
 impl Adapter for Fake {
+    fn obd_rate(&self) -> Result<Option<CanBitRate>, elm::Error> {
+        Ok(None)
+    }
     fn connect_can(
         &mut self,
         _: &str,
@@ -134,6 +137,23 @@ fn needs_expert_mode_to_reset() {
         Some(Status::new("Expert mode needed", Level::Bad))
     );
     assert!(!car.log.contains(&"3B012A".to_owned()));
+}
+
+#[test]
+fn checks_presence_and_requires_matching_positive_replies() {
+    let file = ecu();
+    let mut silent = Fake::default();
+    assert!(
+        Ecu::new(&mut silent, &file, false)
+            .verify_connection()
+            .is_err()
+    );
+    assert_eq!(silent.log, ["can 745", "10C0", "10C0"]);
+    let mut car = Fake::new(&[("10C0", "7F1011"), ("2101", "610201")]);
+    let mut target = Ecu::new(&mut car, &file, false);
+    target.verify_connection().unwrap();
+    assert!(target.session("Session", &[]).is_err());
+    assert!(target.send("Read state", &[]).is_err());
 }
 
 #[test]
