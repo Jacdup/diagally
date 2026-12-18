@@ -1186,7 +1186,21 @@ pub fn connect<A: Adapter + ?Sized>(adapter: &mut A, obd: &Obd) -> Result<(), Er
             };
             adapter.connect_kline(&obd.address, init)?;
         }
-        Protocol::Iso8 => adapter.connect_kline(&obd.address, KLineInit::Iso9141)?,
+        Protocol::Iso8 => {
+            let init = match obd
+                .slow_init
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(address) => KLineInit::Iso9141At(
+                    u8::from_str_radix(address, 16)
+                        .map_err(|_| Error::Unsupported("Invalid ISO8 wake-up address".into()))?,
+                ),
+                None => KLineInit::Iso9141,
+            };
+            adapter.connect_kline(&obd.address, init)?;
+        }
         Protocol::Doip => adapter.connect_doip(&obd.address)?,
         Protocol::Other => return Err(Error::Unsupported("this ECU's protocol".into())),
     }
