@@ -766,13 +766,8 @@ impl<T: Transport> Elm<T> {
     pub fn start_session(&mut self, request: &[u8]) -> Result<Vec<u8>, Error> {
         self.session = None;
         let reply = self.request(request);
-        if self.car_rate == Rate::Probing
-            && matches!(self.bus, Bus::Can { rate: None, .. })
-            && is_can_error(&reply)
-        {
-            self.car_rate = Rate::Unknown;
-            self.reconnect_can()?;
-            return reply;
+        if self.car_rate == Rate::Probing && matches!(self.bus, Bus::Can { rate: None, .. }) {
+            return self.finish_probe(reply);
         }
         let look = is_can_error(&reply)
             && self.car_rate == Rate::Unknown
@@ -795,9 +790,7 @@ impl<T: Transport> Elm<T> {
 
     /// No one on the bus heard `request`. Sends it again, as the first may only
     /// have woken the bus: at the wrong speed it would disturb one that works.
-    /// Then tries the other speed, and goes back if that is no better. ddt4all
-    /// does so only for ECUs marked as having either speed ("double BRP"), and
-    /// leaves the choice to the user for scans.
+    /// Then tries the other speed and goes back if that is no better.
     fn find_car_rate(&mut self, request: &[u8]) -> Result<Vec<u8>, Error> {
         self.looked = Some(Instant::now());
         let again = self.request(request);
@@ -832,6 +825,10 @@ impl<T: Transport> Elm<T> {
         let payload = if self.mask_fault_reads {
             with_fault_mask(payload)
         } else {
+        self.finish_probe(reply)
+    }
+
+    fn finish_probe(&mut self, reply: Result<Vec<u8>, Error>) -> Result<Vec<u8>, Error> {
             payload.to_vec()
         };
         let outcome = match self.bus {
@@ -1695,6 +1692,22 @@ mod tests {
         ];
         script.extend(can_setup("AT SP 6"));
         script.extend([
+    #[test]
+    fn drops_a_provisional_speed_after_a_later_receive_error() {
+        let mut script = vec![says("021003", &["CAN ERROR"]); 2];
+        script.extend(can_setup("AT SP 8"));
+        script.push(says("021003", &["NO DATA"]));
+        script.push(says("021003", &["RX ERROR"]));
+        script.extend(can_setup("AT SP 6"));
+        let mut adapter = elm(script, at_the_cars_speed());
+        assert!(adapter.start_session(&[0x10, 3]).is_err());
+        assert_eq!(adapter.car_rate, Rate::Probing);
+        assert!(adapter.start_session(&[0x10, 3]).is_err());
+        assert_eq!(adapter.car_rate, Rate::Unknown);
+        adapter.connect_can("745", "765", None).unwrap();
+        adapter.transport.assert_finished();
+    }
+
             says("021003", &["025003"]),
             ok("AT CFC0"),
             says("0221011", &["026101"]),
