@@ -24,7 +24,7 @@ fn make() -> Box<dyn Plugin> {
         },
         "crash détecté",
         &[("crash détecté", CRASH)],
-        Some(NO_CRASH),
+        None,
         Step {
             session: (
                 "Start Diagnostic Session",
@@ -34,6 +34,10 @@ fn make() -> Box<dyn Plugin> {
             inputs: &[("code d'accès pour reset UCE", "27081977")],
         },
     );
-    reset.current_state = Some("Synth\u{e8}se \u{e9}tat UCE");
+    reset.crash_check = Some(CrashCheck {
+        current: "Synth\u{e8}se \u{e9}tat UCE",
+        crash: "crash détecté",
+        clear: "pas de crash détecté",
+    });
     Box::new(reset)
 }

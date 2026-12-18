@@ -112,6 +112,7 @@ Not ported:
   target again. Screen jobs are never replayed after reconnection. Only accepted
   sessions are kept alive.
 - **K-line replies:** adapter notes such as `BUS INIT: ...OK` aren't mixed into the reply bytes.
+- **Megane III airbag status** Both crash fields must explicitly report a clear state to show that no crash was recorded. Unknown values leave the result undetermined.
 - **Reply cache** Every request reaches the ECU. Plugin actions check the reply service and echoed identifier before reporting success.
 
 **Ethernet (DoIP)** (`doip.rs`; ddt4all's `core/doip` is marked experimental and off by default)

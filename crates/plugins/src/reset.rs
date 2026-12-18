@@ -24,7 +24,7 @@ pub struct Outcome {
 pub struct Reset {
     pub warning: &'static str,
     pub check: Step,
-    pub current_state: Option<&'static str>,
+    pub crash_check: Option<CrashCheck>,
     /// The data the check reads, and what each of its values means.
     pub value: &'static str,
     pub outcomes: &'static [(&'static str, Outcome)],
@@ -63,15 +63,15 @@ impl Reset {
                         .flatten()
                         .filter(|v| !v.trim().is_empty())
                 };
-                let outcome = if let Some(current) = self.current_state {
+                let outcome = if let Some(check) = &self.crash_check {
                     let (name, inputs) = self.check.session;
                     ecu.session(name, inputs).map(|()| {
-                        let now = ecu.send(current, &[]).ok().and_then(read);
+                        let now = ecu.send(check.current, &[]).ok().and_then(read);
                         let saved = ecu
                             .send(self.check.request, self.check.inputs)
                             .ok()
                             .and_then(read);
-                        crash_state(now.as_deref(), saved.as_deref(), self.value)
+                        crash_outcome(check.decode(now.as_deref()), check.decode(saved.as_deref()))
                     })
                 } else {
                     run(ecu, &self.check).map(|values| {
@@ -115,37 +115,62 @@ impl Reset {
             (self.reset.session.0, names(self.reset.session.1)),
             (self.reset.request, names(self.reset.inputs)),
         ];
-        if let Some(current) = self.current_state {
-            uses.push((current, vec![self.value]));
+        if let Some(check) = &self.crash_check {
+            uses.push((check.current, vec![self.value]));
         }
         uses
     }
 }
 
-fn crash_state(
-    current: Option<&str>,
-    saved: Option<&str>,
-    crash: &str,
-) -> Option<&'static Outcome> {
+/// A crash check that compares current and saved readings.
+pub struct CrashCheck {
+    pub current: &'static str,
+    pub crash: &'static str,
+    pub clear: &'static str,
+}
+
+#[derive(Clone, Copy)]
+enum CrashState {
+    Crash,
+    Clear,
+    Unknown,
+}
+
+impl CrashCheck {
+    fn decode(&self, value: Option<&str>) -> CrashState {
+        match value.map(str::trim) {
+            Some(value) if value.eq_ignore_ascii_case(self.crash) => CrashState::Crash,
+            Some(value) if value.eq_ignore_ascii_case(self.clear) => CrashState::Clear,
+            _ => CrashState::Unknown,
+        }
+    }
+}
+
+fn crash_outcome(current: CrashState, saved: CrashState) -> Option<&'static Outcome> {
     match (current, saved) {
-        (Some(a), _) if a == crash => Some(&CRASH),
-        (_, Some(b)) if b == crash => Some(&CRASH),
-        (Some(_), Some(_)) => Some(&NO_CRASH),
+        (CrashState::Crash, _) | (_, CrashState::Crash) => Some(&CRASH),
+        (CrashState::Clear, CrashState::Clear) => Some(&NO_CRASH),
         _ => None,
     }
 }
 
 #[test]
-fn a_clear_airbag_status_requires_both_readings() {
-    assert!(crash_state(None, Some("clear"), "crash").is_none());
-    assert!(crash_state(Some("clear"), None, "crash").is_none());
-    for pair in [(Some("crash"), None), (Some("clear"), Some("crash"))] {
-        assert!(crash_state(pair.0, pair.1, "crash").unwrap().resettable);
+fn a_clear_airbag_status_requires_two_recognized_clear_readings() {
+    let check = CrashCheck {
+        current: "Read current status",
+        crash: "crash",
+        clear: "clear",
+    };
+    let outcome = |current, saved| crash_outcome(check.decode(current), check.decode(saved));
+    for unknown in [None, Some(""), Some("unexpected enum value")] {
+        assert!(outcome(unknown, Some("clear")).is_none());
+        assert!(outcome(Some("clear"), unknown).is_none());
+        assert_eq!(outcome(unknown, Some("crash")).unwrap().text, CRASH.text);
+        assert_eq!(outcome(Some("crash"), unknown).unwrap().text, CRASH.text);
     }
-    assert!(
-        !crash_state(Some("clear"), Some("clear"), "crash")
-            .unwrap()
-            .resettable
+    assert_eq!(
+        outcome(Some("clear"), Some("clear")).unwrap().text,
+        NO_CRASH.text
     );
 }
 
@@ -251,7 +276,7 @@ impl Reset {
         Self {
             warning: texts.warning,
             check,
-            current_state: None,
+            crash_check: None,
             value,
             outcomes,
             otherwise,
