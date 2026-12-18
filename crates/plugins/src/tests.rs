@@ -157,6 +157,16 @@ fn checks_presence_and_requires_matching_positive_replies() {
 }
 
 #[test]
+fn missing_status_cannot_select_a_default_outcome() {
+    let mut plugin = reset();
+    plugin.otherwise = Some(CODED);
+    let mut car = Fake::new(&[("10C0", "50C0"), ("2101", "6101")]);
+    let view = act(&mut plugin, "check", &mut car, false);
+    assert!(!action(&view, "reset").enabled);
+    assert_eq!(view.status.unwrap().level, Level::Bad);
+}
+
+#[test]
 fn says_what_it_could_not_check() {
     let mut plugin = reset();
     let mut car = Fake::new(&[("10C0", "50C0"), ("2101", "610102")]);

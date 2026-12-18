@@ -24,6 +24,7 @@ pub struct Outcome {
 pub struct Reset {
     pub warning: &'static str,
     pub check: Step,
+    pub current_state: Option<&'static str>,
     /// The data the check reads, and what each of its values means.
     pub value: &'static str,
     pub outcomes: &'static [(&'static str, Outcome)],
@@ -55,18 +56,33 @@ impl Reset {
     pub fn act(&mut self, action: &str, ecu: &mut Ecu) -> Result<(), Error> {
         match action {
             "check" => {
-                let outcome = run(ecu, &self.check).map(|values| {
-                    let value = values
+                let read = |values: BTreeMap<String, Option<String>>| {
+                    values
                         .get(self.value)
                         .cloned()
                         .flatten()
-                        .unwrap_or_default();
-                    self.outcomes
-                        .iter()
-                        .find(|(label, _)| *label == value)
-                        .map(|(_, outcome)| outcome)
-                        .or(self.otherwise.as_ref())
-                });
+                        .filter(|v| !v.trim().is_empty())
+                };
+                let outcome = if let Some(current) = self.current_state {
+                    let (name, inputs) = self.check.session;
+                    ecu.session(name, inputs).map(|()| {
+                        let now = ecu.send(current, &[]).ok().and_then(read);
+                        let saved = ecu
+                            .send(self.check.request, self.check.inputs)
+                            .ok()
+                            .and_then(read);
+                        crash_state(now.as_deref(), saved.as_deref(), self.value)
+                    })
+                } else {
+                    run(ecu, &self.check).map(|values| {
+                        let value = read(values)?;
+                        self.outcomes
+                            .iter()
+                            .find(|(label, _)| *label == value)
+                            .map(|(_, outcome)| outcome)
+                            .or(self.otherwise.as_ref())
+                    })
+                };
                 self.resettable = false;
                 self.status = Some(match outcome {
                     Ok(Some(outcome)) => {
@@ -93,13 +109,44 @@ impl Reset {
         let names = |inputs: &[(&'static str, &'static str)]| {
             inputs.iter().map(|(name, _)| *name).collect()
         };
-        vec![
+        let mut uses = vec![
             (self.check.session.0, names(self.check.session.1)),
             (self.check.request, vec![self.value]),
             (self.reset.session.0, names(self.reset.session.1)),
             (self.reset.request, names(self.reset.inputs)),
-        ]
+        ];
+        if let Some(current) = self.current_state {
+            uses.push((current, vec![self.value]));
+        }
+        uses
     }
+}
+
+fn crash_state(
+    current: Option<&str>,
+    saved: Option<&str>,
+    crash: &str,
+) -> Option<&'static Outcome> {
+    match (current, saved) {
+        (Some(a), _) if a == crash => Some(&CRASH),
+        (_, Some(b)) if b == crash => Some(&CRASH),
+        (Some(_), Some(_)) => Some(&NO_CRASH),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_clear_airbag_status_requires_both_readings() {
+    assert!(crash_state(None, Some("clear"), "crash").is_none());
+    assert!(crash_state(Some("clear"), None, "crash").is_none());
+    for pair in [(Some("crash"), None), (Some("clear"), Some("crash"))] {
+        assert!(crash_state(pair.0, pair.1, "crash").unwrap().resettable);
+    }
+    assert!(
+        !crash_state(Some("clear"), Some("clear"), "crash")
+            .unwrap()
+            .resettable
+    );
 }
 
 /// Enters the step's session, then sends its request.
@@ -204,6 +251,7 @@ impl Reset {
         Self {
             warning: texts.warning,
             check,
+            current_state: None,
             value,
             outcomes,
             otherwise,
