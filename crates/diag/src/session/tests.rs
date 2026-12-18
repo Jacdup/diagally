@@ -738,6 +738,21 @@ fn replacement_requires_an_explicit_reopen_before_any_command() {
 }
 
 #[test]
+fn permits_only_short_iso8_reads_without_expert_mode() {
+    let mut session = opened();
+    assert!(session.send_command(&[0x33, 0x50]).is_err());
+    session.ecu.as_mut().unwrap().file.obd.protocol = Protocol::Iso8;
+    session.adapter = Fake::default().answers("7A", &[("3350", "735001")]);
+    session.ecu.as_mut().unwrap().file.obd.address = "7A".into();
+    session.forget_target();
+    assert_eq!(
+        session.send_command(&[0x33, 0x50]).unwrap(),
+        [0x73, 0x50, 1]
+    );
+    assert!(session.send_command(&[0x33, 0x50, 1]).is_err());
+}
+
+#[test]
 fn sends_commands_typed_by_the_user() {
     let mut session = opened();
     assert_eq!(

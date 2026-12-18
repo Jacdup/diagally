@@ -1097,7 +1097,10 @@ impl<A: Adapter> Session<A> {
     /// mode, and turning a negative reply into an error. An ECU that doesn't answer
     /// may have lost its session with the ignition: the next request starts it again.
     fn send(&mut self, request: &[u8]) -> Result<Vec<u8>, Error> {
-        allowed(request, self.expert)?;
+        // Safir ISO8 uses 33 xx for live data. Other protocols use 33 for routines.
+        if !matches!(request, [0x33, _]) || self.open_ecu()?.file.obd.protocol != Protocol::Iso8 {
+            allowed(request, self.expert)?;
+        }
         self.reconnect()?;
         let reply = self.adapter.request(request);
         if let (Err(error), Some(ecu)) = (&reply, &mut self.ecu)

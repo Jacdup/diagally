@@ -127,6 +127,7 @@ Not ported:
 
 **Session**
 - **Identification** As of ddt4all v3.1.9, both scanners retain full UDS supplier and version fields. Exact casing takes priority. Approximate matches require the diagnostic version and address, except for DoIP logical addresses.
+- **ISO8** Short service 33 reads are allowed on ISO8. Other protocols retain the Expert guard for service 33.
 - **Scan results:** a scan also lists ECUs that answer but have no definition in the database. ddt4all only logs them.
 - **Closest matches:** ECUs a scan didn't identify exactly can be matched by testing. diagally tries every definition in the database for the ECU's address and bus, sending only its reads (21 and 22). It keeps the definition whose reads the ECU answers the largest share of, and stops at one it answers in full. The search can be cancelled: ECUs searched in full keep their match. ddt4all has no such search.
 - **CAN speed** Auto starts at 500 kbit/s. Two CAN transmission errors trigger a 250 kbit/s probe. Silence at that point allows another provisional attempt. A matching reply confirms the speed for the connection. Other probe failures discard the provisional speed. Fixed 250 and 500 kbit/s overrides take priority over ECU file metadata, including the 10400 placeholder.
