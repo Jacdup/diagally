@@ -127,7 +127,7 @@ Not ported:
 - **OBD adapter only:** K-line ECUs, the CAN sniffer and adapter commands in macros.
 
 **Session**
-- **Identification** As of ddt4all v3.1.9, both scanners retain full UDS supplier and version fields. Exact casing takes priority. Approximate matches require the diagnostic version and address, except for DoIP logical addresses.
+- **Identification** As of ddt4all v3.1.9, both scanners retain full UDS supplier and version fields. The responding address takes priority, with exact casing breaking ties. DoIP logical addresses can match a definition at another address. Approximate matches require the diagnostic version and address, except for DoIP logical addresses.
 - **ISO8** Short service 33 reads are allowed on ISO8. Other protocols retain the Expert guard for service 33.
 - **J2534** The PassThru adapter backend added in ddt4all v3.1.8 is outside the current adapter set.
 - **Scan results:** a scan also lists ECUs that answer but have no definition in the database. ddt4all only logs them.

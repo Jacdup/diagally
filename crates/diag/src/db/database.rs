@@ -413,7 +413,7 @@ impl<R> Database<R> {
                 };
                 on_bus && known.matches_case(ident, true, false)
             })
-            .min_by_key(|&(_, ecu, known)| (!known.matches(ident), elsewhere(ecu)));
+            .min_by_key(|&(_, ecu, known)| (elsewhere(ecu), !known.matches(ident)));
         if let Some((href, ..)) = exact {
             return Some((href, Match::Exact));
         }
@@ -752,6 +752,24 @@ mod tests {
                 Some((expected, Match::Exact))
             );
         }
+    }
+
+    #[test]
+    fn prefers_the_responding_address_before_matching_case() {
+        let mut db = database();
+        let elsewhere = db.ecus.get_mut("UCH_X84_V2.json").unwrap();
+        elsewhere.address = "27".into();
+        elsewhere.autoidents[0] = ident("0C", "supplier a", "0812", "0102");
+        let reported = ident("0C", "supplier a", "0812", "0102");
+        assert_eq!(
+            db.identify(Protocol::Can, "26", &reported),
+            Some(("UCH_X84.json", Match::Exact))
+        );
+        // An Ethernet logical address may have no matching database entry.
+        assert_eq!(
+            db.identify(Protocol::Doip, "A1", &reported),
+            Some(("UCH_X84_V2.json", Match::Exact))
+        );
     }
 
     #[test]
