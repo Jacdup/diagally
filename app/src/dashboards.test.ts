@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { defaultGauges, savedGauges } from "./dashboards.ts";
+import { defaultGauges, savedGauges, dialScale, savedStyle, trendPath } from "./dashboards.ts";
 
 test("keeps the gauges saved, none included", () => {
   assert.deepEqual(savedGauges("[13, 47]"), [13, 47]);
@@ -11,4 +11,23 @@ test("falls back to the defaults when nothing usable is saved", () => {
   for (const text of [null, "", "{", "42", '["0D"]', "[1.5]", "[300]", '{"0": 13}']) {
     assert.deepEqual(savedGauges(text), defaultGauges, String(text));
   }
+});
+
+test("uses readable scales in either speed unit and thousands for RPM", () => {
+  assert.deepEqual(dialScale(13, 220), { max: 220, steps: 11, divisor: 1 });
+  assert.deepEqual(dialScale(13, 136.7), { max: 140, steps: 7, divisor: 1 });
+  assert.deepEqual(dialScale(12, 7000), { max: 7000, steps: 7, divisor: 1000 });
+  assert.equal(savedStyle("digital"), "digital");
+  assert.equal(savedStyle("unknown"), "instruments");
+});
+
+test("trends preserve time gaps and flat readings", () => {
+  const samples = [0, 1000, 2000, 3000, 9000].map((time) => ({
+    time, values: time === 1000 ? {} : { 13: 50 },
+  }));
+  const path = trendPath(samples, 13);
+  assert.equal(path.match(/M/g)?.length, 3);
+  assert.ok(path.includes("L"));
+  assert.ok(!path.includes("NaN"));
+  assert.equal(trendPath(samples, 12), "");
 });
