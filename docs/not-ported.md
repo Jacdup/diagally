@@ -227,7 +227,9 @@ format, emissions filter or permanent status. It cannot authorize a clear.
 Only conventional service 04 is enabled for confirmed targets in Expert mode.
 
 If neither bitmap answers, a KWP2000 (ISO 14230) read by status (18 00 FF 00)
-checks for fault reporting over CAN. A positive reply must contain the advertised
+checks for fault reporting over CAN. Fault scans also try this read when an ECU
+has PIDs but no usable OBD or UDS fault service. Refresh checks for newly awake
+ECUs and reuses confirmed KWP routing. A positive reply must contain the advertised
 number of two-byte codes and their status bytes. The app shows these raw values
 per ECU and never uses them to authorize a clear. Manufacturer-specific live data
 blocks such as 21 00 need a verified layout before they can supply dashboard
