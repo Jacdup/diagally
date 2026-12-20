@@ -211,6 +211,8 @@ Not ported:
 
 ## Generic CAN diagnostics and dashboards
 
+Diagnostics adds a combined HTML and printable report. It reads the car again using the existing fault and readiness commands and records missing replies alongside the results.
+
 These screens extend the database-driven workflow. The diagnostic session owns
 the adapter and its confirmed or fixed speed, the scan inventory and each CAN
 responder's PID and service capabilities. Commands hold the session exclusively.

@@ -122,7 +122,7 @@
     {:else if active === "ecu"}
       <EcuEdit bind:database bind:vehicles bind:vehicle bind:cards bind:searched bind:ecu {expert} />
     {:else if active === "diagnostics"}
-      <Diagnostics {cards} {expert} {inventory} />
+      <Diagnostics vehicle={vehicles.find(([code]) => code === vehicle)?.[1] ?? ""} {cards} {expert} {inventory} />
     {:else if active === "dashboards"}
       <Dashboards {units} />
     {:else if active === "logs"}

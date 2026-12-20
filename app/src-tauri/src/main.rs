@@ -1080,6 +1080,7 @@ fn main() {
             diagnostics::system_ecus,
             diagnostics::read_system_ecu,
             diagnostics::evaluate_system,
+            diagnostics::save_diagnostics,
             diagnostics::obd_faults,
             diagnostics::obd_readiness,
             diagnostics::clear_obd_faults,

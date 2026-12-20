@@ -219,3 +219,21 @@ pub async fn read_system_ecu(
 pub fn evaluate_system(system: System, readings: Vec<Reading>) -> Report {
     systems::evaluate(&system, &readings)
 }
+
+/// Keep the destination under the user's control, including overwrite confirmation.
+#[tauri::command]
+pub async fn save_diagnostics(app: AppHandle, html: String) -> Result<bool> {
+    use tauri_plugin_dialog::DialogExt;
+
+    let Some(file) = app
+        .dialog()
+        .file()
+        .add_filter("HTML", &["html"])
+        .set_file_name("diagally.html")
+        .blocking_save_file()
+    else {
+        return Ok(false);
+    };
+    fs::write(file.into_path().map_err(text)?, html).map_err(text)?;
+    Ok(true)
+}

@@ -320,6 +320,7 @@ export const api = {
   obdRead: (pids: number[]) => invoke<ObdReading>("obd_read", { pids, day: today() }),
   /** The days recorded, by date (YYYY-MM-DD). */
   history: () => invoke<Record<string, Day>>("history"),
+  saveDiagnostics: (html: string) => invoke<boolean>("save_diagnostics", { html }),
   obdReadiness: () => invoke<Readiness[]>("obd_readiness"),
   obdFaults: () => invoke<ObdFaults>("obd_faults"),
   /** The faults of an ECU the last scan found, as its definition decodes them. */

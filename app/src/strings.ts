@@ -199,6 +199,16 @@ const en = {
     reading: (done: number, total: number) => `Reading ${done + 1} of ${total}…`,
     none: "No faults",
   },
+  diagnosticReport: {
+    export: "Export",
+    title: "Diagnostic report",
+    save: "Save HTML",
+    print: "Print / Save as PDF",
+    saved: "Diagnostic report saved.",
+    unavailable: "No results available.",
+    unknown: "No definition. Faults not read.",
+    selected: "Selected vehicle",
+  },
   diagnostics: {
     tabs: { obd: "OBD faults", ecu: "ECU faults", readiness: "Readiness", systems: "System checks" },
     intro: "Check a system across ECUs. Read only.",
