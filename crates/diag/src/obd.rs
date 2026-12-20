@@ -41,12 +41,7 @@ const READ_FAULTS: [u8; 3] = [0x19, 0x02, 0x0C];
 const KWP_FAULTS: [u8; 4] = [0x18, 0x00, 0xff, 0x00];
 /// ISO 15765-4's buses in the order an ELM327 searches them, with where
 /// emissions ECUs answer on each, the engine first.
-const BUSES: [(CanBitRate, &[Ecu]); 4] = [
-    (CanBitRate::Kbps500, &ELEVEN_BIT),
-    (CanBitRate::Kbps500, &TWENTY_NINE_BIT),
-    (CanBitRate::Kbps250, &ELEVEN_BIT),
-    (CanBitRate::Kbps250, &TWENTY_NINE_BIT),
-];
+const CAN_RATES: [CanBitRate; 2] = [CanBitRate::Kbps500, CanBitRate::Kbps250];
 /// With 11-bit IDs, emissions ECUs are asked on 7E0 to 7E7 and answer 8 above.
 const ELEVEN_BIT: [Ecu; 8] = [
     ecu("7E0", "7E8"),
@@ -169,6 +164,10 @@ impl Pid {
     }
 }
 
+fn is_dashboard_pid(id: u8) -> bool {
+    id != FUEL_TYPE && find(id).is_some()
+}
+
 pub fn find(id: u8) -> Option<&'static Pid> {
     PIDS.iter().find(|pid| pid.id == id)
 }
@@ -185,7 +184,7 @@ struct Capabilities {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Link {
     rate: CanBitRate,
-    ecus: &'static [Ecu],
+    ecus: Vec<Ecu>,
     source: Ecu,
     dashboard_manufacturer: Option<Manufacturer>,
     profiles: BTreeMap<&'static str, Capabilities>,
@@ -217,7 +216,7 @@ pub(crate) fn discover<A: Adapter + ?Sized>(
 ) -> Result<(Link, Option<Faults>), elm::Error> {
     let mut known = adapter.obd_rate()?.or(fixed);
     let mut rejected = None;
-    for (rate, ecus) in BUSES {
+    for rate in CAN_RATES {
         if known.is_some_and(|r| r != rate) || rejected == Some(rate) {
             continue;
         }
@@ -225,75 +224,84 @@ pub(crate) fn discover<A: Adapter + ?Sized>(
         let mut initial_kwp = BTreeMap::new();
         let mut source = None;
         let mut best = 0;
-        for &ecu in ecus {
-            reach(adapter, rate, ecu)?;
-            let mut profile = Capabilities::default();
-            let mut bitmaps = Vec::new();
-            for uds in [false, true] {
-                let service = if uds { READ_DATA } else { CURRENT_DATA };
-                match support_bitmap(adapter, uds, 0) {
-                    Ok(bits) => {
-                        profile.services.insert(service, Availability::Available);
-                        adapter.confirm_obd_rate(rate);
-                        bitmaps.push((uds, bits));
-                    }
-                    Err(elm::Error::Adapter(note))
-                        if note == "CAN ERROR" && bitmaps.is_empty() && profiles.is_empty() =>
-                    {
-                        rejected = Some(rate);
-                        break;
-                    }
-                    Err(e) => {
-                        if matches!(
-                            e,
-                            elm::Error::UnsupportedService | elm::Error::NegativeReply(_)
-                        ) {
-                            known = Some(rate);
+        let mut ecus = Vec::new();
+        for addresses in [ELEVEN_BIT.as_slice(), TWENTY_NINE_BIT.as_slice()] {
+            ecus.extend_from_slice(addresses);
+            for &ecu in addresses {
+                reach(adapter, rate, ecu)?;
+                let mut profile = Capabilities::default();
+                let mut bitmaps = Vec::new();
+                for uds in [false, true] {
+                    let service = if uds { READ_DATA } else { CURRENT_DATA };
+                    match support_bitmap(adapter, uds, 0) {
+                        Ok(bits) => {
+                            profile.services.insert(service, Availability::Available);
                             adapter.confirm_obd_rate(rate);
+                            bitmaps.push((uds, bits));
                         }
-                        profile.services.insert(service, availability(e)?);
+                        Err(elm::Error::Adapter(note))
+                            if note == "CAN ERROR" && bitmaps.is_empty() && profiles.is_empty() =>
+                        {
+                            rejected = Some(rate);
+                            break;
+                        }
+                        Err(e) => {
+                            if matches!(
+                                e,
+                                elm::Error::UnsupportedService | elm::Error::NegativeReply(_)
+                            ) {
+                                known = Some(rate);
+                                adapter.confirm_obd_rate(rate);
+                            }
+                            profile.services.insert(service, availability(e)?);
+                        }
                     }
                 }
+                if rejected == Some(rate) {
+                    break;
+                }
+                // KWP has no standard PID bitmap. A validated read proves the
+                // service is usable and doubles as this scan's fault report.
+                if bitmaps.is_empty() {
+                    match kwp_codes(adapter, ecu.request_id) {
+                        Ok(codes) => {
+                            adapter.confirm_obd_rate(rate);
+                            profile
+                                .services
+                                .insert(KWP_FAULTS[0], Availability::Available);
+                            initial_kwp.insert(ecu.request_id, codes);
+                        }
+                        Err(error) => {
+                            if matches!(
+                                error,
+                                elm::Error::UnsupportedService | elm::Error::NegativeReply(_)
+                            ) {
+                                known = Some(rate);
+                                adapter.confirm_obd_rate(rate);
+                            }
+                            availability(error)?;
+                            continue;
+                        }
+                    }
+                }
+                for (uds, first) in bitmaps {
+                    profile.pids[usize::from(uds)] = supported(adapter, uds, first)?;
+                }
+                let ids: Vec<_> = profile.pids.iter().flatten().copied().collect();
+                let score = ids.iter().filter(|&&id| is_dashboard_pid(id)).count() * 2
+                    + usize::from(ids.contains(&0x0c)) * 100
+                    + usize::from(ids.contains(&MONITOR_STATUS));
+                if source.is_none() || score > best {
+                    source = Some(ecu);
+                    best = score;
+                }
+                profiles.insert(ecu.request_id, profile);
             }
-            if rejected == Some(rate) {
+            // Fault-only responders remain available to Diagnostics. Check
+            // the other address format when this pass found no usable gauges.
+            if best >= 2 || rejected == Some(rate) {
                 break;
             }
-            // KWP has no standard PID bitmap. A validated read proves the
-            // service is usable and doubles as this scan's fault report.
-            if bitmaps.is_empty() {
-                match kwp_codes(adapter, ecu.request_id) {
-                    Ok(codes) => {
-                        adapter.confirm_obd_rate(rate);
-                        profile
-                            .services
-                            .insert(KWP_FAULTS[0], Availability::Available);
-                        initial_kwp.insert(ecu.request_id, codes);
-                    }
-                    Err(error) => {
-                        if matches!(
-                            error,
-                            elm::Error::UnsupportedService | elm::Error::NegativeReply(_)
-                        ) {
-                            known = Some(rate);
-                            adapter.confirm_obd_rate(rate);
-                        }
-                        availability(error)?;
-                        continue;
-                    }
-                }
-            }
-            for (uds, first) in bitmaps {
-                profile.pids[usize::from(uds)] = supported(adapter, uds, first)?;
-            }
-            let ids: Vec<_> = profile.pids.iter().flatten().copied().collect();
-            let score = ids.iter().filter(|id| find(**id).is_some()).count()
-                + usize::from(ids.contains(&0x0c)) * 100
-                + usize::from(ids.contains(&MONITOR_STATUS));
-            if source.is_none() || score > best {
-                source = Some(ecu);
-                best = score;
-            }
-            profiles.insert(ecu.request_id, profile);
         }
         if rejected == Some(rate) || (source.is_none() && !include_faults) {
             continue;
@@ -304,11 +312,12 @@ pub(crate) fn discover<A: Adapter + ?Sized>(
             .collect();
         supported.sort_unstable();
         supported.dedup();
+        let source_ecu = source.unwrap_or(ecus[0]);
         let mut link = Link {
             rate,
             ecus,
             dashboard_manufacturer: None,
-            source: source.unwrap_or(ecus[0]),
+            source: source_ecu,
             profiles,
             supported,
         };
@@ -513,10 +522,7 @@ impl Link {
     pub(crate) fn dashboard_manufacturers(&self) -> &'static [Manufacturer] {
         if self.dashboard_manufacturer.is_none()
             && self.rate == CanBitRate::Kbps500
-            && !self
-                .supported
-                .iter()
-                .any(|&id| id != FUEL_TYPE && find(id).is_some())
+            && !self.supported.iter().any(|&id| is_dashboard_pid(id))
             && self
                 .profiles
                 .get(ELEVEN_BIT[0].request_id)
@@ -827,7 +833,7 @@ pub(crate) fn readiness<A: Adapter + ?Sized>(
     link: &Link,
 ) -> Result<Vec<Readiness>, elm::Error> {
     let mut rows = vec![];
-    for &ecu in link.ecus {
+    for &ecu in &link.ecus {
         let Some(profile) = link.profiles.get(ecu.request_id) else {
             continue;
         };
@@ -908,7 +914,7 @@ fn read_faults<A: Adapter + ?Sized>(
         confirmation: String::new(),
     };
     // A manual read must include ECUs that woke since the previous pass.
-    for &ecu in link.ecus {
+    for &ecu in &link.ecus {
         let id = ecu.request_id;
         let mut states = BTreeMap::new();
         if link
@@ -1259,7 +1265,7 @@ mod tests {
             rate: ENGINE.0,
             dashboard_manufacturer: None,
             source: ELEVEN_BIT[0],
-            ecus: &ELEVEN_BIT,
+            ecus: ELEVEN_BIT.to_vec(),
             profiles: BTreeMap::from([(
                 "7E0",
                 Capabilities {
@@ -1349,7 +1355,7 @@ mod tests {
         );
         let link = connect(&mut car, None).unwrap();
         assert_eq!(
-            (link.rate, link.ecus[0]),
+            (link.rate, link.source),
             (CanBitRate::Kbps250, ecu("18DA10F1", "18DAF110"))
         );
         assert_eq!(link.supported, [0x0C, 0x0D]);
@@ -1636,6 +1642,25 @@ mod tests {
             connect(&mut car, None),
             Err(elm::Error::Configuration(_))
         ));
+    }
+
+    #[test]
+    fn finds_live_data_on_29_bit_can_after_an_11_bit_fault_responder() {
+        let car = || {
+            Car::on((ENGINE.0, "7E1"), &[("1800FF00", "5801A00110")]).with(
+                "18DA10F1",
+                &[("0100", "410000180000"), ("010C", "410C1000")],
+            )
+        };
+        for faults_first in [false, true] {
+            let mut session = crate::session::Session::new(car());
+            if faults_first {
+                assert_eq!(session.obd_faults().unwrap().kwp_codes[0].ecu, "7E1");
+            }
+            assert_eq!(session.obd_pids().unwrap(), [0x0C, 0x0D]);
+            assert_eq!(session.obd_read(&[0x0C]).unwrap().0[&0x0C], 1024.);
+            assert_eq!(session.obd_faults().unwrap().kwp_codes[0].ecu, "7E1");
+        }
     }
 
     #[test]
