@@ -930,14 +930,21 @@ fn read_faults<A: Adapter + ?Sized>(
                 }
             };
             let status = report.record_kwp(result)?;
-            report.services.push(Service {
-                ecu: id,
-                service: KWP_FAULTS[0],
-                status,
-            });
-            continue;
+            if status == Availability::Available {
+                report.services.push(Service {
+                    ecu: id,
+                    service: KWP_FAULTS[0],
+                    status,
+                });
+                continue;
+            }
+            // The cached route no longer answers. Keep its status in the
+            // report and check the other fault services at this address.
+            states.insert(KWP_FAULTS[0], status);
         }
-        reach(adapter, link.rate, ecu)?;
+        if !states.contains_key(&KWP_FAULTS[0]) {
+            reach(adapter, link.rate, ecu)?;
+        }
         for service in [STORED, PENDING, PERMANENT] {
             let status = match codes(adapter, service) {
                 Ok(items) => {
@@ -991,6 +998,7 @@ fn read_faults<A: Adapter + ?Sized>(
         // Discovery already tried KWP at every address without a PID reply.
         // On later reads, an ECU may have woken up since that pass.
         if (initial_kwp.is_none() || link.profiles.contains_key(id))
+            && !states.contains_key(&KWP_FAULTS[0])
             && !states.values().any(|s| *s == Availability::Available)
         {
             let status = report.record_kwp(kwp_codes(adapter, id))?;
@@ -1627,6 +1635,63 @@ mod tests {
         assert_eq!(next.kwp_codes[1].status, 3);
         assert!(next.targets.is_empty());
         assert!(!car.log.iter().any(|cmd| cmd == "04"));
+    }
+
+    #[test]
+    fn refresh_replaces_stale_kwp_capability_with_the_responding_service() {
+        for (replies, status, protocol) in [
+            (
+                &[("03", "43010420")][..],
+                Availability::Silent,
+                Protocol::Obd,
+            ),
+            (
+                &[("1800FF00", "7F1811"), ("19020C", "5902FF12345608")][..],
+                Availability::Unsupported,
+                Protocol::Uds,
+            ),
+        ] {
+            let mut car = Car::on(ENGINE, &[("1800FF00", "5800")]);
+            let mut link = connect(&mut car, None).unwrap();
+            car = car.with("7E0", replies);
+            car.log.clear();
+            let report = faults(&mut car, &mut link).unwrap();
+            assert_eq!(report.readiness[0].protocols, [protocol]);
+            assert_eq!(report.codes.len(), 1);
+            assert!(
+                report
+                    .services
+                    .iter()
+                    .any(|s| s.ecu == "7E0" && s.service == 0x18 && s.status == status)
+            );
+            assert_eq!(link.profiles["7E0"].services[&0x18], status);
+            let next_ecu = car
+                .log
+                .iter()
+                .position(|line| line.starts_with("can 7E1"))
+                .unwrap();
+            assert_eq!(&car.log[1..3], ["1800FF00", "03"]);
+            assert_eq!(
+                car.log[..next_ecu]
+                    .iter()
+                    .filter(|cmd| cmd.as_str() == "1800FF00")
+                    .count(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn refresh_stops_when_cached_kwp_read_loses_the_adapter() {
+        let mut car = Car::on(ENGINE, &[("1800FF00", "5800")]);
+        let mut link = connect(&mut car, None).unwrap();
+        car = car.with("7E0", &[("1800FF00", "?")]);
+        car.log.clear();
+        assert!(matches!(
+            faults(&mut car, &mut link),
+            Err(elm::Error::Configuration(_))
+        ));
+        assert_eq!(car.log, ["can 7E0 Some(Kbps500)", "1800FF00"]);
     }
 
     #[test]
