@@ -1530,6 +1530,9 @@ mod tests {
                 script.push(says("0322F400", &["NO DATA"]));
                 if n != 0 {
                     script.push(ok("AT ST FF"));
+                    script.push(ok("AT ST 20"));
+                    script.push(says("041800FF00", &["NO DATA"]));
+                    script.push(ok("AT ST FF"));
                 }
             }
             script.extend(can_setup("AT SP 8"));

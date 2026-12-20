@@ -202,6 +202,7 @@ export type ClearResult = {
 export type ObdFaults = {
   readiness: Readiness[];
   codes: ObdCode[];
+  kwp_codes: { ecu: string; code: string; status: number }[];
   targets: string[];
   confirmation: string;
   services: {
@@ -211,6 +212,7 @@ export type ObdFaults = {
   }[];
 };
 export type Readiness = {
+  protocols: ("Obd" | "Uds" | "Kwp2000")[];
   ecu: string;
   lamp: boolean | null;
   monitors: { name: string; ready: boolean }[];

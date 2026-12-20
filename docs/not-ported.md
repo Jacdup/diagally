@@ -225,4 +225,10 @@ UDS F4 identifiers are checked separately. Conventional services 03, 07 and 0A
 are reported individually. The read-only 19 02 0C fallback has no verified SAE
 format, emissions filter or permanent status. It cannot authorize a clear.
 Only conventional service 04 is enabled for confirmed targets in Expert mode.
-Generic OBD over K-line and DoIP is unsupported.
+
+If neither bitmap answers, a KWP2000 (ISO 14230) read by status (18 00 FF 00)
+checks for fault reporting over CAN. A positive reply must contain the advertised
+number of two-byte codes and their status bytes. The app shows these raw values
+per ECU and never uses them to authorize a clear. Manufacturer-specific live data
+blocks such as 21 00 need a verified layout before they can supply dashboard
+values or readiness. Generic OBD over K-line and DoIP is unsupported.

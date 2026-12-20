@@ -37,6 +37,8 @@ const PID_IDENTIFIER: u8 = 0xF4;
 const UDS_PIDS_PER_REQUEST: usize = 3;
 /// UDS's fault list by status: those confirmed (stored) or pending.
 const READ_FAULTS: [u8; 3] = [0x19, 0x02, 0x0C];
+/// ISO 14230 ReadDTCByStatus, all DTCs. The status byte is manufacturer-specific.
+const KWP_FAULTS: [u8; 4] = [0x18, 0x00, 0xff, 0x00];
 /// ISO 15765-4's buses in the order an ELM327 searches them, with where
 /// emissions ECUs answer on each, the engine first.
 const BUSES: [(CanBitRate, &[Ecu]); 4] = [
@@ -217,6 +219,7 @@ pub(crate) fn discover<A: Adapter + ?Sized>(
             continue;
         }
         let mut profiles = BTreeMap::new();
+        let mut initial_kwp = BTreeMap::new();
         let mut source = None;
         let mut best = 0;
         for &ecu in ecus {
@@ -254,8 +257,29 @@ pub(crate) fn discover<A: Adapter + ?Sized>(
             if rejected == Some(rate) {
                 break;
             }
+            // KWP has no standard PID bitmap. A validated read proves the
+            // service is usable and doubles as this scan's fault report.
             if !responded {
-                continue;
+                match kwp_codes(adapter, ecu.request_id) {
+                    Ok(codes) => {
+                        adapter.confirm_obd_rate(rate);
+                        profile
+                            .services
+                            .insert(KWP_FAULTS[0], Availability::Available);
+                        initial_kwp.insert(ecu.request_id, codes);
+                    }
+                    Err(error) => {
+                        if matches!(
+                            error,
+                            elm::Error::UnsupportedService | elm::Error::NegativeReply(_)
+                        ) {
+                            known = Some(rate);
+                            adapter.confirm_obd_rate(rate);
+                        }
+                        availability(error)?;
+                        continue;
+                    }
+                }
             }
             for (uds, first) in bitmaps {
                 profile.pids[usize::from(uds)] = supported(adapter, uds, first)?;
@@ -279,16 +303,19 @@ pub(crate) fn discover<A: Adapter + ?Sized>(
                 .collect();
             supported.sort_unstable();
             supported.dedup();
-            return Ok((
-                Link {
-                    rate,
-                    ecus,
-                    source,
-                    profiles,
-                    supported,
-                },
-                None,
-            ));
+            let mut link = Link {
+                rate,
+                ecus,
+                source,
+                profiles,
+                supported,
+            };
+            let report = if include_faults && !initial_kwp.is_empty() {
+                Some(read_faults(adapter, &mut link, initial_kwp)?)
+            } else {
+                None
+            };
+            return Ok((link, report));
         }
         if include_faults && rejected != Some(rate) {
             let mut link = Link {
@@ -368,7 +395,8 @@ fn query<A: Adapter + ?Sized>(adapter: &mut A, request: &[u8]) -> Result<Vec<u8>
         [CURRENT_DATA, 0]
         | [READ_DATA, PID_IDENTIFIER, 0]
         | [STORED | PENDING | PERMANENT]
-        | [0x19, 2, 0x0c] => adapter.probe_obd(request)?,
+        | [0x19, 2, 0x0c]
+        | [0x18, 0, 0xff, 0] => adapter.probe_obd(request)?,
         _ => adapter.request(request)?,
     };
     match reply.as_slice() {
@@ -528,7 +556,38 @@ pub struct Service {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+pub enum Protocol {
+    Obd,
+    Uds,
+    Kwp2000,
+}
+
+impl Capabilities {
+    fn supports(&self, service: u8) -> bool {
+        self.services.get(&service) == Some(&Availability::Available)
+    }
+
+    fn protocols(&self) -> Vec<Protocol> {
+        let mut protocols = vec![];
+        if [CURRENT_DATA, STORED, PENDING, PERMANENT]
+            .iter()
+            .any(|&service| self.supports(service))
+        {
+            protocols.push(Protocol::Obd);
+        }
+        if self.supports(READ_DATA) || self.supports(READ_FAULTS[0]) {
+            protocols.push(Protocol::Uds);
+        }
+        if self.supports(KWP_FAULTS[0]) {
+            protocols.push(Protocol::Kwp2000);
+        }
+        protocols
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Readiness {
+    pub protocols: Vec<Protocol>,
     pub lamp: Option<bool>,
     pub monitors: Vec<Monitor>,
     pub ecu: &'static str,
@@ -538,6 +597,7 @@ pub struct Readiness {
 pub struct Faults {
     pub readiness: Vec<Readiness>,
     pub codes: Vec<Code>,
+    pub kwp_codes: Vec<KwpCode>,
     pub services: Vec<Service>,
     pub targets: Vec<&'static str>,
     pub confirmation: String,
@@ -602,6 +662,7 @@ pub(crate) fn readiness<A: Adapter + ?Sized>(
             continue;
         };
         let mut row = Readiness {
+            protocols: profile.protocols(),
             ecu: ecu.request_id,
             lamp: None,
             monitors: vec![],
@@ -645,7 +706,16 @@ pub(crate) fn faults<A: Adapter + ?Sized>(
     adapter: &mut A,
     link: &mut Link,
 ) -> Result<Faults, elm::Error> {
+    read_faults(adapter, link, BTreeMap::new())
+}
+
+fn read_faults<A: Adapter + ?Sized>(
+    adapter: &mut A,
+    link: &mut Link,
+    mut initial_kwp: BTreeMap<&'static str, Vec<KwpCode>>,
+) -> Result<Faults, elm::Error> {
     let mut report = Faults {
+        kwp_codes: vec![],
         readiness: vec![],
         codes: vec![],
         services: vec![],
@@ -654,9 +724,35 @@ pub(crate) fn faults<A: Adapter + ?Sized>(
     };
     // A manual read must include ECUs that woke since the previous pass.
     for &ecu in link.ecus {
-        reach(adapter, link.rate, ecu)?;
         let id = ecu.request_id;
         let mut states = BTreeMap::new();
+        if link
+            .profiles
+            .get(id)
+            .is_some_and(|p| p.supports(KWP_FAULTS[0]))
+        {
+            let result = match initial_kwp.remove(id) {
+                Some(codes) => Ok(codes),
+                None => {
+                    reach(adapter, link.rate, ecu)?;
+                    kwp_codes(adapter, id)
+                }
+            };
+            let status = match result {
+                Ok(codes) => {
+                    report.kwp_codes.extend(codes);
+                    Availability::Available
+                }
+                Err(error) => availability(error)?,
+            };
+            report.services.push(Service {
+                ecu: id,
+                service: KWP_FAULTS[0],
+                status,
+            });
+            continue;
+        }
+        reach(adapter, link.rate, ecu)?;
         for service in [STORED, PENDING, PERMANENT] {
             let status = match codes(adapter, service) {
                 Ok(items) => {
@@ -737,6 +833,37 @@ fn monitors(b: u8, c: u8, d: u8) -> Vec<Monitor> {
         .filter(|(has, ..)| *has)
         .map(|(_, name, ready)| Monitor { name, ready })
         .collect()
+}
+
+/// Raw ISO 14230 records. Their two-byte identifiers and status bits
+/// require the manufacturer's definition to interpret.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct KwpCode {
+    pub ecu: &'static str,
+    pub code: String,
+    pub status: u8,
+}
+
+fn kwp_codes<A: Adapter + ?Sized>(
+    adapter: &mut A,
+    ecu: &'static str,
+) -> Result<Vec<KwpCode>, elm::Error> {
+    let reply = query(adapter, &KWP_FAULTS)?;
+    let [0x58, count, ref data @ ..] = reply[..] else {
+        return Err(unexpected(&reply));
+    };
+    if data.len() != usize::from(count) * 3 {
+        return Err(unexpected(&reply));
+    }
+    let mut codes = Vec::with_capacity(usize::from(count));
+    for &[high, low, status] in data.as_chunks::<3>().0 {
+        let code = format!("{high:02X}{low:02X}");
+        if codes.iter().any(|item: &KwpCode| item.code == code) {
+            return Err(unexpected(&reply));
+        }
+        codes.push(KwpCode { ecu, code, status });
+    }
+    Ok(codes)
 }
 
 /// Enhanced UDS codes. Service 19 02 supplies no DTC format identifier.
@@ -1127,6 +1254,66 @@ mod tests {
         assert!(session.obd_read(&[13]).unwrap().1.is_some());
         assert!(session.obd_read(&[12]).is_err());
         assert!(session.obd_read(&[13]).unwrap().1.is_none());
+    }
+
+    #[test]
+    fn discovers_kwp_once_and_refreshes_faults_without_enabling_clear() {
+        let mut car = Car::on(
+            ENGINE,
+            &[
+                ("0100", "7F0111"),
+                ("22F400", "7F2211"),
+                ("1800FF00", "5800"),
+            ],
+        );
+        let (mut link, first) = discover(&mut car, None, true).unwrap();
+        let report = first.unwrap();
+        assert_eq!(report.readiness[0].protocols, [Protocol::Kwp2000]);
+        assert_eq!(report.readiness[0].lamp, None);
+        assert!(report.kwp_codes.is_empty());
+        assert!(report.targets.is_empty());
+        assert_eq!(
+            &car.log[..4],
+            ["can 7E0 Some(Kbps500)", "0100", "22F400", "1800FF00"]
+        );
+        assert!(car.log[4].starts_with("can 7E1"));
+        car = car.with("7E0", &[("1800FF00", "5802ABCD80123403")]);
+        car.log.clear();
+        let next = faults(&mut car, &mut link).unwrap();
+        assert_eq!(car.log[1], "1800FF00");
+        assert_eq!(next.kwp_codes.len(), 2);
+        assert_eq!(next.kwp_codes[0].code, "ABCD");
+        assert_eq!(next.kwp_codes[1].status, 3);
+        assert!(next.targets.is_empty());
+        assert!(!car.log.iter().any(|cmd| cmd == "04"));
+    }
+
+    #[test]
+    fn validates_kwp_replies_and_propagates_lost_connections() {
+        for bad in ["58", "58010000", "5800123456", "5900", "5802123400123400"] {
+            assert!(kwp_codes(&mut Car::on(ENGINE, &[("1800FF00", bad)]), "7E0").is_err());
+        }
+        let mut car = Car::on(
+            ENGINE,
+            &[("0100", "7F0111"), ("22F400", "7F2211"), ("1800FF00", "?")],
+        );
+        assert!(matches!(
+            connect(&mut car, None),
+            Err(elm::Error::Configuration(_))
+        ));
+    }
+
+    #[test]
+    fn keeps_dashboard_pids_when_another_ecu_uses_kwp() {
+        let mut car = Car::on(ENGINE, &[("0100", "410000180000"), ("03", "4300")])
+            .with("7E1", &[("1800FF00", "5801A00110")]);
+        let mut link = connect(&mut car, None).unwrap();
+        assert_eq!(link.supported, [12, 13]);
+        let report = faults(&mut car, &mut link).unwrap();
+        assert_eq!(report.targets, ["7E0"]);
+        assert_eq!(report.readiness[0].protocols, [Protocol::Obd]);
+        assert_eq!(report.readiness[1].protocols, [Protocol::Kwp2000]);
+        assert_eq!(report.kwp_codes[0].ecu, "7E1");
     }
 
     #[test]

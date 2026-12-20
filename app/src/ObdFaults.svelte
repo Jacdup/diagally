@@ -59,7 +59,7 @@
   <div class="toolbar">
     {#each faults?.readiness ?? [] as row (row.ecu)}
       <span class="tag" class:fail={row.lamp === true} class:ok={row.lamp === false}>
-        {s.obd.ecu(row.ecu)} {row.lamp === null ? s.obd.unavailable : row.lamp ? s.obd.lampOn : s.obd.lampOff}
+        {s.obd.ecu(row.ecu)} {row.protocols.map((p) => s.obd.protocols[p]).join(" / ")} {row.lamp === null ? s.obd.unavailable : row.lamp ? s.obd.lampOn : s.obd.lampOff}
       </span>
     {/each}
     <span class="grow"></span>
@@ -91,6 +91,18 @@
         </div>
       {/each}
     </details>
+    {#each faults.services.filter((item) => item.service === 0x18 && item.status === "Available") as service (service.ecu)}
+      {@const codes = faults.kwp_codes.filter((code) => code.ecu === service.ecu)}
+      <h3>{s.obd.ecu(service.ecu)} {s.obd.kwp}</h3>
+      {#if codes.length}
+        <p class="muted small">{s.obd.kwpScope}</p>
+        {#each codes as code}
+          <p><strong>{code.code}</strong> {s.obd.status} {hex(code.status)}</p>
+        {/each}
+      {:else}
+        <p>{s.obd.kwpNone}</p>
+      {/if}
+    {/each}
     {#if faults.services.some((item) => item.service === 25 && item.status === "Available")}
       <h3>{s.obd.enhanced}</h3>
       <p>{s.obd.enhancedScope}</p>
@@ -139,7 +151,7 @@
           </li>
         {/each}
       </ul>
-    {:else if faults.services.some((item) => item.service !== 25 && item.status === "Available")}
+    {:else if faults.services.some((item) => [0x03, 0x07, 0x0a].includes(item.service) && item.status === "Available")}
       <p>{s.obd.none}</p>
     {/if}
   {:else if busy}
