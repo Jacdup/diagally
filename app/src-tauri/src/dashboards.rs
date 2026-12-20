@@ -4,7 +4,6 @@
 use std::collections::BTreeMap;
 
 use diag::obd;
-use diag::session::Session;
 use serde::Serialize;
 use tauri::AppHandle;
 
@@ -34,13 +33,19 @@ pub struct Reading {
 pub struct Supported {
     generation: u64,
     pids: Vec<ObdPid>,
+    can_try_swift: bool,
 }
 
 /// The values the car supports.
 #[tauri::command]
-pub async fn obd_pids(app: AppHandle) -> Result<Supported> {
-    work(app, |state, app| {
-        let supported = on_session(state, app, Job::ReadOnly, Session::obd_pids)?;
+pub async fn obd_pids(app: AppHandle, swift_generation: Option<u64>) -> Result<Supported> {
+    work(app, move |state, app| {
+        let supported = on_session(state, app, Job::ReadOnly, |s| {
+            if let Some(generation) = swift_generation {
+                s.enable_swift(generation)?;
+            }
+            s.obd_pids()
+        })?;
         let pids = obd::PIDS
             .iter()
             .filter(|pid| pid.id != obd::FUEL_TYPE && supported.contains(&pid.id))
@@ -52,6 +57,7 @@ pub async fn obd_pids(app: AppHandle) -> Result<Supported> {
             })
             .collect();
         Ok(Supported {
+            can_try_swift: session(state)?.can_try_swift(),
             generation: session(state)?.generation(),
             pids,
         })

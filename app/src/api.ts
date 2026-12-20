@@ -311,7 +311,7 @@ export const api = {
   evaluateSystem: (system: System, readings: Reading[]) =>
     invoke<Report>("evaluate_system", { system, readings }),
   /** The OBD values the car supports, finding where its engine answers the first time. */
-  obdPids: () => invoke<{ generation: number; pids: ObdPid[] }>("obd_pids"),
+  obdPids: (swiftGeneration?: number) => invoke<{ generation: number; pids: ObdPid[]; can_try_swift: boolean }>("obd_pids", { swiftGeneration }),
   /** Reads `pids`, adding the reading to today's history. */
   obdRead: (pids: number[]) => invoke<ObdReading>("obd_read", { pids, day: today() }),
   /** The days recorded, by date (YYYY-MM-DD). */

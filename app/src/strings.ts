@@ -229,6 +229,8 @@ const en = {
   dashboards: {
     finding: "Looking for the engine…",
     none: "The engine reports none of these values.",
+    swiftHint: "For a 2024 Suzuki Swift, try engine speed and battery voltage for this connection.",
+    swift: "Use Swift gauges",
     add: "Add",
     style: "Display style",
     styles: { instruments: "Instruments", digital: "Digital" },

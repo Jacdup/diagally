@@ -1,10 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { defaultGauges, savedGauges, dialScale, savedStyle, trendPath } from "./dashboards.ts";
+import { defaultGauges, savedGauges, availableGauges, dialScale, savedStyle, trendPath } from "./dashboards.ts";
 
 test("keeps the gauges saved, none included", () => {
   assert.deepEqual(savedGauges("[13, 47]"), [13, 47]);
   assert.deepEqual(savedGauges("[]"), []);
+});
+
+test("shows both Swift gauges by default and preserves saved choices across cars", () => {
+  const swift = [{ id: 12 }, { id: 66 }];
+  assert.deepEqual(availableGauges(defaultGauges, swift), swift);
+  const chosen = savedGauges("[66, 13, 12]");
+  assert.deepEqual(availableGauges(chosen, []), []);
+  assert.deepEqual(availableGauges(chosen, swift), [{ id: 66 }, { id: 12 }]);
+  assert.deepEqual(availableGauges(chosen, [{ id: 13 }]), [{ id: 13 }]);
 });
 
 test("falls back to the defaults when nothing usable is saved", () => {

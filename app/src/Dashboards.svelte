@@ -2,7 +2,7 @@
   import { onMount } from "svelte";
   import { api, type ObdPid } from "./api";
   import Segmented from "./Segmented.svelte";
-  import { savedGauges, savedStyle, trendSeconds, type Sample } from "./dashboards";
+  import { availableGauges, savedGauges, savedStyle, trendSeconds, type Sample } from "./dashboards";
   import { interrupted, sample, visibleSample, type Live } from "./live";
   import { s } from "./strings";
   import { convert, type Units } from "./units";
@@ -31,7 +31,7 @@
 
   $effect(() => localStorage.setItem("gauges", JSON.stringify(chosen)));
 
-  const gauges = $derived(chosen.flatMap((id) => pids?.filter((pid) => pid.id === id) ?? []));
+  const gauges = $derived(availableGauges(chosen, pids ?? []));
   const addable = $derived(pids?.filter((pid) => !chosen.includes(pid.id)) ?? []);
 
   // The first value left to add is the one picked, until another is.
@@ -49,28 +49,35 @@
     return { unit, min, max, value: read === undefined ? null : convert(read, pid.unit, units)[0] };
   }
 
-  /** Finds the engine's values, then reads the gauges' over and over while shown. */
-  async function start() {
+  let swiftGeneration = $state<number>();
+  async function discover(swift?: number) {
+    const supported = await api.obdPids(swift);
+    pids = supported.pids;
+    swiftGeneration = supported.can_try_swift ? supported.generation : undefined;
+    return supported.generation;
+  }
+
+  const hasPids = $derived(Boolean(pids?.length));
+
+  /** Discover once, then poll while the dashboard is open. */
+  async function start(swift?: number) {
+    pids = null;
     failed = "";
     let generation: number;
     try {
-      const supported = await api.obdPids();
-      pids = supported.pids;
-      generation = supported.generation;
+      generation = await discover(swift);
     } catch (error) {
       failed = String(error);
       return;
     }
-    while (shown && pids.length) {
+    while (shown && hasPids) {
       try {
         const reading = await api.obdRead(gauges.map((pid) => pid.id));
         if (!shown) break;
         if (generation !== reading.generation) {
           samples = [];
           live = interrupted(live, s.dashboards.finding);
-          const supported = await api.obdPids();
-          pids = supported.pids;
-          generation = supported.generation;
+          generation = await discover();
           continue;
         }
         const time = Date.now();
@@ -87,9 +94,7 @@
         if (!shown) break;
         // A replacement may reject every PID selected on the previous car.
         try {
-          const supported = await api.obdPids();
-          pids = supported.pids;
-          generation = supported.generation;
+          generation = await discover();
         } catch (discoveryError) {
           live = interrupted(live, discoveryError);
         }
@@ -120,11 +125,16 @@
   </div>
   {#if failed}
     <p class="problem">{failed}</p>
-    <button onclick={start}>{s.connect.refresh}</button>
+    <button onclick={() => start()}>{s.connect.refresh}</button>
   {:else if !pids}
     <p class="muted">{s.dashboards.finding}</p>
   {:else if !pids.length}
-    <p class="muted">{s.dashboards.none}</p>
+    {#if swiftGeneration !== undefined}
+      <p>{s.dashboards.swiftHint}</p>
+      <button class="primary" onclick={() => start(swiftGeneration)}>{s.dashboards.swift}</button>
+    {:else}
+      <p class="muted">{s.dashboards.none}</p>
+    {/if}
   {:else}
     <div class="toolbar">
       <label class="field inline">
