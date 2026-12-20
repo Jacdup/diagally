@@ -3,7 +3,7 @@
 //! line. Port of ddt4all's STN support (`ELM.__init__`, `init_can`,
 //! `set_can_addr`, `send_can_cfc_caf`).
 
-use super::{Error, PROBE_TIMEOUT, Reply, reply_lines};
+use super::{Error, PROBE_TIMEOUT, Reply, command, reply_lines};
 use crate::hex;
 use crate::transport::Transport;
 
@@ -82,15 +82,15 @@ impl<T: Transport> super::Elm<T> {
     /// Asks the adapter whether it is STN-based; if so, names it as the chip does,
     /// e.g. "OBDLink SX r4.2 (STN1110 v4.2.0)". A plain ELM327 answers "?".
     pub(super) fn detect_stn(&mut self) -> Result<(), Error> {
-        let sti = self.identity_line("STI")?;
-        if self.identity_line("STI")? != sti {
+        let sti = self.identity_line(command::READ_STN_FIRMWARE_ID)?;
+        if self.identity_line(command::READ_STN_FIRMWARE_ID)? != sti {
             return Err(Error::Configuration("inconsistent STI".into()));
         }
         if sti == "?" {
             return Ok(());
         }
         let stn = Stn::parse(&sti).ok_or(Error::Configuration(sti))?;
-        let mut name = self.identity_line("STDI")?;
+        let mut name = self.identity_line(command::READ_STN_HARDWARE_ID)?;
         if stn.kind == Kind::Renolink && name != "OBDLink SX r4.3.1" {
             return Err(Error::Configuration(name));
         }

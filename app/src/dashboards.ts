@@ -15,6 +15,11 @@ export function savedGauges(text: string | null): readonly number[] {
   return defaultGauges;
 }
 
+/** Keep the saved order, including when a profile supplies only a few gauges. */
+export function availableGauges<T extends { id: number }>(chosen: readonly number[], supported: readonly T[]) {
+  return chosen.flatMap((id) => supported.filter((pid) => pid.id === id));
+}
+
 export type DisplayStyle = "instruments" | "digital";
 
 export function savedStyle(value: string | null): DisplayStyle {

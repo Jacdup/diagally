@@ -46,7 +46,7 @@ impl<T: Transport> Elm<T> {
         let lines = reply_lines(&text, command).collect::<Vec<_>>();
         if text.trim_end().ends_with('>') && lines.len() == 1 {
             if lines[0] == "OK"
-                || (command == "AT WS"
+                || (command == command::WARM_START
                     && (lines[0].starts_with("ELM327") || lines[0].starts_with("OBDII")))
             {
                 return Ok(true);
@@ -87,8 +87,17 @@ impl<T: Transport> Elm<T> {
 
     pub(super) fn write_command(&mut self, command: &str) -> io::Result<()> {
         if (self.is_renolink()
-            || (self.identity.is_empty() && matches!(command, "ATZ" | "ATI" | "AT@1"))
-            || matches!(command, "STI" | "STDI"))
+            || (self.identity.is_empty()
+                && matches!(
+                    command,
+                    command::RESET_ADAPTER
+                        | command::READ_FIRMWARE_ID
+                        | command::READ_ADAPTER_DESCRIPTION
+                ))
+            || matches!(
+                command,
+                command::READ_STN_FIRMWARE_ID | command::READ_STN_HARDWARE_ID
+            ))
             && let Some(wait) = renolink::SETTLE.checked_sub(self.last_command.elapsed())
         {
             thread::sleep(wait);

@@ -18,6 +18,7 @@ use crate::proto::isotp;
 use crate::transport::{self, Link, SerialPort, Tcp, Transport};
 
 mod adapter_io;
+mod command;
 pub(crate) mod log;
 mod transaction;
 pub(crate) use transaction::answers;
@@ -322,28 +323,34 @@ impl<T: Transport> Elm<T> {
         // At the wrong speed no prompt comes back. A quick question finds out before
         // the reset, which the Renolink cable takes 4 s over.
         if let Some(wait) = probe {
-            let answer = self.raw_within("ATI", wait)?;
+            let answer = self.raw_within(command::READ_FIRMWARE_ID, wait)?;
             if !answer.contains('>') {
-                let said: Vec<_> = reply_lines(&answer, "ATI").collect();
+                let said: Vec<_> = reply_lines(&answer, command::READ_FIRMWARE_ID).collect();
                 return Err(Error::NotElm(said.join(" | ")));
             }
         }
         let timeout = PROMPT_TIMEOUT;
-        let reset = self.raw_within("ATZ", timeout)?;
-        let version = self.raw_within("ATI", timeout)?;
-        self.identity = match elm_line(&version, "ATI").or_else(|| elm_line(&reset, "ATZ")) {
+        let reset = self.raw_within(command::RESET_ADAPTER, timeout)?;
+        let version = self.raw_within(command::READ_FIRMWARE_ID, timeout)?;
+        self.identity = match elm_line(&version, command::READ_FIRMWARE_ID)
+            .or_else(|| elm_line(&reset, command::RESET_ADAPTER))
+        {
             Some(identity) => identity,
             // Some clones only name themselves here.
             None => {
-                let description = self.raw_within("AT@1", timeout)?;
+                let description = self.raw_within(command::READ_ADAPTER_DESCRIPTION, timeout)?;
                 if !description.trim_end().ends_with('>') {
                     return Err(Error::NotElm("incomplete description".into()));
                 }
-                elm_line(&description, "AT@1").ok_or_else(|| {
-                    let said = [(&reset, "ATZ"), (&version, "ATI"), (&description, "AT@1")]
-                        .into_iter()
-                        .flat_map(|(reply, command)| reply_lines(reply, command))
-                        .collect::<Vec<_>>();
+                elm_line(&description, command::READ_ADAPTER_DESCRIPTION).ok_or_else(|| {
+                    let said = [
+                        (&reset, command::RESET_ADAPTER),
+                        (&version, command::READ_FIRMWARE_ID),
+                        (&description, command::READ_ADAPTER_DESCRIPTION),
+                    ]
+                    .into_iter()
+                    .flat_map(|(reply, command)| reply_lines(reply, command))
+                    .collect::<Vec<_>>();
                     Error::NotElm(said.join(" | "))
                 })?
             }
@@ -387,17 +394,17 @@ impl<T: Transport> Elm<T> {
         let query = line.replace(' ', "").to_ascii_uppercase();
         if !matches!(
             query.as_str(),
-            "ATI"
-                | "AT@1"
-                | "AT@2"
-                | "ATDP"
-                | "ATDPN"
-                | "ATRV"
-                | "ATBD"
-                | "ATCS"
-                | "ATAMC"
-                | "STI"
-                | "STDI"
+            command::READ_FIRMWARE_ID
+                | command::READ_ADAPTER_DESCRIPTION
+                | command::READ_ADAPTER_IDENTIFIER
+                | command::DESCRIBE_PROTOCOL
+                | command::READ_PROTOCOL_NUMBER
+                | command::READ_SUPPLY_VOLTAGE
+                | command::DUMP_RECEIVE_BUFFER
+                | command::READ_CAN_STATUS
+                | command::READ_ACTIVITY_MONITOR_COUNT
+                | command::READ_STN_FIRMWARE_ID
+                | command::READ_STN_HARDWARE_ID
         ) {
             self.invalidate();
         }
@@ -411,7 +418,7 @@ impl<T: Transport> Elm<T> {
     pub fn close(&mut self) {
         self.invalidate();
         if self.synchronized {
-            let _ = self.write_command("ATZ");
+            let _ = self.write_command(command::RESET_ADAPTER);
         }
     }
 
@@ -419,7 +426,7 @@ impl<T: Transport> Elm<T> {
     /// keeping the last ECU awake. The next connection sets everything again.
     pub fn close_protocol(&mut self) {
         self.invalidate();
-        let _ = self.raw("ATPC");
+        let _ = self.raw(command::CLOSE_PROTOCOL);
     }
 
     /// Shared by ECU Edit and OBD for this physical connection.
@@ -486,16 +493,20 @@ impl<T: Transport> Elm<T> {
         self.bus = Bus::None;
         self.mark("Init CAN");
         let extended = tx.len() > 3;
-        let flow_control = if self.flow == Flow::Manual {
-            "AT CFC0"
+        let manual_flow = self.flow == Flow::Manual;
+        let flow_control = if manual_flow {
+            command::AUTO_FLOW_CONTROL_OFF
         } else {
-            "AT CFC1"
+            command::AUTO_FLOW_CONTROL_ON
         };
         let header = match tx.split_at_checked(2) {
             Some((priority, rest)) if extended => {
-                vec![format!("AT CP {priority}"), format!("AT SH {rest}")]
+                vec![
+                    format!("{} {priority}", command::SET_CAN_PRIORITY),
+                    format!("{} {rest}", command::SET_HEADER),
+                ]
             }
-            _ => vec![format!("AT SH {tx}")],
+            _ => vec![format!("{} {tx}", command::SET_HEADER)],
         };
         let protocol = can_protocol(rate.unwrap_or(self.car_rate.speed()), extended);
         // An STN chip does ISO-TP itself: it adds and strips the frame headers
@@ -503,12 +514,23 @@ impl<T: Transport> Elm<T> {
         // ECU's first frames (STCFCPA). Plain ELMs get CAF0 again, as in ddt4all.
         let isotp = self.stn_isotp();
         let formatting = if isotp {
-            ["AT CAF1", "STCSEGR 1", "STCSEGT 1"].as_slice()
+            [
+                command::CAN_FORMATTING_ON,
+                command::STN_CAN_RX_REASSEMBLY_ON,
+                command::STN_CAN_TX_SEGMENTATION_ON,
+            ]
+            .as_slice()
         } else {
-            ["AT CAF0"].as_slice()
+            [command::CAN_FORMATTING_OFF].as_slice()
         };
         let setup = [
-            "AT WS", "AT E1", "AT S0", "AT H0", "AT L0", "AT AL", "AT CAF0",
+            command::WARM_START,
+            command::ECHO_ON,
+            command::SPACES_OFF,
+            command::HEADERS_OFF,
+            command::LINEFEEDS_OFF,
+            command::ALLOW_LONG_MESSAGES,
+            command::CAN_FORMATTING_OFF,
         ]
         .into_iter()
         .chain(formatting.iter().copied())
@@ -517,13 +539,18 @@ impl<T: Transport> Elm<T> {
         let addressing: Vec<String> = header
             .into_iter()
             .chain([
-                // The adapter's flow control frames: "continue, no block limit, no gap".
-                format!("AT FC SH {tx}"),
-                "AT FC SD 30 00 00".into(),
-                "AT FC SM 1".into(),
+                format!("{} {tx}", command::SET_FLOW_CONTROL_HEADER),
+                command::FLOW_CONTROL_CONTINUE_WITHOUT_LIMITS.into(),
+                command::USE_CUSTOM_FLOW_CONTROL_HEADER_AND_DATA.into(),
             ])
             .collect();
-        let protocol: Vec<String> = ["AT ST FF", "AT AT 0", protocol].map(String::from).into();
+        let protocol: Vec<String> = [
+            command::NORMAL_REPLY_TIMEOUT,
+            command::ADAPTIVE_TIMING_OFF,
+            protocol,
+        ]
+        .map(String::from)
+        .into();
         // The Renolink cable forgets the header on AT SP, so there the protocol goes
         // first. It forgets the filter and formatting too, which follow anyway.
         let (first, then) = if self.is_renolink() {
@@ -533,15 +560,20 @@ impl<T: Transport> Elm<T> {
         };
         // Some clones reset formatting when the protocol changes. ddt4all sends CAF0
         // here even to an STN chip doing ISO-TP, which turns that off again.
-        let formatting_again = if isotp { "AT CAF1" } else { "AT CAF0" };
+        let formatting_again = if isotp {
+            command::CAN_FORMATTING_ON
+        } else {
+            command::CAN_FORMATTING_OFF
+        };
         let commands = setup.chain(first).chain(then).chain([
             formatting_again.into(),
-            "AT S0".into(),
-            "AT AL".into(),
-            "AT AT 1".into(),
-            format!("AT CRA {rx}"),
+            command::SPACES_OFF.into(),
+            command::ALLOW_LONG_MESSAGES.into(),
+            command::ADAPTIVE_TIMING_AUTO.into(),
+            format!("{} {rx}", command::SET_CAN_RECEIVE_ADDRESS),
         ]);
-        let pairing = isotp.then(|| format!("STCFCPA {tx}, {rx}"));
+        let pairing =
+            isotp.then(|| format!("{} {tx}, {rx}", command::STN_ADD_FLOW_CONTROL_ADDRESS_PAIR));
         let mut refused = false;
         for command in commands.chain(pairing) {
             if !self.ack(&command)? {
@@ -567,7 +599,7 @@ impl<T: Transport> Elm<T> {
         self.session = None;
         self.answered = false;
         self.uncounted = false;
-        self.flow = if flow_control == "AT CFC0" {
+        self.flow = if manual_flow {
             Flow::Manual
         } else {
             Flow::Auto
@@ -612,23 +644,27 @@ impl<T: Transport> Elm<T> {
         let id = hex_argument(id)?;
         let extended = id.len() > 4;
         let filter = match u32::from_str_radix(&id, 16) {
-            Ok(value) if extended && value <= 0x1FFF_FFFF => format!("AT CRA {value:08X}"),
-            Ok(value) if !extended && value <= 0x7FF => format!("AT CRA {value:03X}"),
+            Ok(value) if extended && value <= 0x1FFF_FFFF => {
+                format!("{} {value:08X}", command::SET_CAN_RECEIVE_ADDRESS)
+            }
+            Ok(value) if !extended && value <= 0x7FF => {
+                format!("{} {value:03X}", command::SET_CAN_RECEIVE_ADDRESS)
+            }
             _ => return Err(Error::Invalid(format!("{id} is not a CAN ID"))),
         };
         self.bus = Bus::None;
         self.session = None;
         self.mark("Init CAN sniffer");
         let setup = [
-            "AT WS",
-            "AT E1",
-            "AT L0",
-            "AT H0",
-            "AT D0",
+            command::WARM_START,
+            command::ECHO_ON,
+            command::LINEFEEDS_OFF,
+            command::HEADERS_OFF,
+            command::DISPLAY_CAN_DLC_OFF,
             can_protocol(rate, extended),
-            "AT S0",
-            "AT AL",
-            "AT CAF0",
+            command::SPACES_OFF,
+            command::ALLOW_LONG_MESSAGES,
+            command::CAN_FORMATTING_OFF,
             &filter,
         ];
         for command in setup {
@@ -649,7 +685,7 @@ impl<T: Transport> Elm<T> {
         &mut self,
         frame: &mut dyn FnMut(Option<&[u8]>) -> ControlFlow<()>,
     ) -> Result<(), Error> {
-        self.write_command("AT MA")?;
+        self.write_command(command::MONITOR_ALL)?;
         let (mut line, mut heard, mut said) = (Vec::new(), false, String::new());
         loop {
             // A read that ends without a line break timed out: the rest comes later.
@@ -674,7 +710,7 @@ impl<T: Transport> Elm<T> {
                     return Err(Error::Adapter(said));
                 }
                 (line, heard) = (Vec::new(), false);
-                self.write_command("AT MA")?;
+                self.write_command(command::MONITOR_ALL)?;
                 frame(None)
             } else {
                 frame(None)
@@ -717,34 +753,39 @@ impl<T: Transport> Elm<T> {
         self.invalidate();
         self.mark("Init ISO");
         for command in [
-            "AT WS",
-            "AT E1",
-            "AT S1",
-            "AT L1",
-            "AT D1",
-            &format!("AT SH 81 {address} F1"),
-            "AT SW 96",
-            &format!("AT WM 81 {address} F1 3E"),
-            "AT IB10",
-            "AT ST FF",
+            command::WARM_START,
+            command::ECHO_ON,
+            command::SPACES_ON,
+            command::LINEFEEDS_ON,
+            command::DISPLAY_CAN_DLC_ON,
+            &format!("{} 81 {address} F1", command::SET_HEADER),
+            command::WAKEUP_INTERVAL_3_SECONDS,
+            &format!("{} 81 {address} F1 3E", command::SET_WAKEUP_MESSAGE),
+            command::ISO_BAUD_10400,
+            command::NORMAL_REPLY_TIMEOUT,
         ] {
             self.configure(command)?;
         }
         let iso = matches!(init, KLineInit::Iso9141 | KLineInit::Iso9141At(_));
         if iso {
-            self.configure("AT SP 3")?;
+            self.configure(command::ISO_9141_2)?;
         }
-        self.configure("AT AT 0")?;
+        self.configure(command::ADAPTIVE_TIMING_OFF)?;
         if iso {
             let wake = match init {
                 KLineInit::Iso9141At(byte) => format!("{byte:02X}"),
                 _ => address,
             };
-            for command in ["AT H0", "AT AL", "AT KW0", &format!("AT IIA {wake}")] {
+            for command in [
+                command::HEADERS_OFF,
+                command::ALLOW_LONG_MESSAGES,
+                command::KEYWORD_CHECK_OFF,
+                &format!("{} {wake}", command::SET_SLOW_INIT_ADDRESS),
+            ] {
                 self.configure(command)?;
             }
-            let initialized = self.bus_init("AT SI")?;
-            self.configure("AT AT 1")?;
+            let initialized = self.bus_init(command::START_SLOW_INIT)?;
+            self.configure(command::ADAPTIVE_TIMING_AUTO)?;
             if initialized != Some(true) {
                 return Err(Error::Adapter("BUS INIT failed".into()));
             }
@@ -756,12 +797,12 @@ impl<T: Transport> Elm<T> {
             for attempt in &attempts[start..] {
                 let fast = *attempt == KLineInit::Fast;
                 let result = if fast {
-                    self.configure("AT SP 5")?;
-                    self.bus_init("AT FI")?
+                    self.configure(command::ISO_14230_FAST_INIT)?;
+                    self.bus_init(command::START_FAST_INIT)?
                 } else {
-                    self.configure("AT SP 4")?;
-                    self.configure(&format!("AT IIA {address}"))?;
-                    self.bus_init("AT SI")?
+                    self.configure(command::ISO_14230_SLOW_INIT)?;
+                    self.configure(&format!("{} {address}", command::SET_SLOW_INIT_ADDRESS))?;
+                    self.bus_init(command::START_SLOW_INIT)?
                 };
                 if result == Some(true) {
                     initialized = true;
@@ -774,7 +815,7 @@ impl<T: Transport> Elm<T> {
             if !initialized {
                 return Err(Error::Adapter("BUS INIT failed".into()));
             }
-            self.configure("AT AT 1")?;
+            self.configure(command::ADAPTIVE_TIMING_AUTO)?;
             let reply = self.kline_request(&[0x81])?;
             self.ensure_sync()?;
             if reply.first() != Some(&0xc1) {
@@ -886,6 +927,26 @@ impl<T: Transport> Elm<T> {
         outcome
     }
 
+    pub(crate) fn uses_short_probe(&self) -> bool {
+        self.stn.is_none()
+    }
+
+    /// A plain ELM waits up to a second per silent address. Allow 128 ms for
+    /// discovery, then restore normal timing before any other operation.
+    pub(crate) fn probe_can(&mut self, request: &[u8]) -> Result<Vec<u8>, Error> {
+        self.ensure_sync()?;
+        let quick = !self.answered && self.uses_short_probe();
+        if quick {
+            self.configure(command::PROBE_REPLY_TIMEOUT)?;
+        }
+        let reply = self.request(request);
+        self.ensure_sync()?;
+        if quick && self.bus != Bus::None {
+            self.configure(command::NORMAL_REPLY_TIMEOUT)?;
+        }
+        reply
+    }
+
     fn mark(&mut self, what: &str) {
         if let Some(log) = &mut self.log {
             log.mark(what);
@@ -955,7 +1016,7 @@ impl<T: Transport> Elm<T> {
                 result => return result,
             }
             // Like ddt4all, fall back for good to handling flow control here.
-            self.configure("AT CFC0")?;
+            self.configure(command::AUTO_FLOW_CONTROL_OFF)?;
             self.flow = Flow::Manual;
         }
         self.can_request_manual(payload)
@@ -1009,7 +1070,11 @@ impl<T: Transport> Elm<T> {
     fn hold_flow_control(&mut self, hold: bool) -> Result<(), Error> {
         let wanted = if hold { Flow::Counted } else { Flow::Auto };
         if matches!(self.flow, Flow::Counted | Flow::Auto) && self.flow != wanted {
-            self.configure(if hold { "AT CFC0" } else { "AT CFC1" })?;
+            self.configure(if hold {
+                command::AUTO_FLOW_CONTROL_OFF
+            } else {
+                command::AUTO_FLOW_CONTROL_ON
+            })?;
             self.flow = wanted;
         }
         Ok(())
@@ -1097,7 +1162,7 @@ impl<T: Transport> Elm<T> {
     /// silence, counted again from each further "response pending".
     fn monitor_kline(&mut self) -> Result<Option<Vec<u8>>, Error> {
         let (sent_at, started) = (SystemTime::now(), Instant::now());
-        self.write_command("AT MA")?;
+        self.write_command(command::MONITOR_ALL)?;
         let (mut text, mut heard, mut last_heard) = (String::new(), None, Instant::now());
         while let Some(wait) = PENDING_TIMEOUT.checked_sub(last_heard.elapsed()) {
             let line = self.transport.read_until(b'\r', wait)?;
@@ -1122,7 +1187,7 @@ impl<T: Transport> Elm<T> {
         text.push_str(&String::from_utf8_lossy(&self.stop_monitor()?));
         self.last_command = Instant::now();
         if let Some(log) = &mut self.log {
-            log.exchange(sent_at, "AT MA", started.elapsed(), &text);
+            log.exchange(sent_at, command::MONITOR_ALL, started.elapsed(), &text);
         }
         Ok(heard)
     }
@@ -1191,10 +1256,10 @@ fn elm_line(reply: &str, command: &str) -> Option<String> {
 /// The protocol (AT SP) for CAN at `rate` with 11-bit IDs, or 29-bit ones.
 fn can_protocol(rate: CanBitRate, extended: bool) -> &'static str {
     match (rate, extended) {
-        (CanBitRate::Kbps500, false) => "AT SP 6",
-        (CanBitRate::Kbps500, true) => "AT SP 7",
-        (CanBitRate::Kbps250, false) => "AT SP 8",
-        (CanBitRate::Kbps250, true) => "AT SP 9",
+        (CanBitRate::Kbps500, false) => command::CAN_500_KBIT_11_BIT,
+        (CanBitRate::Kbps500, true) => command::CAN_500_KBIT_29_BIT,
+        (CanBitRate::Kbps250, false) => command::CAN_250_KBIT_11_BIT,
+        (CanBitRate::Kbps250, true) => command::CAN_250_KBIT_29_BIT,
     }
 }
 
@@ -1519,15 +1584,28 @@ mod tests {
             };
             if !edit_first {
                 script.extend(setup("AT SP 6", 0));
+                script.push(ok("AT ST 20"));
                 script.push(says("020100", &["CAN ERROR"]));
+                script.push(ok("AT ST FF"));
             }
             for n in 0..8 {
                 script.extend(setup("AT SP 8", n));
+                script.push(ok("AT ST 20"));
                 script.push(says(
                     "020100",
                     &[if n == 0 { "06410000180000" } else { "NO DATA" }],
                 ));
+                script.push(ok("AT ST FF"));
+                if n != 0 {
+                    script.push(ok("AT ST 20"));
+                }
                 script.push(says("0322F400", &["NO DATA"]));
+                if n != 0 {
+                    script.push(ok("AT ST FF"));
+                    script.push(ok("AT ST 20"));
+                    script.push(says("041800FF00", &["NO DATA"]));
+                    script.push(ok("AT ST FF"));
+                }
             }
             script.extend(can_setup("AT SP 8"));
             let mut adapter = elm(script, at_the_cars_speed());
@@ -1539,6 +1617,56 @@ mod tests {
             adapter.connect_can("745", "765", None).unwrap();
             adapter.transport.assert_finished();
         }
+    }
+
+    #[test]
+    fn replays_a_normal_timing_discovery_after_short_probes_time_out() {
+        let setup = |tx: &str, rx: &str| {
+            let extended = tx.len() == 8;
+            let mut script = Vec::new();
+            for (cmd, reply) in can_setup(if extended { "AT SP 7" } else { "AT SP 6" }) {
+                if extended && cmd == "AT SH 745\r" {
+                    script.push(ok(&format!("AT CP {}", &tx[..2])));
+                    script.push(ok(&format!("AT SH {}", &tx[2..])));
+                } else {
+                    script.push((
+                        cmd.replace("745", tx).replace("765", rx),
+                        reply.replace("745", tx).replace("765", rx),
+                    ));
+                }
+            }
+            script
+        };
+        let mut script = Vec::new();
+        for n in 0..10 {
+            let (tx, rx) = match n {
+                8 => ("18DA10F1".to_owned(), "18DAF110".to_owned()),
+                9 => ("18DA18F1".to_owned(), "18DAF118".to_owned()),
+                _ => (format!("{:X}", 0x7e0 + n), format!("{:X}", 0x7e8 + n)),
+            };
+            script.extend(setup(&tx, &rx));
+            for request in ["020100", "0322F400", "041800FF00"] {
+                script.extend([ok("AT ST 20"), says(request, &["NO DATA"]), ok("AT ST FF")]);
+            }
+        }
+        for n in 0..8 {
+            script.extend(setup(
+                &format!("{:X}", 0x7e0 + n),
+                &format!("{:X}", 0x7e8 + n),
+            ));
+            script.push(says(
+                "020100",
+                &[if n == 0 { "06410000180000" } else { "NO DATA" }],
+            ));
+            script.push(says("0322F400", &["NO DATA"]));
+            if n != 0 {
+                script.push(says("041800FF00", &["NO DATA"]));
+            }
+        }
+        let mut adapter = elm(script, Bus::None);
+        let link = crate::obd::connect(&mut adapter, Some(CanBitRate::Kbps500)).unwrap();
+        assert_eq!(link.supported, [0x0c, 0x0d]);
+        adapter.transport.assert_finished();
     }
 
     #[test]

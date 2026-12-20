@@ -55,6 +55,16 @@ pub trait Adapter {
     }
     fn confirm_obd_rate(&mut self, _rate: CanBitRate) {}
 
+    /// Whether discovery probes use a shorter timeout than regular requests.
+    fn short_obd_probe(&self) -> bool {
+        false
+    }
+
+    /// A read-only discovery request on a CAN address that may be silent.
+    fn probe_obd(&mut self, request: &[u8]) -> Result<Vec<u8>, elm::Error> {
+        self.request(request)
+    }
+
     /// Reaches the CAN ECU at diagnostic address `address` (hex), which takes
     /// requests on CAN ID `request_id` and answers on `response_id` (hex, 11- or
     /// 29-bit) at `rate`, or at the car's own speed if `None`. Over Ethernet, the
@@ -140,6 +150,13 @@ impl<T: Transport> Adapter for Elm<T> {
         result
     }
 
+    fn short_obd_probe(&self) -> bool {
+        self.uses_short_probe()
+    }
+    fn probe_obd(&mut self, request: &[u8]) -> Result<Vec<u8>, elm::Error> {
+        self.probe_can(request)
+    }
+
     fn command(&mut self, line: &str) -> Result<String, elm::Error> {
         Elm::command(self, line)
     }
@@ -169,6 +186,13 @@ impl<A: Adapter + ?Sized> Adapter for Box<A> {
     }
     fn confirm_obd_rate(&mut self, rate: CanBitRate) {
         (**self).confirm_obd_rate(rate)
+    }
+
+    fn short_obd_probe(&self) -> bool {
+        (**self).short_obd_probe()
+    }
+    fn probe_obd(&mut self, request: &[u8]) -> Result<Vec<u8>, elm::Error> {
+        (**self).probe_obd(request)
     }
 
     fn connect_can(

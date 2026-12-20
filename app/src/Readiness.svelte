@@ -31,7 +31,7 @@
   </div>
   {#if faults}
     {#each faults as row (row.ecu)}
-      <h3>{s.obd.ecu(row.ecu)} / {row.lamp === null ? s.obd.unavailable : row.lamp ? s.obd.lampOn : s.obd.lampOff}</h3>
+      <h3>{s.obd.ecu(row.ecu)} {row.protocols.map((p) => s.obd.protocols[p]).join(" / ")} / {row.lamp === null ? s.obd.unavailable : row.lamp ? s.obd.lampOn : s.obd.lampOff}</h3>
       {#if row.monitors.length}
         <ul class="monitors">
           {#each row.monitors as monitor (monitor.name)}

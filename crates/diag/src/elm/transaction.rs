@@ -19,7 +19,11 @@ impl<T: Transport> Elm<T> {
             let boundary = index == 0 || remaining == 1;
             let mute = !last && !boundary;
             if muted != mute {
-                self.configure(if mute { "AT R0" } else { "AT R1" })?;
+                self.configure(if mute {
+                    command::RESPONSES_OFF
+                } else {
+                    command::RESPONSES_ON
+                })?;
                 muted = mute;
             }
             if index > 0 {

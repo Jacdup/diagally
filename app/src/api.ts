@@ -166,6 +166,9 @@ export type PluginView = {
 export type MacroOutput = { clear: boolean; text: string };
 
 /** An OBD value a gauge can show, in metric units: `min` to `max` is the gauge's range. */
+export type Manufacturer = "Suzuki";
+export type ManufacturerSelection = { manufacturer: Manufacturer; generation: number };
+
 export type ObdPid = { id: number; unit: string; min: number; max: number };
 /** Values by PID, and why the reading couldn't be added to the day's history, if so. */
 export type ObdReading = { missing: number[]; demo: boolean; generation: number; values: Record<number, number>; problem: string | null };
@@ -202,6 +205,7 @@ export type ClearResult = {
 export type ObdFaults = {
   readiness: Readiness[];
   codes: ObdCode[];
+  kwp_codes: { ecu: string; code: string; status: number }[];
   targets: string[];
   confirmation: string;
   services: {
@@ -211,6 +215,7 @@ export type ObdFaults = {
   }[];
 };
 export type Readiness = {
+  protocols: ("Obd" | "Uds" | "Kwp2000")[];
   ecu: string;
   lamp: boolean | null;
   monitors: { name: string; ready: boolean }[];
@@ -309,7 +314,8 @@ export const api = {
   evaluateSystem: (system: System, readings: Reading[]) =>
     invoke<Report>("evaluate_system", { system, readings }),
   /** The OBD values the car supports, finding where its engine answers the first time. */
-  obdPids: () => invoke<{ generation: number; pids: ObdPid[] }>("obd_pids"),
+  obdPids: (selection?: ManufacturerSelection) =>
+    invoke<{ generation: number; pids: ObdPid[]; manufacturers: Manufacturer[] }>("obd_pids", { selection }),
   /** Reads `pids`, adding the reading to today's history. */
   obdRead: (pids: number[]) => invoke<ObdReading>("obd_read", { pids, day: today() }),
   /** The days recorded, by date (YYYY-MM-DD). */

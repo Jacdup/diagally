@@ -217,6 +217,15 @@ responder's PID and service capabilities. Commands hold the session exclusively.
 Reopening the adapter starts a new discovery generation and invalidates clear
 confirmations and the previous sample time.
 
+Discovery checks the first service 01 and UDS F4 bitmaps before following
+either bitmap chain. On plain ELM327s, silent CAN probes use a 128 ms timeout.
+Once the ECU answers, subsequent requests use normal adapter timing. If the
+short discovery pass finds no usable protocol, one pass with normal timing
+checks for slower responders before discovery reports failure.
+
+If an address format only yields fault responders, discovery also checks the
+other format at the confirmed bitrate for dashboard values. Fault reports
+include the responders from both probed formats.
 Functional CAN requests with multiple source IDs are still unsupported. Discovery
 uses physical requests to 7E0-7E7 or 18DA10F1 and 18DA18F1. A PID source with
 engine speed is preferred. Faults can come from other addresses. Service 01 and
@@ -224,4 +233,25 @@ UDS F4 identifiers are checked separately. Conventional services 03, 07 and 0A
 are reported individually. The read-only 19 02 0C fallback has no verified SAE
 format, emissions filter or permanent status. It cannot authorize a clear.
 Only conventional service 04 is enabled for confirmed targets in Expert mode.
+
+If neither bitmap answers, a KWP2000 (ISO 14230) read by status (18 00 FF 00)
+checks for fault reporting over CAN. Fault scans also try this read when an ECU
+has PIDs but no usable OBD or UDS fault service. Refresh checks for newly awake
+ECUs and reuses confirmed KWP routing. A positive reply must contain the advertised
+number of two-byte codes and their status bytes. The app shows these raw values
+per ECU and never uses them to authorize a clear.
+
+If OBD and UDS offer no dashboard values, Dashboards tries the 21 00 engine
+block on a 500 kbit/s KWP engine at 7E0. It recognizes the 146-byte Suzuki
+layout tested on the 2024 Swift using the reply length, unused byte ranges and
+sensor values. When the signature is inconclusive, the driver can select a
+manufacturer. An explicit Suzuki selection still checks the echo, length, RPM
+and voltage before accepting the block. Both routes apply to the current
+connection only.
+
+The Swift's RPM and voltage were checked on the car. Other fields share
+offsets and scales with the [Jimny ECM data block](https://www.bigjimny.com/mediawiki/index.php/ECU_diagnostic_CAN_addresses#ECM_data_block_(21_00)_layout).
+All-FF fields are unavailable for that sample. The dashboard still offers every
+mapped gauge. Other Suzuki layouts need separate
+verification before they can supply gauges.
 Generic OBD over K-line and DoIP is unsupported.

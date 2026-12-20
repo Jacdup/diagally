@@ -58,8 +58,30 @@ impl<A: Adapter> Session<A> {
 
     pub fn obd_pids(&mut self) -> Result<Vec<u8>, Error> {
         self.connection.sample = None;
-        self.with_obd(|_, link| Ok(link.supported.clone()))
+        self.with_obd(|adapter, link| link.dashboard_ids(adapter, None))
     }
+
+    pub fn dashboard_manufacturers(&self) -> &'static [obd::Manufacturer] {
+        self.connection
+            .link
+            .as_ref()
+            .map_or(&[], obd::Link::dashboard_manufacturers)
+    }
+
+    pub fn select_dashboard_manufacturer(
+        &mut self,
+        generation: u64,
+        manufacturer: obd::Manufacturer,
+    ) -> Result<Vec<u8>, Error> {
+        if self.generation() != generation
+            || !self.dashboard_manufacturers().contains(&manufacturer)
+        {
+            return Err(elm::Error::UnsupportedService.into());
+        }
+        self.connection.sample = None;
+        self.with_obd(|adapter, link| link.dashboard_ids(adapter, Some(manufacturer)))
+    }
+
     pub fn obd_read(
         &mut self,
         pids: &[u8],

@@ -4,7 +4,6 @@
 use std::collections::BTreeMap;
 
 use diag::obd;
-use diag::session::Session;
 use serde::Serialize;
 use tauri::AppHandle;
 
@@ -34,15 +33,27 @@ pub struct Reading {
 pub struct Supported {
     generation: u64,
     pids: Vec<ObdPid>,
+    manufacturers: &'static [obd::Manufacturer],
+}
+
+#[derive(serde::Deserialize)]
+pub struct ManufacturerSelection {
+    generation: u64,
+    manufacturer: obd::Manufacturer,
 }
 
 /// The values the car supports.
 #[tauri::command]
-pub async fn obd_pids(app: AppHandle) -> Result<Supported> {
-    work(app, |state, app| {
-        let supported = on_session(state, app, Job::ReadOnly, Session::obd_pids)?;
-        let pids = obd::PIDS
-            .iter()
+pub async fn obd_pids(
+    app: AppHandle,
+    selection: Option<ManufacturerSelection>,
+) -> Result<Supported> {
+    work(app, move |state, app| {
+        let supported = on_session(state, app, Job::ReadOnly, |s| match &selection {
+            Some(choice) => s.select_dashboard_manufacturer(choice.generation, choice.manufacturer),
+            None => s.obd_pids(),
+        })?;
+        let pids = obd::dashboard_pids()
             .filter(|pid| pid.id != obd::FUEL_TYPE && supported.contains(&pid.id))
             .map(|pid| ObdPid {
                 id: pid.id,
@@ -51,8 +62,10 @@ pub async fn obd_pids(app: AppHandle) -> Result<Supported> {
                 max: pid.max,
             })
             .collect();
+        let session = session(state)?;
         Ok(Supported {
-            generation: session(state)?.generation(),
+            manufacturers: session.dashboard_manufacturers(),
+            generation: session.generation(),
             pids,
         })
     })
