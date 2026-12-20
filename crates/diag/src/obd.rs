@@ -545,6 +545,20 @@ impl Manufacturer {
         }
     }
 
+    fn dashboard_ids(self) -> Vec<u8> {
+        match self {
+            Self::Suzuki => {
+                let mut ids: Vec<_> = SUZUKI_STANDARD_SIGNALS
+                    .iter()
+                    .map(|&(id, _)| id)
+                    .chain(SUZUKI_EXTRA_SIGNALS.iter().map(|(pid, _)| pid.id))
+                    .collect();
+                ids.sort_unstable();
+                ids
+            }
+        }
+    }
+
     fn recognizes(self, reply: &[u8], values: &BTreeMap<u8, f64>) -> bool {
         match self {
             Self::Suzuki => {
@@ -624,7 +638,7 @@ impl Link {
             Ok((reply, values)) if selected || manufacturer.recognizes(&reply, &values) => {
                 self.dashboard_manufacturer = Some(manufacturer);
                 self.source = engine;
-                self.supported = values.into_keys().collect();
+                self.supported = manufacturer.dashboard_ids();
             }
             Err(error) if selected || error.requires_reconnect() => return Err(error),
             _ => {}
@@ -1528,13 +1542,37 @@ mod tests {
         let car = Car::on(ENGINE, &[("1800FF00", "5800"), ("2100", reply)]);
         let mut session = crate::session::Session::new(car);
         session.obd_faults().unwrap();
-        assert_eq!(session.obd_pids().unwrap(), [5, 11, 12, 13, 15, 51, 66]);
+        assert_eq!(
+            session.obd_pids().unwrap(),
+            Manufacturer::Suzuki.dashboard_ids()
+        );
         assert!(session.dashboard_manufacturers().is_empty());
         assert_eq!(
             session.obd_read(&[12, 13, 66]).unwrap().0,
             BTreeMap::from([(12, 1500.), (13, 32.), (66, 13.25)])
         );
         assert!(session.obd_faults().unwrap().targets.is_empty());
+    }
+
+    #[test]
+    fn offers_suzuki_fields_that_only_appear_in_later_samples() {
+        let mut block = suzuki_dashboard_block();
+        let first: &'static str = hex::upper(&block).leak();
+        let mut car = Car::on(ENGINE, &[("1800FF00", "5800"), ("2100", first)]);
+        let mut link = connect(&mut car, None).unwrap();
+        let ids = link.dashboard_ids(&mut car, None).unwrap();
+        assert!(ids.contains(&0x2F));
+        assert!(
+            !read(&mut car, &mut link, &[0x2F])
+                .unwrap()
+                .contains_key(&0x2F)
+        );
+
+        block[101] = 153;
+        let later: &'static str = hex::upper(&block).leak();
+        car = car.with("7E0", &[("2100", later)]);
+        assert!((read(&mut car, &mut link, &[0x2F]).unwrap()[&0x2F] - 60.0).abs() < 1e-9);
+        assert_eq!(link.dashboard_ids(&mut car, None).unwrap(), ids);
     }
 
     #[test]
@@ -1551,7 +1589,7 @@ mod tests {
             session
                 .select_dashboard_manufacturer(generation, Manufacturer::Suzuki)
                 .unwrap(),
-            [5, 11, 12, 13, 15, 51, 66]
+            Manufacturer::Suzuki.dashboard_ids()
         );
         session.replace_adapter(car()).unwrap();
         assert!(session.obd_pids().unwrap().is_empty());

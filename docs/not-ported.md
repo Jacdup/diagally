@@ -251,6 +251,7 @@ connection only.
 
 The Swift's RPM and voltage were checked on the car. Other fields share
 offsets and scales with the [Jimny ECM data block](https://www.bigjimny.com/mediawiki/index.php/ECU_diagnostic_CAN_addresses#ECM_data_block_(21_00)_layout).
-All-FF fields are treated as unavailable. Other Suzuki layouts need separate
+All-FF fields are unavailable for that sample. The dashboard still offers every
+mapped gauge. Other Suzuki layouts need separate
 verification before they can supply gauges.
 Generic OBD over K-line and DoIP is unsupported.
