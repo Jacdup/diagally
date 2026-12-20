@@ -58,7 +58,7 @@ impl<A: Adapter> Session<A> {
 
     pub fn obd_pids(&mut self) -> Result<Vec<u8>, Error> {
         self.connection.sample = None;
-        self.with_obd(|_, link| Ok(link.supported.clone()))
+        self.with_obd(|_, link| Ok(link.dashboard_ids()))
     }
     pub fn can_try_swift(&self) -> bool {
         self.connection

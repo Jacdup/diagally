@@ -26,7 +26,7 @@
   const limit = $derived(dial ? scale.max : max);
   const fraction = $derived(value === null ? 0 : Math.min(1, Math.max(0, (value - min) / (limit - min))));
   const figure = $derived(value === null ? "\u2014" : value.toLocaleString(undefined, {
-    maximumFractionDigits: id === 12 || id === 13 || Math.abs(value) >= 100 ? 0 : 1,
+    maximumFractionDigits: [0x14, 0x15, 0xf0].includes(id) ? 3 : id === 12 || id === 13 || Math.abs(value) >= 100 ? 0 : 1,
     useGrouping: false,
   }));
   const angle = (position: number) => -130 + 260 * position;

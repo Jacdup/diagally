@@ -116,7 +116,7 @@ const fn pid(
 }
 
 /// The values diagally reads, with ISO 15031-5's formulas. Another is one more row.
-pub const PIDS: [Pid; 17] = [
+pub const PIDS: [Pid; 18] = [
     // Calculated engine load.
     pid(0x04, "%", 1, 100.0 / 255.0, 0.0, (0.0, 100.0)),
     // Coolant temperature.
@@ -130,6 +130,8 @@ pub const PIDS: [Pid; 17] = [
     pid(0x0C, "rpm", 2, 0.25, 0.0, (0.0, 7000.0)),
     // Vehicle speed.
     pid(0x0D, "km/h", 1, 1.0, 0.0, (0.0, 220.0)),
+    // Ignition timing advance.
+    pid(0x0E, "?", 1, 0.5, -64.0, (-64.0, 64.0)),
     // Intake air temperature.
     pid(0x0F, "°C", 1, 1.0, -40.0, (-40.0, 80.0)),
     // Mass air flow.
@@ -437,7 +439,47 @@ fn reach<A: Adapter + ?Sized>(
 // this connection enables the Swift layout on the engine address.
 const SWIFT_BLOCK: [u8; 2] = [0x21, 0];
 
+// Byte positions count from the positive service byte (61). Where a field
+// has standard PID scaling, reuse the existing decoder.
+const SWIFT_STANDARD_SIGNALS: [(u8, usize); 12] = [
+    (0x05, 44),  // Coolant temperature
+    (0x06, 19),  // Short-term fuel trim
+    (0x07, 20),  // Long-term fuel trim
+    (0x0B, 43),  // Manifold pressure
+    (0x0C, 37),  // RPM
+    (0x0D, 42),  // Vehicle speed
+    (0x0E, 29),  // Ignition timing
+    (0x0F, 45),  // Intake air temperature
+    (0x11, 66),  // Throttle position
+    (0x2F, 101), // Fuel level
+    (0x33, 46),  // Barometric pressure
+    (0x42, 99),  // Module voltage
+];
+
+// These gauge definitions are only offered by the Swift profile. The generic
+// PID decoder does not use them. F0 and F1 are local dashboard IDs.
+const SWIFT_EXTRA_SIGNALS: [(Pid, usize); 4] = [
+    (pid(0x14, "V", 1, 0.005, 0.0, (0.0, 1.275)), 76),
+    (pid(0x15, "V", 1, 0.005, 0.0, (0.0, 1.275)), 77),
+    (pid(0xF0, "ms", 2, 0.001, 0.0, (0.0, 20.0)), 25),
+    (pid(0xF1, "%", 1, 100.0 / 128.0, -100.0, (-25.0, 25.0)), 23),
+];
+
+/// Gauge definitions for standard and manufacturer-specific reads.
+pub fn dashboard_pids() -> impl Iterator<Item = &'static Pid> {
+    PIDS.iter()
+        .chain(SWIFT_EXTRA_SIGNALS.iter().map(|(pid, _)| pid))
+}
+
 impl Link {
+    pub(crate) fn dashboard_ids(&self) -> Vec<u8> {
+        self.supported
+            .iter()
+            .copied()
+            .filter(|&id| self.swift || find(id).is_some())
+            .collect()
+    }
+
     pub(crate) fn can_try_swift(&self) -> bool {
         self.rate == CanBitRate::Kbps500
             && self.source == ELEVEN_BIT[0]
@@ -465,20 +507,29 @@ impl Link {
 
 fn swift_values(reply: &[u8]) -> Result<BTreeMap<u8, f64>, elm::Error> {
     let invalid = || elm::Error::Invalid("Unexpected Swift live data".into());
-    let data = reply
-        .strip_prefix(&[0x61, 0])
-        .filter(|d| d.len() == 144)
-        .ok_or_else(invalid)?;
-    // Offsets start after the service and local identifier.
-    let rpm = u16::from_be_bytes([data[35], data[36]]);
-    let mv = u16::from_be_bytes([data[97], data[98]]);
+    if reply.len() != 146 || !reply.starts_with(&[0x61, 0]) {
+        return Err(invalid());
+    }
+    let rpm = u16::from_be_bytes([reply[37], reply[38]]);
+    let mv = u16::from_be_bytes([reply[99], reply[100]]);
     if rpm > 40000 || !(5000..=20000).contains(&mv) {
         return Err(invalid());
     }
-    Ok(BTreeMap::from([
-        (0x0c, f64::from(rpm) / 4.),
-        (0x42, f64::from(mv) / 1000.),
-    ]))
+
+    let standard = SWIFT_STANDARD_SIGNALS
+        .iter()
+        .map(|&(id, offset)| (find(id).expect("mapped standard PID"), offset));
+    let extra = SWIFT_EXTRA_SIGNALS
+        .iter()
+        .map(|(pid, offset)| (pid, *offset));
+    Ok(standard
+        .chain(extra)
+        .filter_map(|(pid, offset)| {
+            let field = &reply[offset..offset + pid.len];
+            // The layout uses all-FF fields for unreported values.
+            (!field.iter().all(|&byte| byte == 0xff)).then(|| (pid.id, pid.decode(field)))
+        })
+        .collect())
 }
 
 /// Reads those of `pids` that the ECU supports, several to a request.
@@ -1321,9 +1372,10 @@ mod tests {
 
     #[test]
     fn swift_profile_is_explicit_and_scoped_to_one_connection() {
-        let mut block = [0u8; 146];
+        let mut block = [0xff; 146];
         block[..2].copy_from_slice(&[0x61, 0]);
         block[37..39].copy_from_slice(&6000u16.to_be_bytes());
+        block[42] = 32;
         block[99..101].copy_from_slice(&13250u16.to_be_bytes());
         let reply: &'static str = hex::upper(&block).leak();
         let car = || Car::on(ENGINE, &[("1800FF00", "5800"), ("2100", reply)]);
@@ -1333,16 +1385,82 @@ mod tests {
         assert!(session.can_try_swift());
         assert!(session.obd_pids().unwrap().is_empty());
         session.enable_swift(generation).unwrap();
-        assert_eq!(session.obd_pids().unwrap(), [12, 66]);
+        assert_eq!(session.obd_pids().unwrap(), [12, 13, 66]);
         assert_eq!(
             session.obd_read(&[12, 13, 66]).unwrap().0,
-            BTreeMap::from([(12, 1500.), (66, 13.25)])
+            BTreeMap::from([(12, 1500.), (13, 32.), (66, 13.25)])
         );
         assert!(session.obd_faults().unwrap().targets.is_empty());
         session.replace_adapter(car()).unwrap();
         assert!(session.obd_pids().unwrap().is_empty());
         assert!(session.enable_swift(generation).is_err());
         assert!(session.obd_read(&[12]).is_err());
+    }
+
+    #[test]
+    fn swift_only_gauges_are_excluded_from_standard_bitmaps() {
+        let mut car = Car::on(ENGINE, &[("0100", "410000100800")]);
+        // The standard bitmap has engine speed and PID 15, whose generic
+        // response would be a different layout from the Swift voltage field.
+        let link = connect(&mut car, None).unwrap();
+        assert_eq!(link.supported, [0x0c, 0x15]);
+        assert_eq!(link.dashboard_ids(), [0x0c]);
+    }
+
+    #[test]
+    fn decodes_swift_sensors_and_omits_unavailable_bytes() {
+        let mut block = [0xff; 146];
+        block[..2].copy_from_slice(&[0x61, 0]);
+        for (offset, byte) in [
+            (19, 160),
+            (20, 96),
+            (23, 144),
+            (29, 150),
+            (42, 72),
+            (43, 50),
+            (44, 120),
+            (45, 70),
+            (46, 100),
+            (66, 51),
+            (76, 50),
+            (77, 150),
+            (101, 153),
+        ] {
+            block[offset] = byte;
+        }
+        block[25..27].copy_from_slice(&2750u16.to_be_bytes());
+        block[37..39].copy_from_slice(&8000u16.to_be_bytes());
+        block[99..101].copy_from_slice(&14250u16.to_be_bytes());
+        let expected = [
+            (0x05, 80.),
+            (0x06, 25.),
+            (0x07, -25.),
+            (0x0b, 50.),
+            (0x0c, 2000.),
+            (0x0d, 72.),
+            (0x0e, 11.),
+            (0x0f, 30.),
+            (0x11, 20.),
+            (0x14, 0.25),
+            (0x15, 0.75),
+            (0x2f, 60.),
+            (0x33, 100.),
+            (0x42, 14.25),
+            (0xf0, 2.75),
+            (0xf1, 12.5),
+        ];
+        let values = swift_values(&block).unwrap();
+        assert_eq!(values.len(), expected.len());
+        for (id, value) in expected {
+            assert!((values[&id] - value).abs() < 1e-9, "PID {id:02X}");
+        }
+
+        block[25..27].fill(0xff);
+        block[44] = 0xff;
+        let values = swift_values(&block).unwrap();
+        assert!(!values.contains_key(&0xf0));
+        assert!(!values.contains_key(&0x05));
+        assert_eq!(values[&0x0c], 2000.);
     }
 
     #[test]

@@ -46,8 +46,7 @@ pub async fn obd_pids(app: AppHandle, swift_generation: Option<u64>) -> Result<S
             }
             s.obd_pids()
         })?;
-        let pids = obd::PIDS
-            .iter()
+        let pids = obd::dashboard_pids()
             .filter(|pid| pid.id != obd::FUEL_TYPE && supported.contains(&pid.id))
             .map(|pid| ObdPid {
                 id: pid.id,

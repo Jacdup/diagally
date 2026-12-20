@@ -231,8 +231,12 @@ checks for fault reporting over CAN. Fault scans also try this read when an ECU
 has PIDs but no usable OBD or UDS fault service. Refresh checks for newly awake
 ECUs and reuses confirmed KWP routing. A positive reply must contain the advertised
 number of two-byte codes and their status bytes. The app shows these raw values
-per ECU and never uses them to authorize a clear. Dashboards can opt into the 2024 Suzuki Swift
-engine layout for this connection only. On a 500 kbit/s KWP engine at 7E0 with
-no standard PIDs, a single 21 00 request supplies RPM and module voltage. Each
-sample must match the expected echo, length and ranges. Other fields remain
-unmapped. Generic OBD over K-line and DoIP is unsupported.
+per ECU and never uses them to authorize a clear.
+
+Dashboards can opt into the 2024 Suzuki Swift engine layout for this connection only. On a 500 kbit/s KWP engine at 7E0 with
+no standard PIDs, one 21 00 request supplies the dashboard values. The RPM and
+voltage mappings were checked on the Swift. The other mapped fields use offsets
+and scales corroborated by the [Jimny ECM data block](https://www.bigjimny.com/mediawiki/index.php/ECU_diagnostic_CAN_addresses#ECM_data_block_(21_00)_layout)
+and checked for plausible values on the Swift. Each sample must match the
+Swift's 146-byte format. Fields returned as all FF are treated as unavailable.
+Generic OBD over K-line and DoIP is unsupported.
