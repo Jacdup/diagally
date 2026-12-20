@@ -469,6 +469,21 @@ mod tests {
     }
 
     #[test]
+    fn ascii_encoding_preserves_leading_zero_bytes() {
+        let field = data(r#"{"bitscount":24,"bytescount":3,"bytesascii":true}"#);
+        let mut request = [0xff; 3];
+        field
+            .encode(
+                "\x00A0",
+                &mut request,
+                &item(r#"{"firstbyte":1}"#),
+                Endian::Big,
+            )
+            .unwrap();
+        assert_eq!(request, [0, 65, 48]);
+    }
+
+    #[test]
     fn encode_round_trips_with_display() {
         let at_two = item(r#"{"firstbyte": 2, "bitoffset": 4}"#);
         let temp = data(

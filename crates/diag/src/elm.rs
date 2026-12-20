@@ -21,8 +21,9 @@ mod adapter_io;
 mod command;
 pub(crate) mod log;
 mod transaction;
+pub(crate) use transaction::answers;
+pub use transaction::validate;
 use transaction::{Reply, select_reply};
-pub(crate) use transaction::{answers, validate};
 mod renolink;
 mod stn;
 pub use log::SessionLog;
@@ -134,6 +135,8 @@ pub enum KLineInit {
     Slow,
     /// ISO 9141-2, 5-baud init.
     Iso9141,
+    /// The five-baud wake-up address differs from the message header.
+    Iso9141At(u8),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -718,12 +721,13 @@ impl<T: Transport> Elm<T> {
         }
     }
 
-    fn bus_init(&mut self, command: &str) -> Result<bool, Error> {
+    fn bus_init(&mut self, command: &str) -> Result<Option<bool>, Error> {
         let text = self.raw(command)?;
         self.ensure_sync()?;
         match reply_lines(&text, command).collect::<Vec<_>>().as_slice() {
-            ["BUS INIT: OK" | "BUS INIT: ...OK" | "OK"] => Ok(true),
-            ["BUS INIT: ERROR" | "BUS INIT: ...ERROR" | "NO DATA"] => Ok(false),
+            ["BUS INIT: OK" | "BUS INIT: ...OK" | "OK"] => Ok(Some(true)),
+            ["BUS INIT: ERROR" | "BUS INIT: ...ERROR" | "BUS INIT: FB ERROR"] => Ok(Some(false)),
+            ["NO DATA"] => Ok(None),
             _ => Err(Error::Configuration(command.into())),
         }
     }
@@ -762,29 +766,56 @@ impl<T: Transport> Elm<T> {
         ] {
             self.configure(command)?;
         }
-        if init == KLineInit::Iso9141 {
+        let iso = matches!(init, KLineInit::Iso9141 | KLineInit::Iso9141At(_));
+        if iso {
             self.configure(command::ISO_9141_2)?;
         }
         self.configure(command::ADAPTIVE_TIMING_OFF)?;
-        let initialized = match init {
-            KLineInit::Iso9141 => self.bus_init(command::START_SLOW_INIT)?,
-            KLineInit::Slow => {
-                self.configure(command::ISO_14230_SLOW_INIT)?;
-                self.bus_init(command::START_SLOW_INIT)?
+        if iso {
+            let wake = match init {
+                KLineInit::Iso9141At(byte) => format!("{byte:02X}"),
+                _ => address,
+            };
+            for command in [
+                command::HEADERS_OFF,
+                command::ALLOW_LONG_MESSAGES,
+                command::KEYWORD_CHECK_OFF,
+                &format!("{} {wake}", command::SET_SLOW_INIT_ADDRESS),
+            ] {
+                self.configure(command)?;
             }
-            KLineInit::Fast => false,
-        };
-        if !initialized {
-            if init == KLineInit::Iso9141 {
+            let initialized = self.bus_init(command::START_SLOW_INIT)?;
+            self.configure(command::ADAPTIVE_TIMING_AUTO)?;
+            if initialized != Some(true) {
                 return Err(Error::Adapter("BUS INIT failed".into()));
             }
-            self.configure(command::ISO_14230_FAST_INIT)?;
-            if !self.bus_init(command::START_FAST_INIT)? {
+        } else {
+            let mut initialized = false;
+            // A failed slow initialization can prime the adapter for a fast retry.
+            let attempts = [KLineInit::Fast, KLineInit::Slow, KLineInit::Fast];
+            let start = usize::from(init == KLineInit::Slow);
+            for attempt in &attempts[start..] {
+                let fast = *attempt == KLineInit::Fast;
+                let result = if fast {
+                    self.configure(command::ISO_14230_FAST_INIT)?;
+                    self.bus_init(command::START_FAST_INIT)?
+                } else {
+                    self.configure(command::ISO_14230_SLOW_INIT)?;
+                    self.configure(&format!("{} {address}", command::SET_SLOW_INIT_ADDRESS))?;
+                    self.bus_init(command::START_SLOW_INIT)?
+                };
+                if result == Some(true) {
+                    initialized = true;
+                    break;
+                }
+                if fast && result.is_none() {
+                    break;
+                }
+            }
+            if !initialized {
                 return Err(Error::Adapter("BUS INIT failed".into()));
             }
-        }
-        self.configure(command::ADAPTIVE_TIMING_AUTO)?;
-        if init != KLineInit::Iso9141 {
+            self.configure(command::ADAPTIVE_TIMING_AUTO)?;
             let reply = self.kline_request(&[0x81])?;
             self.ensure_sync()?;
             if reply.first() != Some(&0xc1) {
@@ -802,13 +833,8 @@ impl<T: Transport> Elm<T> {
     pub fn start_session(&mut self, request: &[u8]) -> Result<Vec<u8>, Error> {
         self.session = None;
         let reply = self.request(request);
-        if self.car_rate == Rate::Probing
-            && matches!(self.bus, Bus::Can { rate: None, .. })
-            && is_can_error(&reply)
-        {
-            self.car_rate = Rate::Unknown;
-            self.reconnect_can()?;
-            return reply;
+        if self.car_rate == Rate::Probing && matches!(self.bus, Bus::Can { rate: None, .. }) {
+            return self.finish_probe(reply);
         }
         let look = is_can_error(&reply)
             && self.car_rate == Rate::Unknown
@@ -831,9 +857,7 @@ impl<T: Transport> Elm<T> {
 
     /// No one on the bus heard `request`. Sends it again, as the first may only
     /// have woken the bus: at the wrong speed it would disturb one that works.
-    /// Then tries the other speed, and goes back if that is no better. ddt4all
-    /// does so only for ECUs marked as having either speed ("double BRP"), and
-    /// leaves the choice to the user for scans.
+    /// Then tries the other speed and goes back if that is no better.
     fn find_car_rate(&mut self, request: &[u8]) -> Result<Vec<u8>, Error> {
         self.looked = Some(Instant::now());
         let again = self.request(request);
@@ -842,6 +866,10 @@ impl<T: Transport> Elm<T> {
         }
         self.car_rate = Rate::Probing;
         let reply = self.reconnect_can().and_then(|()| self.request(request));
+        self.finish_probe(reply)
+    }
+
+    fn finish_probe(&mut self, reply: Result<Vec<u8>, Error>) -> Result<Vec<u8>, Error> {
         // NO DATA after CAN ERROR is evidence of transmission, not of
         // an ECU at this address. Try the next target at this provisional rate.
         if self.car_rate == Rate::Probing
@@ -1735,6 +1763,22 @@ mod tests {
         adapter.connect_can("745", "765", None).unwrap();
         assert!(is_can_error(&adapter.start_session(&[0x10, 3])));
         assert_eq!(adapter.car_rate, Rate::Confirmed(CanBitRate::Kbps500));
+        adapter.transport.assert_finished();
+    }
+
+    #[test]
+    fn drops_a_provisional_speed_after_a_later_receive_error() {
+        let mut script = vec![says("021003", &["CAN ERROR"]); 2];
+        script.extend(can_setup("AT SP 8"));
+        script.push(says("021003", &["NO DATA"]));
+        script.push(says("021003", &["RX ERROR"]));
+        script.extend(can_setup("AT SP 6"));
+        let mut adapter = elm(script, at_the_cars_speed());
+        assert!(adapter.start_session(&[0x10, 3]).is_err());
+        assert_eq!(adapter.car_rate, Rate::Probing);
+        assert!(adapter.start_session(&[0x10, 3]).is_err());
+        assert_eq!(adapter.car_rate, Rate::Unknown);
+        adapter.connect_can("745", "765", None).unwrap();
         adapter.transport.assert_finished();
     }
 
@@ -2935,7 +2979,7 @@ mod tests {
             ));
             adapter.transport.assert_finished();
         }
-        for (reply, configuration) in [("BUS INIT: ...ERROR", false), ("NOT OK", true)] {
+        for (reply, configuration) in [("NO DATA", false), ("NOT OK", true)] {
             let mut script = setup.clone();
             script.push(says("AT FI", &[reply]));
             let mut adapter = elm(script, Bus::None);
@@ -2967,6 +3011,7 @@ mod tests {
         ok_script.extend([
             ok("AT AT 0"),
             ok("AT SP 4"),
+            ok("AT IIA 7A"),
             says("AT SI", &["BUS INIT: ...OK"]),
         ]);
         ok_script.extend([ok("AT AT 1"), says("81", &["C1 EF 8F"])]);
@@ -2978,6 +3023,7 @@ mod tests {
         fallback.extend([
             ok("AT AT 0"),
             ok("AT SP 4"),
+            ok("AT IIA 7A"),
             says("AT SI", &["BUS INIT: ...ERROR"]),
         ]);
         fallback.extend([
@@ -2992,9 +3038,78 @@ mod tests {
     }
 
     #[test]
+    fn retries_a_failed_fast_init_only_once_after_slow_init() {
+        for (slow, success) in [(true, true), (false, true), (false, false)] {
+            let mut script = kline_setup();
+            script.extend(oks(&["AT AT 0", "AT SP 5"]));
+            script.push(says("AT FI", &["BUS INIT: FB ERROR"]));
+            script.extend(oks(&["AT SP 4", "AT IIA 7A"]));
+            script.push(says(
+                "AT SI",
+                &[if slow {
+                    "BUS INIT: OK"
+                } else {
+                    "BUS INIT: ...ERROR"
+                }],
+            ));
+            if !slow {
+                script.push(ok("AT SP 5"));
+                script.push(says(
+                    "AT FI",
+                    &[if success {
+                        "BUS INIT: OK"
+                    } else {
+                        "BUS INIT: FB ERROR"
+                    }],
+                ));
+            }
+            if success {
+                script.extend([ok("AT AT 1"), says("81", &["C1 EF 8F"])]);
+            }
+            let mut adapter = elm(script, Bus::None);
+            assert_eq!(
+                adapter.connect_kline("7A", KLineInit::Fast).is_ok(),
+                success
+            );
+            adapter.transport.assert_finished();
+        }
+    }
+
+    #[test]
+    fn iso8_uses_its_wake_address_and_reinitializes_after_failure() {
+        let mut script = vec![];
+        for response in ["BUS INIT: ...ERROR", "BUS INIT: OK"] {
+            script.extend(kline_setup());
+            script.extend(oks(&[
+                "AT SP 3",
+                "AT AT 0",
+                "AT H0",
+                "AT AL",
+                "AT KW0",
+                "AT IIA 12",
+            ]));
+            script.extend([says("AT SI", &[response]), ok("AT AT 1")]);
+        }
+        let mut adapter = elm(script, Bus::None);
+        let init = KLineInit::Iso9141At(0x12);
+        assert!(adapter.connect_kline("7A", init).is_err());
+        assert_eq!(adapter.bus, Bus::None);
+        adapter.connect_kline("7A", init).unwrap();
+        adapter.connect_kline("7A", init).unwrap();
+        adapter.transport.assert_finished();
+    }
+
+    #[test]
     fn connects_to_iso9141_ecu() {
         let mut script = kline_setup();
-        script.extend(oks(&["AT SP 3", "AT AT 0"]));
+        script.extend(oks(&[
+            "AT SP 3",
+            "AT AT 0",
+            "AT H0",
+            "AT AL",
+            "AT KW0",
+            "AT IIA 7A",
+        ]));
         script.extend([says("AT SI", &["BUS INIT: ...OK"]), ok("AT AT 1")]);
         let mut elm = elm(script, Bus::None);
         elm.connect_kline("7A", KLineInit::Iso9141).unwrap();

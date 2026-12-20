@@ -444,6 +444,7 @@ mod tests {
             ("UCH.json".to_owned(), entry("UCH", "26")),
         ]);
         let ecu = |address: &str, definition: Option<(&str, Match)>| Found {
+            can_route: None,
             address: address.into(),
             bus: Protocol::Can,
             ident: Default::default(),

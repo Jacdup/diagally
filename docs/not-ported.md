@@ -112,7 +112,8 @@ Not ported:
   target again. Screen jobs are never replayed after reconnection. Only accepted
   sessions are kept alive.
 - **K-line replies:** adapter notes such as `BUS INIT: ...OK` aren't mixed into the reply bytes.
-- **Reply cache:** every request goes to the ECU. ddt4all's plugins get the first reply to a request again each time they send it, as its cache (`rsp_cache`) is never cleared. Its screens bypass the cache.
+- **Megane III airbag status** Both crash fields must explicitly report a clear state to show that no crash was recorded. Unknown values leave the result undetermined.
+- **Reply cache** Every request reaches the ECU. Plugin actions check the reply service and echoed identifier before reporting success.
 
 **Ethernet (DoIP)** (`doip.rs`; ddt4all's `core/doip` is marked experimental and off by default)
 - **Finding cars:** a vehicle identification request goes to the network the system prefers for broadcasts and to link-local ones (a cable straight to the car). ddt4all asks one address it is given (192.168.0.12 by default). An address ending in `:13400`, typed as a WiFi adapter's, connects to a gateway too.
@@ -126,11 +127,13 @@ Not ported:
 - **OBD adapter only:** K-line ECUs, the CAN sniffer and adapter commands in macros.
 
 **Session**
-- **Identification:** a UDS ECU's supplier and version are read whole, as ddt4all reads them over DoIP. Over CAN it keeps 63 characters of the supplier and 16 of the version, so it can't identify ECUs with longer ones: 764 of the 6,409 UDS definitions in one `ecu.zip`.
-- **Identification by address:** where several definitions fit an ECU's identity, one at the ECU's address wins. ddt4all takes the first in its database wherever it is: left and right twins share an identity, and some definitions a placeholder one, so it can name an ECU after one at another address.
+- **Identification** As of ddt4all v3.1.9, both scanners retain full UDS supplier and version fields. The responding address takes priority, with exact casing breaking ties. DoIP logical addresses can match a definition at another address. Approximate matches require the diagnostic version and address, except for DoIP logical addresses.
+- **ISO8** Short service 33 reads are allowed on ISO8. Other protocols retain the Expert guard for service 33.
+- **J2534** The PassThru adapter backend added in ddt4all v3.1.8 is outside the current adapter set.
 - **Scan results:** a scan also lists ECUs that answer but have no definition in the database. ddt4all only logs them.
 - **Closest matches:** ECUs a scan didn't identify exactly can be matched by testing. diagally tries every definition in the database for the ECU's address and bus, sending only its reads (21 and 22). It keeps the definition whose reads the ECU answers the largest share of, and stops at one it answers in full. The search can be cancelled: ECUs searched in full keep their match. ddt4all has no such search.
-- **CAN speed:** the car's own, which diagally finds itself. It starts at 500 kbit/s. If the adapter can't send the start of a session (`CAN ERROR`), it tries once more and then at 250 kbit/s, the speed of some older cars (Laguna II, Vel Satis, Espace IV), and stays at whichever works. If the first target is silent at 250 after transmission failed at 500, the next target starts at 250 provisionally. A matching reply locks the speed. across targets until disconnect. The connection screen also offers fixed 250 and 500 kbit/s speeds. ddt4all scans at 500 kbit/s unless the user picks 250, and then uses the definition's speed (250 for 250000 or 10400, a placeholder most definitions have), or tries both for ECUs marked so ("double BRP"). Sending at the wrong speed fills the car's bus with errors.
+- **CAN scan routes** Diagally keeps the CAN IDs that reached each ECU, including vehicle project overrides, when opening its definition or reconnecting to it. Saved scans include the route when known.
+- **CAN speed** Auto starts at 500 kbit/s. Two CAN transmission errors trigger a 250 kbit/s probe. Silence at that point allows another provisional attempt. A matching reply confirms the speed for the connection. Other probe failures discard the provisional speed. Fixed 250 and 500 kbit/s overrides take priority over ECU file metadata, including the 10400 placeholder.
 - **Tester present:** if an ECU refuses its definition's tester present as an unsupported sub-function (3E 01 to a UDS ECU), diagally sends the standard 3E 00 from then on. ddt4all keeps sending the refused one, and the ECU's session can lapse.
 - **Opening screens:** a screen's opening requests ("presend") go out once, when the screen opens. ddt4all sends them on every manual refresh and never in continuous refresh.
 - **Buttons:** a button's requests stop at the first one the ECU refuses. ddt4all carries on.
@@ -147,7 +150,7 @@ Not ported:
   - A reset is offered once a check finds data to reset, except airbag resets, which ddt4all allows at any time.
   - Card programming: the PIN goes out in the order it is worked out, as ddt4all sends it, though its data is little-endian. ddt4all marks the plugin untested.
   - ZOE water pump: the pump timer is read only. ddt4all's reset of it writes 0x40000000, not 0, and what 0 is for that signed 32-bit data is unclear.
-  - Clio III EPS: writing the VIN works. ddt4all's has failed since its move to Python 3.
+  - Clio III EPS writes the VIN with its CRC, as in ddt4all v3.1.9.
 - **Command macros:**
   - Harmless identity, voltage and protocol queries preserve the target. Other adapter commands require a new bus initialization before the next diagnostic request. Failed setup or lost synchronization stops the macro.
   - The engine is ddt4all's (`plugins/cmd_macros_lib/cmd_engine.py`, from pyren3's `mod_term.py`), with the same commands and quirks.

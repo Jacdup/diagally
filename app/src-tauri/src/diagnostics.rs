@@ -82,18 +82,21 @@ pub async fn clear_obd_faults(
 #[tauri::command]
 pub async fn read_ecu_faults(app: AppHandle, address: String, bus: Protocol) -> Result<Vec<Fault>> {
     work(app, move |state, app| {
-        let href = state
+        let found = state
             .found()
             .iter()
             .find(|found| found.address == address && found.bus == bus)
-            .and_then(|found| found.definition.as_ref())
-            .map(|(href, _)| href.clone())
+            .cloned()
             .ok_or("Scan again: that ECU is gone")?;
+        let (href, _) = found
+            .definition
+            .as_ref()
+            .ok_or("No definition for this ECU")?;
         let db = state.db.as_mut().ok_or(NO_DATABASE)?;
-        let file = db.ecu_file(&href).map_err(text)?;
+        let file = db.ecu_file(href).map_err(text)?;
         on_session(state, app, Job::Definition, |session| {
             session.aside(|session| {
-                session.open(file.clone())?;
+                session.open_found(file.clone(), &found)?;
                 session.read_faults()
             })
         })
@@ -188,12 +191,14 @@ pub async fn read_system_ecu(
             role: role.as_ref(),
             approximate: participant.approximate,
         };
-        let file = state
+        let found = participant.found.clone();
+        let mut file = state
             .db
             .as_mut()
             .ok_or(NO_DATABASE)?
             .ecu_file(&href)
             .map_err(text)?;
+        found.apply_can_route(&mut file);
         on_session(state, app, Job::Definition, |session| {
             session.aside(|session| {
                 systems::read(

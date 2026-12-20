@@ -97,7 +97,7 @@ fn outcome<T>(result: Result<T, Error>, show: impl Fn(T) -> String) -> String {
 fn one_ecu_at(address: &str) -> Database<Cursor<Vec<u8>>> {
     let index = format!(
         r#"{{"X.json": {{"ecuname": "X", "group": "X", "protocol": "CAN", "address": "{address}",
-            "projects": [], "autoidents": []}}}}"#
+            "projects": ["X84"], "autoidents": []}}}}"#
     );
     let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
     writer
@@ -180,10 +180,11 @@ fn run(case: &Case) {
                     init: KLineInit::Fast,
                 };
             }
-            ["scan", "can", address] => {
+            ["scan", "can", address, project @ ..] => {
                 let scanner = std::mem::replace(elm, Elm::new(adapter.clone()));
                 let mut session = Session::new(scanner);
-                let found = session.scan(&one_ecu_at(address), None, |_, _, _| {});
+                let found =
+                    session.scan(&one_ecu_at(address), project.first().copied(), |_, _, _| {});
                 let found = found.expect("scans");
                 let got = found.first().map(|ecu| {
                     let ident = &ecu.ident;

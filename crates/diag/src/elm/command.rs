@@ -70,5 +70,7 @@ pub(super) const ISO_BAUD_10400: &str = "AT IB10";
 pub(super) const ISO_9141_2: &str = "AT SP 3";
 pub(super) const ISO_14230_SLOW_INIT: &str = "AT SP 4";
 pub(super) const ISO_14230_FAST_INIT: &str = "AT SP 5";
+pub(super) const KEYWORD_CHECK_OFF: &str = "AT KW0";
+pub(super) const SET_SLOW_INIT_ADDRESS: &str = "AT IIA";
 pub(super) const START_SLOW_INIT: &str = "AT SI";
 pub(super) const START_FAST_INIT: &str = "AT FI";
