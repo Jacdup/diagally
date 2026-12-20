@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { api, type ObdPid } from "./api";
+  import { api, type Manufacturer, type ManufacturerSelection, type ObdPid } from "./api";
   import Segmented from "./Segmented.svelte";
   import { availableGauges, savedGauges, savedStyle, trendSeconds, type Sample } from "./dashboards";
   import { interrupted, sample, visibleSample, type Live } from "./live";
@@ -49,23 +49,32 @@
     return { unit, min, max, value: read === undefined ? null : convert(read, pid.unit, units)[0] };
   }
 
-  let swiftGeneration = $state<number>();
-  async function discover(swift?: number) {
-    const supported = await api.obdPids(swift);
+  let manufacturers = $state.raw<Manufacturer[]>([]);
+  let manufacturer = $state<Manufacturer | "">("");
+  let manufacturerGeneration = 0;
+
+  async function discover(selection?: ManufacturerSelection) {
+    const supported = await api.obdPids(selection);
     pids = supported.pids;
-    swiftGeneration = supported.can_try_swift ? supported.generation : undefined;
+    manufacturers = supported.manufacturers;
+    manufacturerGeneration = supported.generation;
+    if (manufacturer && !manufacturers.includes(manufacturer)) manufacturer = "";
     return supported.generation;
+  }
+
+  function useManufacturer() {
+    if (manufacturer) start({ manufacturer, generation: manufacturerGeneration });
   }
 
   const hasPids = $derived(Boolean(pids?.length));
 
   /** Discover once, then poll while the dashboard is open. */
-  async function start(swift?: number) {
+  async function start(selection?: ManufacturerSelection) {
     pids = null;
     failed = "";
     let generation: number;
     try {
-      generation = await discover(swift);
+      generation = await discover(selection);
     } catch (error) {
       failed = String(error);
       return;
@@ -129,9 +138,19 @@
   {:else if !pids}
     <p class="muted">{s.dashboards.finding}</p>
   {:else if !pids.length}
-    {#if swiftGeneration !== undefined}
-      <p>{s.dashboards.swiftHint}</p>
-      <button class="primary" onclick={() => start(swiftGeneration)}>{s.dashboards.swift}</button>
+    {#if manufacturers.length}
+      <div class="toolbar">
+        <label class="field inline">
+          <span>{s.dashboards.manufacturer}</span>
+          <select bind:value={manufacturer}>
+            <option value="" disabled>{s.dashboards.chooseManufacturer}</option>
+            {#each manufacturers as option (option)}
+              <option value={option}>{s.dashboards.manufacturers[option]}</option>
+            {/each}
+          </select>
+        </label>
+        <button class="primary" disabled={!manufacturer} onclick={useManufacturer}>{s.dashboards.loadGauges}</button>
+      </div>
     {:else}
       <p class="muted">{s.dashboards.none}</p>
     {/if}

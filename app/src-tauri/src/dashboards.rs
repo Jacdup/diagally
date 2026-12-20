@@ -33,18 +33,25 @@ pub struct Reading {
 pub struct Supported {
     generation: u64,
     pids: Vec<ObdPid>,
-    can_try_swift: bool,
+    manufacturers: &'static [obd::Manufacturer],
+}
+
+#[derive(serde::Deserialize)]
+pub struct ManufacturerSelection {
+    generation: u64,
+    manufacturer: obd::Manufacturer,
 }
 
 /// The values the car supports.
 #[tauri::command]
-pub async fn obd_pids(app: AppHandle, swift_generation: Option<u64>) -> Result<Supported> {
+pub async fn obd_pids(
+    app: AppHandle,
+    selection: Option<ManufacturerSelection>,
+) -> Result<Supported> {
     work(app, move |state, app| {
-        let supported = on_session(state, app, Job::ReadOnly, |s| {
-            if let Some(generation) = swift_generation {
-                s.enable_swift(generation)?;
-            }
-            s.obd_pids()
+        let supported = on_session(state, app, Job::ReadOnly, |s| match &selection {
+            Some(choice) => s.select_dashboard_manufacturer(choice.generation, choice.manufacturer),
+            None => s.obd_pids(),
         })?;
         let pids = obd::dashboard_pids()
             .filter(|pid| pid.id != obd::FUEL_TYPE && supported.contains(&pid.id))
@@ -55,9 +62,10 @@ pub async fn obd_pids(app: AppHandle, swift_generation: Option<u64>) -> Result<S
                 max: pid.max,
             })
             .collect();
+        let session = session(state)?;
         Ok(Supported {
-            can_try_swift: session(state)?.can_try_swift(),
-            generation: session(state)?.generation(),
+            manufacturers: session.dashboard_manufacturers(),
+            generation: session.generation(),
             pids,
         })
     })

@@ -58,20 +58,28 @@ impl<A: Adapter> Session<A> {
 
     pub fn obd_pids(&mut self) -> Result<Vec<u8>, Error> {
         self.connection.sample = None;
-        self.with_obd(|_, link| Ok(link.dashboard_ids()))
+        self.with_obd(|adapter, link| link.dashboard_ids(adapter, None))
     }
-    pub fn can_try_swift(&self) -> bool {
+
+    pub fn dashboard_manufacturers(&self) -> &'static [obd::Manufacturer] {
         self.connection
             .link
             .as_ref()
-            .is_some_and(obd::Link::can_try_swift)
+            .map_or(&[], obd::Link::dashboard_manufacturers)
     }
 
-    pub fn enable_swift(&mut self, generation: u64) -> Result<(), Error> {
-        if self.generation() != generation || !self.can_try_swift() {
+    pub fn select_dashboard_manufacturer(
+        &mut self,
+        generation: u64,
+        manufacturer: obd::Manufacturer,
+    ) -> Result<Vec<u8>, Error> {
+        if self.generation() != generation
+            || !self.dashboard_manufacturers().contains(&manufacturer)
+        {
             return Err(elm::Error::UnsupportedService.into());
         }
-        self.with_obd(|adapter, link| link.enable_swift(adapter))
+        self.connection.sample = None;
+        self.with_obd(|adapter, link| link.dashboard_ids(adapter, Some(manufacturer)))
     }
 
     pub fn obd_read(

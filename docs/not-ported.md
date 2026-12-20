@@ -233,10 +233,16 @@ ECUs and reuses confirmed KWP routing. A positive reply must contain the adverti
 number of two-byte codes and their status bytes. The app shows these raw values
 per ECU and never uses them to authorize a clear.
 
-Dashboards can opt into the 2024 Suzuki Swift engine layout for this connection only. On a 500 kbit/s KWP engine at 7E0 with
-no standard PIDs, one 21 00 request supplies the dashboard values. The RPM and
-voltage mappings were checked on the Swift. The other mapped fields use offsets
-and scales corroborated by the [Jimny ECM data block](https://www.bigjimny.com/mediawiki/index.php/ECU_diagnostic_CAN_addresses#ECM_data_block_(21_00)_layout)
-and checked for plausible values on the Swift. Each sample must match the
-Swift's 146-byte format. Fields returned as all FF are treated as unavailable.
+If OBD and UDS offer no dashboard values, Dashboards tries the 21 00 engine
+block on a 500 kbit/s KWP engine at 7E0. It recognizes the 146-byte Suzuki
+layout tested on the 2024 Swift using the reply length, unused byte ranges and
+sensor values. When the signature is inconclusive, the driver can select a
+manufacturer. An explicit Suzuki selection still checks the echo, length, RPM
+and voltage before accepting the block. Both routes apply to the current
+connection only.
+
+The Swift's RPM and voltage were checked on the car. Other fields share
+offsets and scales with the [Jimny ECM data block](https://www.bigjimny.com/mediawiki/index.php/ECU_diagnostic_CAN_addresses#ECM_data_block_(21_00)_layout).
+All-FF fields are treated as unavailable. Other Suzuki layouts need separate
+verification before they can supply gauges.
 Generic OBD over K-line and DoIP is unsupported.

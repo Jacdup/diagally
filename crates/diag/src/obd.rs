@@ -187,7 +187,7 @@ pub(crate) struct Link {
     rate: CanBitRate,
     ecus: &'static [Ecu],
     source: Ecu,
-    swift: bool,
+    dashboard_manufacturer: Option<Manufacturer>,
     profiles: BTreeMap<&'static str, Capabilities>,
     pub supported: Vec<u8>,
 }
@@ -307,7 +307,7 @@ pub(crate) fn discover<A: Adapter + ?Sized>(
         let mut link = Link {
             rate,
             ecus,
-            swift: false,
+            dashboard_manufacturer: None,
             source: source.unwrap_or(ecus[0]),
             profiles,
             supported,
@@ -435,13 +435,12 @@ fn reach<A: Adapter + ?Sized>(
     adapter.connect_can(ecu.request_id, ecu.request_id, ecu.response_id, Some(rate))
 }
 
-// Local identifiers are manufacturer-specific. Only an explicit choice for
-// this connection enables the Swift layout on the engine address.
-const SWIFT_BLOCK: [u8; 2] = [0x21, 0];
+// A local identifier is specific to the manufacturer and the ECU.
+const SUZUKI_BLOCK: [u8; 2] = [0x21, 0];
 
 // Byte positions count from the positive service byte (61). Where a field
 // has standard PID scaling, reuse the existing decoder.
-const SWIFT_STANDARD_SIGNALS: [(u8, usize); 12] = [
+const SUZUKI_STANDARD_SIGNALS: [(u8, usize); 12] = [
     (0x05, 44),  // Coolant temperature
     (0x06, 19),  // Short-term fuel trim
     (0x07, 20),  // Long-term fuel trim
@@ -458,7 +457,7 @@ const SWIFT_STANDARD_SIGNALS: [(u8, usize); 12] = [
 
 // These gauge definitions are only offered by the Swift profile. The generic
 // PID decoder does not use them. F0 and F1 are local dashboard IDs.
-const SWIFT_EXTRA_SIGNALS: [(Pid, usize); 4] = [
+const SUZUKI_EXTRA_SIGNALS: [(Pid, usize); 4] = [
     (pid(0x14, "V", 1, 0.005, 0.0, (0.0, 1.275)), 76),
     (pid(0x15, "V", 1, 0.005, 0.0, (0.0, 1.275)), 77),
     (pid(0xF0, "ms", 2, 0.001, 0.0, (0.0, 20.0)), 25),
@@ -468,45 +467,120 @@ const SWIFT_EXTRA_SIGNALS: [(Pid, usize); 4] = [
 /// Gauge definitions for standard and manufacturer-specific reads.
 pub fn dashboard_pids() -> impl Iterator<Item = &'static Pid> {
     PIDS.iter()
-        .chain(SWIFT_EXTRA_SIGNALS.iter().map(|(pid, _)| pid))
+        .chain(SUZUKI_EXTRA_SIGNALS.iter().map(|(pid, _)| pid))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize, Serialize)]
+pub enum Manufacturer {
+    Suzuki,
+}
+
+impl Manufacturer {
+    fn request(self) -> &'static [u8] {
+        match self {
+            Self::Suzuki => &SUZUKI_BLOCK,
+        }
+    }
+
+    fn values(self, reply: &[u8]) -> Result<BTreeMap<u8, f64>, elm::Error> {
+        match self {
+            Self::Suzuki => suzuki_values(reply),
+        }
+    }
+
+    fn recognizes(self, reply: &[u8], values: &BTreeMap<u8, f64>) -> bool {
+        match self {
+            Self::Suzuki => {
+                // Match unused regions of the verified 146-byte layout, as
+                // well as decoded sensor values. Length and echo alone can
+                // match a different manufacturer's packet.
+                [2..17, 30..36, 52..60, 104..115]
+                    .into_iter()
+                    .all(|range| reply[range].iter().all(|&byte| byte == 0xff))
+                    && [
+                        (0x05, -40.0..=150.0),
+                        (0x0F, -40.0..=150.0),
+                        (0x33, 35.0..=115.0),
+                    ]
+                    .into_iter()
+                    .all(|(id, range)| values.get(&id).is_some_and(|value| range.contains(value)))
+            }
+        }
+    }
 }
 
 impl Link {
-    pub(crate) fn dashboard_ids(&self) -> Vec<u8> {
-        self.supported
-            .iter()
-            .copied()
-            .filter(|&id| self.swift || find(id).is_some())
-            .collect()
-    }
-
-    pub(crate) fn can_try_swift(&self) -> bool {
-        self.rate == CanBitRate::Kbps500
-            && self.source == ELEVEN_BIT[0]
-            && self.supported.is_empty()
+    pub(crate) fn dashboard_manufacturers(&self) -> &'static [Manufacturer] {
+        if self.dashboard_manufacturer.is_none()
+            && self.rate == CanBitRate::Kbps500
+            && !self
+                .supported
+                .iter()
+                .any(|&id| id != FUEL_TYPE && find(id).is_some())
             && self
                 .profiles
-                .get(self.source.request_id)
+                .get(ELEVEN_BIT[0].request_id)
                 .is_some_and(|p| p.supports(KWP_FAULTS[0]))
+        {
+            &[Manufacturer::Suzuki]
+        } else {
+            &[]
+        }
     }
 
-    pub(crate) fn enable_swift<A: Adapter + ?Sized>(
+    pub(crate) fn dashboard_ids<A: Adapter + ?Sized>(
         &mut self,
         adapter: &mut A,
-    ) -> Result<(), elm::Error> {
-        if !self.can_try_swift() {
-            return Err(elm::Error::UnsupportedService);
+        manufacturer: Option<Manufacturer>,
+    ) -> Result<Vec<u8>, elm::Error> {
+        if let Some(manufacturer) = manufacturer {
+            if !self.dashboard_manufacturers().contains(&manufacturer) {
+                return Err(elm::Error::UnsupportedService);
+            }
+            self.detect_dashboard(adapter, manufacturer, true)?;
+        } else {
+            for &candidate in self.dashboard_manufacturers() {
+                self.detect_dashboard(adapter, candidate, false)?;
+                if self.dashboard_manufacturer.is_some() {
+                    break;
+                }
+            }
         }
-        reach(adapter, self.rate, self.source)?;
-        let values = swift_values(&query(adapter, &SWIFT_BLOCK)?)?;
-        self.swift = true;
-        self.supported = values.into_keys().collect();
+        Ok(self
+            .supported
+            .iter()
+            .copied()
+            .filter(|&id| self.dashboard_manufacturer.is_some() || find(id).is_some())
+            .collect())
+    }
+
+    fn detect_dashboard<A: Adapter + ?Sized>(
+        &mut self,
+        adapter: &mut A,
+        manufacturer: Manufacturer,
+        selected: bool,
+    ) -> Result<(), elm::Error> {
+        let engine = ELEVEN_BIT[0];
+        reach(adapter, self.rate, engine)?;
+        let result = query(adapter, manufacturer.request()).and_then(|reply| {
+            let values = manufacturer.values(&reply)?;
+            Ok((reply, values))
+        });
+        match result {
+            Ok((reply, values)) if selected || manufacturer.recognizes(&reply, &values) => {
+                self.dashboard_manufacturer = Some(manufacturer);
+                self.source = engine;
+                self.supported = values.into_keys().collect();
+            }
+            Err(error) if selected || error.requires_reconnect() => return Err(error),
+            _ => {}
+        }
         Ok(())
     }
 }
 
-fn swift_values(reply: &[u8]) -> Result<BTreeMap<u8, f64>, elm::Error> {
-    let invalid = || elm::Error::Invalid("Unexpected Swift live data".into());
+fn suzuki_values(reply: &[u8]) -> Result<BTreeMap<u8, f64>, elm::Error> {
+    let invalid = || elm::Error::Invalid("Unrecognized live data layout".into());
     if reply.len() != 146 || !reply.starts_with(&[0x61, 0]) {
         return Err(invalid());
     }
@@ -516,10 +590,10 @@ fn swift_values(reply: &[u8]) -> Result<BTreeMap<u8, f64>, elm::Error> {
         return Err(invalid());
     }
 
-    let standard = SWIFT_STANDARD_SIGNALS
+    let standard = SUZUKI_STANDARD_SIGNALS
         .iter()
         .map(|&(id, offset)| (find(id).expect("mapped standard PID"), offset));
-    let extra = SWIFT_EXTRA_SIGNALS
+    let extra = SUZUKI_EXTRA_SIGNALS
         .iter()
         .map(|(pid, offset)| (pid, *offset));
     Ok(standard
@@ -542,8 +616,8 @@ pub(crate) fn read<A: Adapter + ?Sized>(
         return Err(elm::Error::UnsupportedService);
     }
     reach(adapter, link.rate, link.source)?;
-    if link.swift {
-        let mut values = swift_values(&query(adapter, &SWIFT_BLOCK)?)?;
+    if let Some(manufacturer) = link.dashboard_manufacturer {
+        let mut values = manufacturer.values(&query(adapter, manufacturer.request())?)?;
         values.retain(|id, _| pids.contains(id));
         return Ok(values);
     }
@@ -1183,7 +1257,7 @@ mod tests {
     fn link(supported: &[u8]) -> Link {
         Link {
             rate: ENGINE.0,
-            swift: false,
+            dashboard_manufacturer: None,
             source: ELEVEN_BIT[0],
             ecus: &ELEVEN_BIT,
             profiles: BTreeMap::from([(
@@ -1370,31 +1444,64 @@ mod tests {
         assert!(session.obd_read(&[13]).unwrap().1.is_none());
     }
 
-    #[test]
-    fn swift_profile_is_explicit_and_scoped_to_one_connection() {
+    fn suzuki_dashboard_block() -> [u8; 146] {
         let mut block = [0xff; 146];
         block[..2].copy_from_slice(&[0x61, 0]);
         block[37..39].copy_from_slice(&6000u16.to_be_bytes());
-        block[42] = 32;
+        block[42..47].copy_from_slice(&[32, 35, 118, 65, 96]);
         block[99..101].copy_from_slice(&13250u16.to_be_bytes());
-        let reply: &'static str = hex::upper(&block).leak();
-        let car = || Car::on(ENGINE, &[("1800FF00", "5800"), ("2100", reply)]);
-        let mut session = crate::session::Session::new(car());
-        let generation = session.generation();
+        block
+    }
+
+    #[test]
+    fn recognizes_suzuki_layout_automatically_after_fault_discovery() {
+        let reply: &'static str = hex::upper(&suzuki_dashboard_block()).leak();
+        let car = Car::on(ENGINE, &[("1800FF00", "5800"), ("2100", reply)]);
+        let mut session = crate::session::Session::new(car);
         session.obd_faults().unwrap();
-        assert!(session.can_try_swift());
-        assert!(session.obd_pids().unwrap().is_empty());
-        session.enable_swift(generation).unwrap();
-        assert_eq!(session.obd_pids().unwrap(), [12, 13, 66]);
+        assert_eq!(session.obd_pids().unwrap(), [5, 11, 12, 13, 15, 51, 66]);
+        assert!(session.dashboard_manufacturers().is_empty());
         assert_eq!(
             session.obd_read(&[12, 13, 66]).unwrap().0,
             BTreeMap::from([(12, 1500.), (13, 32.), (66, 13.25)])
         );
         assert!(session.obd_faults().unwrap().targets.is_empty());
+    }
+
+    #[test]
+    fn selects_the_manufacturer_when_a_layout_is_ambiguous() {
+        let mut block = suzuki_dashboard_block();
+        block[2] = 0;
+        let reply: &'static str = hex::upper(&block).leak();
+        let car = || Car::on(ENGINE, &[("1800FF00", "5800"), ("2100", reply)]);
+        let mut session = crate::session::Session::new(car());
+        let generation = session.generation();
+        assert!(session.obd_pids().unwrap().is_empty());
+        assert_eq!(session.dashboard_manufacturers(), [Manufacturer::Suzuki]);
+        assert_eq!(
+            session
+                .select_dashboard_manufacturer(generation, Manufacturer::Suzuki)
+                .unwrap(),
+            [5, 11, 12, 13, 15, 51, 66]
+        );
         session.replace_adapter(car()).unwrap();
         assert!(session.obd_pids().unwrap().is_empty());
-        assert!(session.enable_swift(generation).is_err());
+        assert!(
+            session
+                .select_dashboard_manufacturer(generation, Manufacturer::Suzuki)
+                .is_err()
+        );
         assert!(session.obd_read(&[12]).is_err());
+    }
+
+    #[test]
+    fn propagates_a_lost_connection_during_automatic_dashboard_detection() {
+        let mut session =
+            crate::session::Session::new(Car::on(ENGINE, &[("1800FF00", "5800"), ("2100", "?")]));
+        assert!(matches!(
+            session.obd_pids(),
+            Err(crate::session::Error::Adapter(elm::Error::Configuration(_)))
+        ));
     }
 
     #[test]
@@ -1402,9 +1509,10 @@ mod tests {
         let mut car = Car::on(ENGINE, &[("0100", "410000100800")]);
         // The standard bitmap has engine speed and PID 15, whose generic
         // response would be a different layout from the Swift voltage field.
-        let link = connect(&mut car, None).unwrap();
+        let mut link = connect(&mut car, None).unwrap();
         assert_eq!(link.supported, [0x0c, 0x15]);
-        assert_eq!(link.dashboard_ids(), [0x0c]);
+        assert_eq!(link.dashboard_ids(&mut car, None).unwrap(), [0x0c]);
+        assert!(!car.log.iter().any(|r| r == "2100"));
     }
 
     #[test]
@@ -1449,7 +1557,7 @@ mod tests {
             (0xf0, 2.75),
             (0xf1, 12.5),
         ];
-        let values = swift_values(&block).unwrap();
+        let values = suzuki_values(&block).unwrap();
         assert_eq!(values.len(), expected.len());
         for (id, value) in expected {
             assert!((values[&id] - value).abs() < 1e-9, "PID {id:02X}");
@@ -1457,7 +1565,7 @@ mod tests {
 
         block[25..27].fill(0xff);
         block[44] = 0xff;
-        let values = swift_values(&block).unwrap();
+        let values = suzuki_values(&block).unwrap();
         assert!(!values.contains_key(&0xf0));
         assert!(!values.contains_key(&0x05));
         assert_eq!(values[&0x0c], 2000.);
@@ -1467,16 +1575,19 @@ mod tests {
     fn refuses_wrong_swift_layout_and_out_of_range_values() {
         let mut block = [0xff; 146];
         block[..2].copy_from_slice(&[0x61, 0]);
-        assert!(swift_values(&block).is_err());
+        assert!(suzuki_values(&block).is_err());
         block[37..39].fill(0);
         block[99..101].copy_from_slice(&12000u16.to_be_bytes());
-        assert_eq!(swift_values(&block).unwrap()[&12], 0.);
-        assert!(swift_values(&block[..145]).is_err());
+        assert_eq!(suzuki_values(&block).unwrap()[&12], 0.);
+        assert!(suzuki_values(&block[..145]).is_err());
         block[1] = 1;
-        assert!(swift_values(&block).is_err());
+        assert!(suzuki_values(&block).is_err());
         let mut car = Car::on(ENGINE, &[("0100", "410000180000"), ("1800FF00", "5800")]);
         let mut link = connect(&mut car, None).unwrap();
-        assert!(link.enable_swift(&mut car).is_err());
+        assert!(
+            link.dashboard_ids(&mut car, Some(Manufacturer::Suzuki))
+                .is_err()
+        );
         assert!(!car.log.iter().any(|r| r == "2100"));
     }
 

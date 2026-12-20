@@ -229,8 +229,10 @@ const en = {
   dashboards: {
     finding: "Looking for the engine…",
     none: "The engine reports none of these values.",
-    swiftHint: "For a 2024 Suzuki Swift, try Suzuki live data for this connection.",
-    swift: "Use Swift gauges",
+    manufacturer: "Vehicle manufacturer",
+    chooseManufacturer: "Select manufacturer",
+    manufacturers: { Suzuki: "Suzuki" },
+    loadGauges: "Load gauges",
     add: "Add",
     style: "Display style",
     styles: { instruments: "Instruments", digital: "Digital" },
