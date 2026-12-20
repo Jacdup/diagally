@@ -927,11 +927,15 @@ impl<T: Transport> Elm<T> {
         outcome
     }
 
+    pub(crate) fn uses_short_probe(&self) -> bool {
+        self.stn.is_none()
+    }
+
     /// A plain ELM waits up to a second per silent address. Allow 128 ms for
     /// discovery, then restore normal timing before any other operation.
     pub(crate) fn probe_can(&mut self, request: &[u8]) -> Result<Vec<u8>, Error> {
         self.ensure_sync()?;
-        let quick = !self.answered && self.stn.is_none();
+        let quick = !self.answered && self.uses_short_probe();
         if quick {
             self.configure(command::PROBE_REPLY_TIMEOUT)?;
         }
@@ -1613,6 +1617,56 @@ mod tests {
             adapter.connect_can("745", "765", None).unwrap();
             adapter.transport.assert_finished();
         }
+    }
+
+    #[test]
+    fn replays_a_normal_timing_discovery_after_short_probes_time_out() {
+        let setup = |tx: &str, rx: &str| {
+            let extended = tx.len() == 8;
+            let mut script = Vec::new();
+            for (cmd, reply) in can_setup(if extended { "AT SP 7" } else { "AT SP 6" }) {
+                if extended && cmd == "AT SH 745\r" {
+                    script.push(ok(&format!("AT CP {}", &tx[..2])));
+                    script.push(ok(&format!("AT SH {}", &tx[2..])));
+                } else {
+                    script.push((
+                        cmd.replace("745", tx).replace("765", rx),
+                        reply.replace("745", tx).replace("765", rx),
+                    ));
+                }
+            }
+            script
+        };
+        let mut script = Vec::new();
+        for n in 0..10 {
+            let (tx, rx) = match n {
+                8 => ("18DA10F1".to_owned(), "18DAF110".to_owned()),
+                9 => ("18DA18F1".to_owned(), "18DAF118".to_owned()),
+                _ => (format!("{:X}", 0x7e0 + n), format!("{:X}", 0x7e8 + n)),
+            };
+            script.extend(setup(&tx, &rx));
+            for request in ["020100", "0322F400", "041800FF00"] {
+                script.extend([ok("AT ST 20"), says(request, &["NO DATA"]), ok("AT ST FF")]);
+            }
+        }
+        for n in 0..8 {
+            script.extend(setup(
+                &format!("{:X}", 0x7e0 + n),
+                &format!("{:X}", 0x7e8 + n),
+            ));
+            script.push(says(
+                "020100",
+                &[if n == 0 { "06410000180000" } else { "NO DATA" }],
+            ));
+            script.push(says("0322F400", &["NO DATA"]));
+            if n != 0 {
+                script.push(says("041800FF00", &["NO DATA"]));
+            }
+        }
+        let mut adapter = elm(script, Bus::None);
+        let link = crate::obd::connect(&mut adapter, Some(CanBitRate::Kbps500)).unwrap();
+        assert_eq!(link.supported, [0x0c, 0x0d]);
+        adapter.transport.assert_finished();
     }
 
     #[test]

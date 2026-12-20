@@ -219,7 +219,9 @@ confirmations and the previous sample time.
 
 Discovery checks the first service 01 and UDS F4 bitmaps before following
 either bitmap chain. On plain ELM327s, silent CAN probes use a 128 ms timeout.
-Once the ECU answers, subsequent requests use normal adapter timing.
+Once the ECU answers, subsequent requests use normal adapter timing. If the
+short discovery pass finds no usable protocol, one pass with normal timing
+checks for slower responders before discovery reports failure.
 
 If an address format only yields fault responders, discovery also checks the
 other format at the confirmed bitrate for dashboard values. Fault reports

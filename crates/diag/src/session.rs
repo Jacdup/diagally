@@ -55,6 +55,11 @@ pub trait Adapter {
     }
     fn confirm_obd_rate(&mut self, _rate: CanBitRate) {}
 
+    /// Whether discovery probes use a shorter timeout than regular requests.
+    fn short_obd_probe(&self) -> bool {
+        false
+    }
+
     /// A read-only discovery request on a CAN address that may be silent.
     fn probe_obd(&mut self, request: &[u8]) -> Result<Vec<u8>, elm::Error> {
         self.request(request)
@@ -145,6 +150,9 @@ impl<T: Transport> Adapter for Elm<T> {
         result
     }
 
+    fn short_obd_probe(&self) -> bool {
+        self.uses_short_probe()
+    }
     fn probe_obd(&mut self, request: &[u8]) -> Result<Vec<u8>, elm::Error> {
         self.probe_can(request)
     }
@@ -180,6 +188,9 @@ impl<A: Adapter + ?Sized> Adapter for Box<A> {
         (**self).confirm_obd_rate(rate)
     }
 
+    fn short_obd_probe(&self) -> bool {
+        (**self).short_obd_probe()
+    }
     fn probe_obd(&mut self, request: &[u8]) -> Result<Vec<u8>, elm::Error> {
         (**self).probe_obd(request)
     }
