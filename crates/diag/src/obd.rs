@@ -223,14 +223,15 @@ pub(crate) fn discover<A: Adapter + ?Sized>(
             reach(adapter, rate, ecu)?;
             let mut profile = Capabilities::default();
             let mut responded = false;
+            let mut bitmaps = Vec::new();
             for uds in [false, true] {
                 let service = if uds { READ_DATA } else { CURRENT_DATA };
-                match supported(adapter, uds) {
-                    Ok(ids) => {
+                match support_bitmap(adapter, uds, 0) {
+                    Ok(bits) => {
                         profile.services.insert(service, Availability::Available);
                         responded = true;
                         adapter.confirm_obd_rate(rate);
-                        profile.pids[usize::from(uds)] = ids;
+                        bitmaps.push((uds, bits));
                     }
                     Err(elm::Error::Adapter(note))
                         if note == "CAN ERROR" && !responded && profiles.is_empty() =>
@@ -253,10 +254,13 @@ pub(crate) fn discover<A: Adapter + ?Sized>(
             if rejected == Some(rate) {
                 break;
             }
-            let ids: Vec<_> = profile.pids.iter().flatten().copied().collect();
             if !responded {
                 continue;
             }
+            for (uds, first) in bitmaps {
+                profile.pids[usize::from(uds)] = supported(adapter, uds, first)?;
+            }
+            let ids: Vec<_> = profile.pids.iter().flatten().copied().collect();
             let score = ids.iter().filter(|id| find(**id).is_some()).count()
                 + usize::from(ids.contains(&0x0c)) * 100
                 + usize::from(ids.contains(&MONITOR_STATUS));
@@ -321,24 +325,27 @@ pub(crate) fn discover<A: Adapter + ?Sized>(
     ))
 }
 
-fn supported<A: Adapter + ?Sized>(adapter: &mut A, uds: bool) -> Result<Vec<u8>, elm::Error> {
+fn supported<A: Adapter + ?Sized>(
+    adapter: &mut A,
+    uds: bool,
+    mut bits: u32,
+) -> Result<Vec<u8>, elm::Error> {
     let mut supported = Vec::new();
     for block in (0..=0xE0u8).step_by(0x20) {
-        let bits = match support_bitmap(adapter, uds, block) {
-            Ok(bits) => bits,
-            Err(e) if e.requires_reconnect() => return Err(e),
-            // Some engines flag a next block, then leave it unanswered: keep what they said.
-            Err(_) if block > 0 => break,
-            Err(e) => return Err(e),
-        };
         supported.extend(
             (1..=32u8)
                 .filter(|i| bits & (1 << (32 - i)) != 0)
                 .filter_map(|i| block.checked_add(i)),
         );
-        if bits & 1 == 0 {
+        if bits & 1 == 0 || block == 0xe0 {
             break;
         }
+        bits = match support_bitmap(adapter, uds, block + 0x20) {
+            Ok(next) => next,
+            Err(error) if error.requires_reconnect() => return Err(error),
+            // Some ECUs advertise another bitmap and leave it unanswered.
+            Err(_) => break,
+        };
     }
     Ok(supported)
 }
@@ -357,7 +364,13 @@ fn support_bitmap<A: Adapter + ?Sized>(
 
 /// What the connected ECU answers for `pid`, without the echo of the request.
 fn query<A: Adapter + ?Sized>(adapter: &mut A, request: &[u8]) -> Result<Vec<u8>, elm::Error> {
-    let reply = adapter.request(request)?;
+    let reply = match request {
+        [CURRENT_DATA, 0]
+        | [READ_DATA, PID_IDENTIFIER, 0]
+        | [STORED | PENDING | PERMANENT]
+        | [0x19, 2, 0x0c] => adapter.probe_obd(request)?,
+        _ => adapter.request(request)?,
+    };
     match reply.as_slice() {
         [0x7f, sid, 0x11 | 0x12 | 0x31] if *sid == request[0] => {
             Err(elm::Error::UnsupportedService)
@@ -969,6 +982,24 @@ mod tests {
             [0],
             "clamped to what fits"
         );
+    }
+
+    #[test]
+    fn probes_both_protocols_before_following_the_first_bitmap() {
+        let mut car = Car::on(
+            ENGINE,
+            &[
+                ("0100", "410000180001"),
+                ("0120", "412000000000"),
+                ("22F400", "62F40080000000"),
+            ],
+        );
+        let link = connect(&mut car, None).unwrap();
+        assert_eq!(
+            &car.log[..4],
+            ["can 7E0 Some(Kbps500)", "0100", "22F400", "0120"]
+        );
+        assert_eq!(link.supported, [1, 12, 13, 32]);
     }
 
     #[test]

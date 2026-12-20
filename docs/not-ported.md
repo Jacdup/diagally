@@ -214,6 +214,10 @@ responder's PID and service capabilities. Commands hold the session exclusively.
 Reopening the adapter starts a new discovery generation and invalidates clear
 confirmations and the previous sample time.
 
+Discovery checks the first service 01 and UDS F4 bitmaps before following
+either bitmap chain. On plain ELM327s, silent CAN probes use a 128 ms timeout.
+Once the ECU answers, subsequent requests use normal adapter timing.
+
 Functional CAN requests with multiple source IDs are still unsupported. Discovery
 uses physical requests to 7E0-7E7 or 18DA10F1 and 18DA18F1. A PID source with
 engine speed is preferred. Faults can come from other addresses. Service 01 and

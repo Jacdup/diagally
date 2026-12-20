@@ -863,6 +863,22 @@ impl<T: Transport> Elm<T> {
         outcome
     }
 
+    /// A plain ELM waits up to a second per silent address. Allow 128 ms for
+    /// discovery, then restore normal timing before any other operation.
+    pub(crate) fn probe_can(&mut self, request: &[u8]) -> Result<Vec<u8>, Error> {
+        self.ensure_sync()?;
+        let quick = !self.answered && self.stn.is_none();
+        if quick {
+            self.configure("AT ST 20")?;
+        }
+        let reply = self.request(request);
+        self.ensure_sync()?;
+        if quick && self.bus != Bus::None {
+            self.configure("AT ST FF")?;
+        }
+        reply
+    }
+
     fn mark(&mut self, what: &str) {
         if let Some(log) = &mut self.log {
             log.mark(what);
@@ -1496,15 +1512,25 @@ mod tests {
             };
             if !edit_first {
                 script.extend(setup("AT SP 6", 0));
+                script.push(ok("AT ST 20"));
                 script.push(says("020100", &["CAN ERROR"]));
+                script.push(ok("AT ST FF"));
             }
             for n in 0..8 {
                 script.extend(setup("AT SP 8", n));
+                script.push(ok("AT ST 20"));
                 script.push(says(
                     "020100",
                     &[if n == 0 { "06410000180000" } else { "NO DATA" }],
                 ));
+                script.push(ok("AT ST FF"));
+                if n != 0 {
+                    script.push(ok("AT ST 20"));
+                }
                 script.push(says("0322F400", &["NO DATA"]));
+                if n != 0 {
+                    script.push(ok("AT ST FF"));
+                }
             }
             script.extend(can_setup("AT SP 8"));
             let mut adapter = elm(script, at_the_cars_speed());
