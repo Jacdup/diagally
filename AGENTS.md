@@ -27,6 +27,8 @@ derivative of ddt4all.
   comparisons with ddt4all. All of it lives in `app/src/strings.ts`. The interface stays
   minimal: few buttons, no clutter.
 - **Git.**
+  - Work in `C:/DEV/diagally` by default. Create a separate Git worktree only when
+    the owner explicitly asks for one.
   - Branch from `origin/main` after `git fetch`, not from a local branch: other agents
     commit locally without pushing.
   - Make atomic commits with an imperative, sentence-case subject and no prefix (for
