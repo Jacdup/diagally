@@ -61,22 +61,43 @@ pub struct AutoIdent {
 }
 
 impl AutoIdent {
-    /// Same diagnostic version, and the reported supplier, software and version
-    /// start with this one's.
-    pub fn matches(&self, reported: &AutoIdent) -> bool {
-        let starts_with = |reported: &str, known: &str| reported.trim().starts_with(known.trim());
+    fn same_diagnostic_version(&self, reported: &Self) -> bool {
         hex_number(&self.diagnostic_version).is_some()
             && hex_number(&self.diagnostic_version) == hex_number(&reported.diagnostic_version)
-            && starts_with(&reported.supplier_code, &self.supplier_code)
-            && starts_with(&reported.soft_version, &self.soft_version)
-            && starts_with(&reported.version, &self.version)
     }
 
-    /// Same supplier and software, any version.
-    pub fn matches_approximately(&self, reported: &AutoIdent) -> bool {
-        !self.diagnostic_version.is_empty()
-            && self.supplier_code.trim() == reported.supplier_code.trim()
-            && self.soft_version.trim() == reported.soft_version.trim()
+    fn matches_case(&self, reported: &Self, fold: bool, approximate: bool) -> bool {
+        let compare = |actual: &str, expected: &str| {
+            let (actual, expected) = (actual.trim(), expected.trim());
+            let matches = |a: &str, b: &str| {
+                if approximate {
+                    a == b
+                } else {
+                    a.starts_with(b)
+                }
+            };
+            matches(actual, expected)
+                || (fold && matches(&actual.to_lowercase(), &expected.to_lowercase()))
+        };
+        fn supplier(id: &AutoIdent, approximate: bool) -> &str {
+            if approximate {
+                id.supplier_code.trim_end_matches('\u{ff}')
+            } else {
+                &id.supplier_code
+            }
+        }
+        self.same_diagnostic_version(reported)
+            && compare(supplier(reported, approximate), supplier(self, approximate))
+            && compare(&reported.soft_version, &self.soft_version)
+            && (approximate || compare(&reported.version, &self.version))
+    }
+
+    pub fn matches(&self, reported: &Self) -> bool {
+        self.matches_case(reported, false, false)
+    }
+
+    pub fn matches_approximately(&self, reported: &Self) -> bool {
+        self.matches_case(reported, false, true)
     }
 
     /// How many of supplier, software and diagnostic version the reported
@@ -385,12 +406,14 @@ impl<R> Database<R> {
         let exact = known()
             .filter(|&(_, ecu, known)| {
                 let on_bus = match ecu.protocol {
-                    Protocol::Can | Protocol::Kwp2000 => ecu.protocol == bus,
-                    Protocol::Iso8 | Protocol::Doip | Protocol::Other => true,
+                    Protocol::Can => matches!(bus, Protocol::Can | Protocol::Doip),
+                    Protocol::Kwp2000 => ecu.protocol == bus,
+                    Protocol::Doip => true,
+                    Protocol::Iso8 | Protocol::Other => bus != Protocol::Doip,
                 };
-                on_bus && known.matches(ident)
+                on_bus && known.matches_case(ident, true, false)
             })
-            .min_by_key(|&(_, ecu, _)| elsewhere(ecu));
+            .min_by_key(|&(_, ecu, known)| (elsewhere(ecu), !known.matches(ident)));
         if let Some((href, ..)) = exact {
             return Some((href, Match::Exact));
         }
@@ -399,14 +422,16 @@ impl<R> Database<R> {
             .filter(|&(_, ecu, known)| {
                 let on_bus = match ecu.protocol {
                     Protocol::Kwp2000 | Protocol::Iso8 => bus == Protocol::Kwp2000,
-                    Protocol::Can | Protocol::Other => bus == Protocol::Can,
-                    Protocol::Doip => matches!(bus, Protocol::Can | Protocol::Doip),
+                    Protocol::Other => bus == Protocol::Can,
+                    Protocol::Can | Protocol::Doip => matches!(bus, Protocol::Can | Protocol::Doip),
                 };
-                on_bus && known.matches_approximately(ident)
+                on_bus
+                    && (bus == Protocol::Doip || !elsewhere(ecu))
+                    && known.matches_case(ident, true, true)
             })
-            .filter_map(|(href, ecu, known)| {
+            .filter_map(|(href, _, known)| {
                 let distance = hex_number(&known.version)?.abs_diff(version);
-                Some((href, (elsewhere(ecu), distance)))
+                Some((href, (!known.matches_approximately(ident), distance)))
             })
             .min_by_key(|&(_, rank)| rank)
             .map(|(href, _)| (href, Match::Closest))
@@ -699,11 +724,51 @@ mod tests {
         assert_eq!(closest("0104"), Some(("UCH_X84_V2.json", Match::Closest)));
         assert_eq!(closest("0103"), Some(("UCH_X84.json", Match::Closest)));
         assert_eq!(closest("XYZ"), None);
-        // An exact match needs the diagnostic version too; the fallback ignores it.
+        // A different diagnostic version cannot establish a close match.
         let other_diag = ident("0D", "SUPPLIER A", "0812", "0102");
+        assert_eq!(db.identify(Protocol::Can, "26", &other_diag), None);
+        let padded = ident("0C", "supplier a\u{ff}", "0812", "0104");
         assert_eq!(
-            db.identify(Protocol::Can, "26", &other_diag),
-            Some(("UCH_X84.json", Match::Closest))
+            db.identify(Protocol::Can, "26", &padded),
+            Some(("UCH_X84_V2.json", Match::Closest))
+        );
+        assert_eq!(
+            db.identify(Protocol::Doip, "A1", &padded),
+            Some(("UCH_X84_V2.json", Match::Closest))
+        );
+    }
+
+    #[test]
+    fn prefers_matching_case_before_folding() {
+        let mut db = database();
+        db.ecus.get_mut("UCH_X84_V2.json").unwrap().autoidents[0] =
+            ident("0C", "supplier a", "0812", "0102");
+        for (supplier, expected) in [
+            ("supplier a", "UCH_X84_V2.json"),
+            ("Supplier A", "UCH_X84.json"),
+        ] {
+            assert_eq!(
+                db.identify(Protocol::Can, "26", &ident("0C", supplier, "0812", "0102")),
+                Some((expected, Match::Exact))
+            );
+        }
+    }
+
+    #[test]
+    fn prefers_the_responding_address_before_matching_case() {
+        let mut db = database();
+        let elsewhere = db.ecus.get_mut("UCH_X84_V2.json").unwrap();
+        elsewhere.address = "27".into();
+        elsewhere.autoidents[0] = ident("0C", "supplier a", "0812", "0102");
+        let reported = ident("0C", "supplier a", "0812", "0102");
+        assert_eq!(
+            db.identify(Protocol::Can, "26", &reported),
+            Some(("UCH_X84.json", Match::Exact))
+        );
+        // An Ethernet logical address may have no matching database entry.
+        assert_eq!(
+            db.identify(Protocol::Doip, "A1", &reported),
+            Some(("UCH_X84_V2.json", Match::Exact))
         );
     }
 
@@ -759,10 +824,7 @@ mod tests {
             db.identify(Protocol::Can, "64", &reported("0105")),
             Some(("RIGHT.json", Match::Closest))
         );
-        assert_eq!(
-            db.identify(Protocol::Can, "65", &reported("0105")),
-            Some(("LEFT_NEAR.json", Match::Closest))
-        );
+        assert_eq!(db.identify(Protocol::Can, "65", &reported("0105")), None);
     }
 
     #[test]

@@ -41,6 +41,8 @@ pub struct Obd {
     pub baudrate: u32,
     /// KWP2000: fast init rather than 5-baud init.
     pub fastinit: bool,
+    #[serde(rename = "slowInit", alias = "slowinit")]
+    pub slow_init: Option<String>,
     /// Diagnostic address in hex, e.g. "26".
     #[serde(rename = "funcaddr")]
     pub address: String,
@@ -57,6 +59,7 @@ impl Default for Obd {
             recv_id: "00".into(),
             baudrate: 0,
             fastinit: false,
+            slow_init: None,
             address: "00".into(),
             group: String::new(),
         }

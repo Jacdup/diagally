@@ -13,6 +13,8 @@ pub struct Addressing {
     pub projects: BTreeMap<String, String>,
     /// Diagnostic address -> (short name, long name), e.g. "26" -> ("UCH", "Body Control Module").
     pub names: BTreeMap<String, (String, String)>,
+    profiles: Vec<BTreeMap<String, Option<(String, String)>>>,
+    vehicles: BTreeMap<String, usize>,
     dnat: BTreeMap<String, String>,
     snat: BTreeMap<String, String>,
     dnat_ext: BTreeMap<String, String>,
@@ -26,6 +28,17 @@ impl Addressing {
             serde_json::from_str(include_str!("../../data/addressing.json"))
                 .expect("built-in addressing.json is valid")
         })
+    }
+
+    /// Scan with the ID width selected for this vehicle by projects.json.
+    pub fn scan_ids(&self, project: Option<&str>, address: &str) -> Option<(&str, &str)> {
+        if let Some(profile) = project.and_then(|p| self.vehicles.get(&p.to_ascii_uppercase()))
+            && let Some(pair) = self.profiles[*profile].get(&address.to_ascii_uppercase())
+        {
+            return pair.as_ref().map(|(tx, rx)| (tx.as_str(), rx.as_str()));
+        }
+        self.can_ids(address, false)
+            .or_else(|| self.can_ids(address, true))
     }
 
     /// CAN (request, response) IDs for a diagnostic address: 11-bit, or 29-bit
@@ -51,6 +64,17 @@ mod tests {
         assert_eq!(tables.can_ids("01", false), Some(("740", "760")));
         assert_eq!(tables.can_ids("01", true), Some(("18DA2DF1", "18DAF12D")));
         assert_eq!(tables.can_ids("zz", false), None);
+        assert_eq!(tables.scan_ids(Some("X84"), "2D"), Some(("740", "760")));
+        assert_eq!(
+            tables.scan_ids(Some("PZ1A"), "2D"),
+            Some(("18DA2DF1", "18DAF12D"))
+        );
+        assert_eq!(
+            tables.scan_ids(Some("PZ1A"), "D5"),
+            Some(("18DAE5F1", "18DAF1E5"))
+        );
+        assert_eq!(tables.scan_ids(Some("X84"), "D5"), None);
+        assert_eq!(tables.scan_ids(None, "D2"), Some(("18DAD2F1", "18DAF1D2")));
     }
 
     #[test]

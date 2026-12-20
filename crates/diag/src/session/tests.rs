@@ -151,6 +151,7 @@ fn vehicle() -> Fake {
 fn found(address: &str, bus: Protocol, href: &str, ident: [&str; 4]) -> Found {
     let [diagnostic_version, supplier_code, soft_version, version] = ident.map(String::from);
     Found {
+        can_route: None,
         address: address.into(),
         bus,
         ident: AutoIdent {
@@ -176,6 +177,47 @@ fn scan_stops_on_failed_adapter_setup() {
 }
 
 #[test]
+fn closes_uds_and_tries_legacy_identification_after_a_refusal() {
+    let mut session = Session::new(Fake::default().answers(
+        "745",
+        &[
+            ("1003", "5003"),
+            ("22F1A0", "7F2231"),
+            ("1001", "5001"),
+            ("10C0", "50C0"),
+            ("2180", "618001414243440102030405060708"),
+            ("1081", "5081"),
+        ],
+    ));
+    let (ident, _) = session.identify_on_can("26", Some("X84")).unwrap().unwrap();
+    assert_eq!(ident.supplier_code, "ABCD");
+    assert_eq!(
+        session.adapter.log[1..],
+        ["1003", "22F1A0", "1001", "10C0", "2180", "1081"]
+    );
+}
+
+#[test]
+fn preserves_supplier_bytes_and_strips_version_padding() {
+    let mut session = Session::new(Fake::default().answers(
+        "745",
+        &[
+            ("22F1A0", "62F1A008"),
+            ("22F18A", "62F18A41DEFF"),
+            ("22F194", "62F1945300"),
+            ("22F195", "62F19556312000FF"),
+        ],
+    ));
+    session
+        .adapter
+        .connect_can("26", "745", "765", None)
+        .unwrap();
+    let ident = session.read_uds_ident().unwrap().unwrap();
+    assert_eq!(ident.supplier_code, "A\u{de}\u{ff}");
+    assert_eq!(ident.version, "V1");
+}
+
+#[test]
 fn scans_a_vehicle_like_ddt4all() {
     let mut session = Session::new(vehicle());
     let mut progress = Vec::new();
@@ -187,18 +229,30 @@ fn scans_a_vehicle_like_ddt4all() {
     assert_eq!(
         ecus,
         [
-            found(
-                "04",
-                Protocol::Can,
-                "EPS.json",
-                ["4", "TRW ", "0101", "0203"]
-            ),
-            found(
-                "26",
-                Protocol::Can,
-                "UCH.json",
-                ["8", "CONTINENTAL ", "1426", "1000    "]
-            ),
+            Found {
+                can_route: Some(CanRoute {
+                    tx: "742".into(),
+                    rx: "762".into()
+                }),
+                ..found(
+                    "04",
+                    Protocol::Can,
+                    "EPS.json",
+                    ["4", "TRW ", "0101", "0203"]
+                )
+            },
+            Found {
+                can_route: Some(CanRoute {
+                    tx: "745".into(),
+                    rx: "765".into()
+                }),
+                ..found(
+                    "26",
+                    Protocol::Can,
+                    "UCH.json",
+                    ["8", "CONTINENTAL ", "1426", "1000"]
+                )
+            },
             found(
                 "7A",
                 Protocol::Kwp2000,
@@ -365,6 +419,7 @@ fn unidentified() -> (Session<Fake>, Vec<Found>) {
         ],
     );
     let unknown = Found {
+        can_route: None,
         address: "26".into(),
         bus: Protocol::Can,
         ident: AutoIdent::default(),
@@ -508,6 +563,73 @@ const UCH: &str = r#"{
         "DTCDeviceIdentifier": {"bitscount": 16, "bytescount": 2, "lists": {"36882": "Battery voltage"}}
     }
 }"#;
+
+#[test]
+fn opens_and_reconnects_to_a_scanned_ecu_on_its_project_route() {
+    let db = archive(&[(
+        "db.json",
+        r#"{
+        "BODY.json": {"ecuname": "Body", "group": "Body", "protocol": "CAN", "address": "2D",
+            "projects": ["PZ1A"], "autoidents": [{"diagnostic_version": "8",
+            "supplier_code": "BODY", "soft_version": "1426", "version": "1000"}]}
+    }"#,
+    )]);
+    let adapter = Fake::default().answers(
+        "18DA2DF1",
+        &[
+            ("1003", "5003"),
+            ("22F1A0", "62F1A008"),
+            ("22F18A", "62F18A424F4459"),
+            ("22F194", "62F19431343236"),
+            ("22F195", "62F19531303030"),
+            ("1001", "5001"),
+            ("2101", "61015002"),
+        ],
+    );
+    let mut session = Session::new(adapter);
+    let scanned = session.scan(&db, Some("PZ1A"), |_, _, _| {}).unwrap();
+    let [found] = scanned.as_slice() else {
+        panic!("expected one ECU");
+    };
+    assert_eq!(found.definition, Some(("BODY.json".into(), Match::Exact)));
+    let saved = serde_json::to_string(found).unwrap();
+    let found: Found = serde_json::from_str(&saved).unwrap();
+
+    let mut file = EcuFile::from_json(UCH.as_bytes()).unwrap();
+    file.obd.address = "2D".into();
+    file.obd.send_id = "740".into();
+    file.obd.recv_id = "760".into();
+    session.adapter.log.clear();
+    session.open_found(file.clone(), &found).unwrap();
+    assert_eq!(
+        session.send_command(&[0x21, 1]).unwrap(),
+        [0x61, 1, 0x50, 2]
+    );
+    session
+        .run_on_adapter(|adapter| adapter.connect_can("26", "745", "765", None))
+        .unwrap();
+    assert_eq!(
+        session.send_command(&[0x21, 1]).unwrap(),
+        [0x61, 1, 0x50, 2]
+    );
+    session.open(file).unwrap();
+    let routes: Vec<_> = session
+        .adapter
+        .log
+        .iter()
+        .filter(|s| s.starts_with("can "))
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        routes,
+        [
+            "can 18DA2DF1 18DAF12D None",
+            "can 745 765 None",
+            "can 18DA2DF1 18DAF12D None",
+            "can 740 760 None",
+        ]
+    );
+}
 
 const SCREEN: &str = r#"{"screens": {"Main": {
     "presend": [{"Delay": "0", "RequestName": "ReadCounter"}],
@@ -697,6 +819,21 @@ fn replacement_requires_an_explicit_reopen_before_any_command() {
 }
 
 #[test]
+fn permits_only_short_iso8_reads_without_expert_mode() {
+    let mut session = opened();
+    assert!(session.send_command(&[0x33, 0x50]).is_err());
+    session.ecu.as_mut().unwrap().file.obd.protocol = Protocol::Iso8;
+    session.adapter = Fake::default().answers("7A", &[("3350", "735001")]);
+    session.ecu.as_mut().unwrap().file.obd.address = "7A".into();
+    session.forget_target();
+    assert_eq!(
+        session.send_command(&[0x33, 0x50]).unwrap(),
+        [0x73, 0x50, 1]
+    );
+    assert!(session.send_command(&[0x33, 0x50, 1]).is_err());
+}
+
+#[test]
 fn sends_commands_typed_by_the_user() {
     let mut session = opened();
     assert_eq!(
@@ -878,6 +1015,7 @@ fn iso9141_ecus_have_no_session() {
 #[test]
 fn found_ecus_read_back_as_saved() {
     let found = Found {
+        can_route: None,
         address: "7A".into(),
         bus: Protocol::Kwp2000,
         ident: AutoIdent {

@@ -2,9 +2,8 @@
 
     python -I tools/gen_addressing.py <path-to-ddt4all-checkout>
 
-projects.json repeats the same address tables for each of its ~185 vehicle
-projects; diagally keeps one copy plus the vehicle names. DoIP tables are
-left out until diagally supports DoIP.
+Keep the default tables and share identical sets of vehicle overrides.
+A null override means that the vehicle has no CAN pair at that address.
 """
 import json
 import sys
@@ -16,14 +15,31 @@ TABLES = ("dnat", "snat", "dnat_ext", "snat_ext")
 
 projects = json.loads(SOURCE.read_text(encoding="utf-8"))["projects"]
 everything = projects.pop("All")
-for name, project in projects.items():
-    for table in ("addressing", *TABLES):
-        if project[table] != everything[table]:
-            sys.exit(f"{name}: {table} differs from All; per-project tables are needed")
+def routes(project):
+    pairs = {}
+    for suffix in ("_ext", ""):
+        tx, rx = (project[key + suffix] for key in ("dnat", "snat"))
+        for address in tx.keys() & rx.keys():
+            pairs[address] = [tx[address], rx[address]]
+    return pairs
+
+
+default = routes(everything)
+profiles = []
+vehicles = {}
+for project in projects.values():
+    vehicle = routes(project)
+    changes = {key: vehicle.get(key) for key in default.keys() | vehicle.keys()
+               if vehicle.get(key) != default.get(key)}
+    if changes not in profiles:
+        profiles.append(changes)
+    vehicles[project["code"]] = profiles.index(changes)
 
 out = {
     # "[X84] - Renault Megane II" -> "Renault Megane II"
     "projects": {p["code"]: name.split("] - ", 1)[-1] for name, p in projects.items()},
+    "profiles": profiles,
+    "vehicles": vehicles,
     "names": everything["addressing"],
     **{table: everything[table] for table in TABLES},
 }

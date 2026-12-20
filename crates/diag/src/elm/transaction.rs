@@ -144,7 +144,7 @@ pub(super) fn select_reply(request: &[u8], messages: Vec<Vec<u8>>) -> Result<Vec
     pending.ok_or(Error::Mismatch)
 }
 
-pub(crate) fn validate(request: &[u8], reply: Vec<u8>) -> Result<Vec<u8>, Error> {
+pub fn validate(request: &[u8], reply: Vec<u8>) -> Result<Vec<u8>, Error> {
     if !request.is_empty() && answers(request, &reply) {
         Ok(reply)
     } else {

@@ -739,6 +739,7 @@ fn open_found(state: &mut State, app: &AppHandle, found: &Found) -> Result<EcuVi
     let layout = Some(layout);
     let card = card(db, found);
     let (units, choices) = field_details(&file, layout.as_ref());
+    found.apply_can_route(&mut file);
     let protocol = file.obd.protocol;
     on_session(state, app, Job::Definition, |session| {
         session.open(file.clone())
@@ -828,6 +829,7 @@ async fn choose_definition(app: AppHandle, href: String) -> Result<Chosen> {
             .position(|ecu| ecu.bus == bus && ecu.address.eq_ignore_ascii_case(&address));
         let at = at.unwrap_or_else(|| {
             inventory.push(Found {
+                can_route: None,
                 address,
                 bus,
                 ident: AutoIdent::default(),

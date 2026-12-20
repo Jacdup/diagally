@@ -12,7 +12,7 @@ pub const INFO: Info = Info {
 };
 
 fn make() -> Box<dyn Plugin> {
-    Box::new(Reset::new(
+    let mut reset = Reset::new(
         AIRBAG,
         Step {
             session: (
@@ -24,7 +24,7 @@ fn make() -> Box<dyn Plugin> {
         },
         "crash détecté",
         &[("crash détecté", CRASH)],
-        Some(NO_CRASH),
+        None,
         Step {
             session: (
                 "Start Diagnostic Session",
@@ -33,5 +33,11 @@ fn make() -> Box<dyn Plugin> {
             request: "Reset crash ou accès au mode fournisseur",
             inputs: &[("code d'accès pour reset UCE", "27081977")],
         },
-    ))
+    );
+    reset.crash_check = Some(CrashCheck {
+        current: "Synth\u{e8}se \u{e9}tat UCE",
+        crash: "crash détecté",
+        clear: "pas de crash détecté",
+    });
+    Box::new(reset)
 }

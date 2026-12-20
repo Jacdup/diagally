@@ -52,7 +52,15 @@ pub async fn plugin_open(app: AppHandle, id: String) -> Result<View> {
             plugin: (info.make)(),
             file,
         };
+        state.plugins.remove(&id);
         let session = state.session.as_mut().ok_or("Not connected")?;
+        if state.adapter != crate::SIMULATOR {
+            session
+                .run_on_adapter(|adapter| {
+                    Ecu::new(adapter, &open.file, state.expert).verify_connection()
+                })
+                .map_err(crate::text)?;
+        }
         let view = run(session, state.expert, &mut open, |plugin, ecu| {
             plugin.open(ecu)
         })?;

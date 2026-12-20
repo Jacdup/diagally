@@ -278,6 +278,30 @@ pub struct Found {
     pub ident: AutoIdent,
     /// Href of its definition in the database, if one fits.
     pub definition: Option<(String, Match)>,
+    /// IDs used by the successful CAN scan. Older saved cars have no route.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub can_route: Option<CanRoute>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CanRoute {
+    pub tx: String,
+    pub rx: String,
+}
+
+impl Found {
+    /// Use the scanned CAN destination with the definition's diagnostic data.
+    pub fn apply_can_route(&self, file: &mut EcuFile) {
+        if let Some(route) = &self.can_route
+            && self.bus == Protocol::Can
+        {
+            let obd = &mut file.obd;
+            obd.protocol = Protocol::Can;
+            obd.address.clone_from(&self.address);
+            obd.send_id.clone_from(&route.tx);
+            obd.recv_id.clone_from(&route.rx);
+        }
+    }
 }
 
 /// One request's decoded outputs, or why there are none.
@@ -503,15 +527,18 @@ impl<A: Adapter> Session<A> {
         let targets = scan_targets(db, project);
         let mut found = Vec::new();
         for (done, (bus, address)) in targets.iter().enumerate() {
-            let ident = match bus {
-                Protocol::Can => self.identify_on_can(address)?,
+            let identified = match bus {
+                Protocol::Can => self
+                    .identify_on_can(address, project)?
+                    .map(|(ident, route)| (ident, Some(route))),
                 Protocol::Doip => {
                     let connected = self.adapter.connect_doip(address);
-                    self.identify(connected)?
+                    self.identify(connected)?.map(|ident| (ident, None))
                 }
-                _ => self.identify_on_kline(address)?,
+                _ => self.identify_on_kline(address)?.map(|ident| (ident, None)),
             };
-            let ecu = ident.map(|ident| Found {
+            let ecu = identified.map(|(ident, can_route)| Found {
+                can_route,
                 address: address.clone(),
                 bus: *bus,
                 definition: db
@@ -556,7 +583,8 @@ impl<A: Adapter> Session<A> {
             for href in hrefs {
                 stop_if(cancel)?;
                 // Definitions that can't be read are skipped: opening one says why.
-                if let Ok(file) = db.ecu_file(&href) {
+                if let Ok(mut file) = db.ecu_file(&href) {
+                    found[at].apply_can_route(&mut file);
                     candidates.add(&href, &file);
                 }
                 done += 1;
@@ -679,16 +707,25 @@ impl<A: Adapter> Session<A> {
         Ok(true)
     }
 
-    fn identify_on_can(&mut self, address: &str) -> Result<Option<AutoIdent>, Error> {
+    fn identify_on_can(
+        &mut self,
+        address: &str,
+        project: Option<&str>,
+    ) -> Result<Option<(AutoIdent, CanRoute)>, Error> {
         let addressing = Addressing::builtin();
-        let Some((tx, rx)) = addressing
-            .can_ids(address, false)
-            .or_else(|| addressing.can_ids(address, true))
-        else {
+        let Some((tx, rx)) = addressing.scan_ids(project, address) else {
             return Ok(None);
         };
         let connected = self.adapter.connect_can(address, tx, rx, None);
-        self.identify(connected)
+        Ok(self.identify(connected)?.map(|ident| {
+            (
+                ident,
+                CanRoute {
+                    tx: tx.into(),
+                    rx: rx.into(),
+                },
+            )
+        }))
     }
 
     /// Once `connected` to a CAN or Ethernet ECU: UDS identification, else the
@@ -718,13 +755,12 @@ impl<A: Adapter> Session<A> {
         Ok(ident)
     }
 
-    /// Like ddt4all, only a missing supplier, garbled frames or a missing diagnostic
-    /// version end it: other silences leave that part empty. The supplier and
-    /// version are read whole, as ddt4all does over DoIP; over CAN it keeps 63
-    /// characters of the supplier and 16 of the version, which leaves longer ones
-    /// unmatched.
+    /// Reject a missing diagnostic version before querying the other DIDs.
     fn read_uds_ident(&mut self) -> Result<Option<AutoIdent>, Error> {
-        let Some(diag) = self.lenient(&[0x22, 0xF1, 0xA0])? else {
+        let Some(diag) = self
+            .probe(&[0x22, 0xF1, 0xA0])?
+            .and_then(|r| r.get(3).copied())
+        else {
             return Ok(None);
         };
         let Some(supplier) = self.probe(&[0x22, 0xF1, 0x8A])?.filter(|r| r.len() >= 6) else {
@@ -736,20 +772,19 @@ impl<A: Adapter> Session<A> {
         let Some(version) = self.lenient(&[0x22, 0xF1, 0x95])? else {
             return Ok(None);
         };
-        let Some(&diag) = diag.get(3) else {
-            return Ok(None);
+        let field = |reply: &[u8]| {
+            let bytes = reply.get(3..).unwrap_or_default();
+            let end = bytes
+                .iter()
+                .rposition(|b| !matches!(b, 0 | 0xff | b' '))
+                .map_or(0, |last| last + 1);
+            text(&bytes[..end])
         };
-        // Like ddt4all, padding is dropped from the software only.
-        let soft = soft.get(3..).unwrap_or_default();
-        let end = soft
-            .iter()
-            .rposition(|b| !matches!(b, 0x00 | 0xFF | b' '))
-            .map_or(0, |last| last + 1);
         Ok(Some(AutoIdent {
             diagnostic_version: diag.to_string(),
-            supplier_code: text(&supplier[3..]),
-            soft_version: text(&soft[..end]),
-            version: text(version.get(3..).unwrap_or_default()),
+            supplier_code: supplier[3..].iter().copied().map(char::from).collect(),
+            soft_version: field(&soft),
+            version: field(&version),
         }))
     }
 
@@ -804,6 +839,12 @@ impl<A: Adapter> Session<A> {
             Err(e) if e.requires_reconnect() => Err(Error::Adapter(e)),
             Err(_) => Ok(None),
         }
+    }
+
+    /// Opens a discovered ECU using the destination established by its scan.
+    pub fn open_found(&mut self, mut file: EcuFile, found: &Found) -> Result<(), Error> {
+        found.apply_can_route(&mut file);
+        self.open(file)
     }
 
     /// Connects to the ECU `file` describes and opens its default diagnostic session.
@@ -1098,7 +1139,10 @@ impl<A: Adapter> Session<A> {
     /// mode, and turning a negative reply into an error. An ECU that doesn't answer
     /// may have lost its session with the ignition: the next request starts it again.
     fn send(&mut self, request: &[u8]) -> Result<Vec<u8>, Error> {
-        allowed(request, self.expert)?;
+        // Safir ISO8 uses 33 xx for live data. Other protocols use 33 for routines.
+        if !matches!(request, [0x33, _]) || self.open_ecu()?.file.obd.protocol != Protocol::Iso8 {
+            allowed(request, self.expert)?;
+        }
         self.reconnect()?;
         let reply = self.adapter.request(request);
         if let (Err(error), Some(ecu)) = (&reply, &mut self.ecu)
@@ -1187,7 +1231,21 @@ pub fn connect<A: Adapter + ?Sized>(adapter: &mut A, obd: &Obd) -> Result<(), Er
             };
             adapter.connect_kline(&obd.address, init)?;
         }
-        Protocol::Iso8 => adapter.connect_kline(&obd.address, KLineInit::Iso9141)?,
+        Protocol::Iso8 => {
+            let init = match obd
+                .slow_init
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(address) => KLineInit::Iso9141At(
+                    u8::from_str_radix(address, 16)
+                        .map_err(|_| Error::Unsupported("Invalid ISO8 wake-up address".into()))?,
+                ),
+                None => KLineInit::Iso9141,
+            };
+            adapter.connect_kline(&obd.address, init)?;
+        }
         Protocol::Doip => adapter.connect_doip(&obd.address)?,
         Protocol::Other => return Err(Error::Unsupported("this ECU's protocol".into())),
     }

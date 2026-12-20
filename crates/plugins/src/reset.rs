@@ -2,6 +2,8 @@
 
 use std::collections::BTreeMap;
 
+use diag::elm;
+
 use crate::view::{Action, Level, Status, View};
 use crate::{Ecu, Error, Use};
 
@@ -24,6 +26,7 @@ pub struct Outcome {
 pub struct Reset {
     pub warning: &'static str,
     pub check: Step,
+    pub crash_check: Option<CrashCheck>,
     /// The data the check reads, and what each of its values means.
     pub value: &'static str,
     pub outcomes: &'static [(&'static str, Outcome)],
@@ -55,18 +58,51 @@ impl Reset {
     pub fn act(&mut self, action: &str, ecu: &mut Ecu) -> Result<(), Error> {
         match action {
             "check" => {
-                let outcome = run(ecu, &self.check).map(|values| {
-                    let value = values
+                let read = |values: BTreeMap<String, Option<String>>| {
+                    values
                         .get(self.value)
                         .cloned()
                         .flatten()
-                        .unwrap_or_default();
-                    self.outcomes
-                        .iter()
-                        .find(|(label, _)| *label == value)
-                        .map(|(_, outcome)| outcome)
-                        .or(self.otherwise.as_ref())
-                });
+                        .filter(|v| !v.trim().is_empty())
+                };
+                let outcome = if let Some(check) = &self.crash_check {
+                    let (name, inputs) = self.check.session;
+                    ecu.session(name, inputs).and_then(|()| {
+                        let mut reading = |request, inputs| {
+                            let value = match ecu.send(request, inputs) {
+                                Ok(values) => read(values),
+                                Err(
+                                    Error::Missing(_)
+                                    | Error::Adapter(elm::Error::UnsupportedService),
+                                ) => None,
+                                Err(Error::Adapter(elm::Error::Adapter(message)))
+                                    if message == "NO DATA" =>
+                                {
+                                    None
+                                }
+                                Err(Error::Refused(negative))
+                                    if matches!(negative.code, 0x11 | 0x12 | 0x31) =>
+                                {
+                                    None
+                                }
+                                Err(error) => return Err(error),
+                            };
+                            Ok(check.decode(value.as_deref()))
+                        };
+                        let now = reading(check.current, &[])?;
+                        let saved = reading(self.check.request, self.check.inputs)?;
+                        Ok(crash_outcome(now, saved))
+                    })
+                } else {
+                    run(ecu, &self.check).map(|values| {
+                        let value = read(values)?;
+                        self.outcomes
+                            .iter()
+                            .find(|(label, _)| *label == value)
+                            .map(|(_, outcome)| outcome)
+                            .or(self.otherwise.as_ref())
+                    })
+                };
                 self.resettable = false;
                 self.status = Some(match outcome {
                     Ok(Some(outcome)) => {
@@ -93,13 +129,69 @@ impl Reset {
         let names = |inputs: &[(&'static str, &'static str)]| {
             inputs.iter().map(|(name, _)| *name).collect()
         };
-        vec![
+        let mut uses = vec![
             (self.check.session.0, names(self.check.session.1)),
             (self.check.request, vec![self.value]),
             (self.reset.session.0, names(self.reset.session.1)),
             (self.reset.request, names(self.reset.inputs)),
-        ]
+        ];
+        if let Some(check) = &self.crash_check {
+            uses.push((check.current, vec![self.value]));
+        }
+        uses
     }
+}
+
+/// A crash check that compares current and saved readings.
+pub struct CrashCheck {
+    pub current: &'static str,
+    pub crash: &'static str,
+    pub clear: &'static str,
+}
+
+#[derive(Clone, Copy)]
+enum CrashState {
+    Crash,
+    Clear,
+    Unknown,
+}
+
+impl CrashCheck {
+    fn decode(&self, value: Option<&str>) -> CrashState {
+        match value.map(str::trim) {
+            Some(value) if value.eq_ignore_ascii_case(self.crash) => CrashState::Crash,
+            Some(value) if value.eq_ignore_ascii_case(self.clear) => CrashState::Clear,
+            _ => CrashState::Unknown,
+        }
+    }
+}
+
+fn crash_outcome(current: CrashState, saved: CrashState) -> Option<&'static Outcome> {
+    match (current, saved) {
+        (CrashState::Crash, _) | (_, CrashState::Crash) => Some(&CRASH),
+        (CrashState::Clear, CrashState::Clear) => Some(&NO_CRASH),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_clear_airbag_status_requires_two_recognized_clear_readings() {
+    let check = CrashCheck {
+        current: "Read current status",
+        crash: "crash",
+        clear: "clear",
+    };
+    let outcome = |current, saved| crash_outcome(check.decode(current), check.decode(saved));
+    for unknown in [None, Some(""), Some("unexpected enum value")] {
+        assert!(outcome(unknown, Some("clear")).is_none());
+        assert!(outcome(Some("clear"), unknown).is_none());
+        assert_eq!(outcome(unknown, Some("crash")).unwrap().text, CRASH.text);
+        assert_eq!(outcome(Some("crash"), unknown).unwrap().text, CRASH.text);
+    }
+    assert_eq!(
+        outcome(Some("clear"), Some("clear")).unwrap().text,
+        NO_CRASH.text
+    );
 }
 
 /// Enters the step's session, then sends its request.
@@ -204,6 +296,7 @@ impl Reset {
         Self {
             warning: texts.warning,
             check,
+            crash_check: None,
             value,
             outcomes,
             otherwise,
