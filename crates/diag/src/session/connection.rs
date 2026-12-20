@@ -60,6 +60,20 @@ impl<A: Adapter> Session<A> {
         self.connection.sample = None;
         self.with_obd(|_, link| Ok(link.supported.clone()))
     }
+    pub fn can_try_swift(&self) -> bool {
+        self.connection
+            .link
+            .as_ref()
+            .is_some_and(obd::Link::can_try_swift)
+    }
+
+    pub fn enable_swift(&mut self, generation: u64) -> Result<(), Error> {
+        if self.generation() != generation || !self.can_try_swift() {
+            return Err(elm::Error::UnsupportedService.into());
+        }
+        self.with_obd(|adapter, link| link.enable_swift(adapter))
+    }
+
     pub fn obd_read(
         &mut self,
         pids: &[u8],

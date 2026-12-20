@@ -185,6 +185,7 @@ pub(crate) struct Link {
     rate: CanBitRate,
     ecus: &'static [Ecu],
     source: Ecu,
+    swift: bool,
     profiles: BTreeMap<&'static str, Capabilities>,
     pub supported: Vec<u8>,
 }
@@ -304,6 +305,7 @@ pub(crate) fn discover<A: Adapter + ?Sized>(
         let mut link = Link {
             rate,
             ecus,
+            swift: false,
             source: source.unwrap_or(ecus[0]),
             profiles,
             supported,
@@ -431,6 +433,54 @@ fn reach<A: Adapter + ?Sized>(
     adapter.connect_can(ecu.request_id, ecu.request_id, ecu.response_id, Some(rate))
 }
 
+// Local identifiers are manufacturer-specific. Only an explicit choice for
+// this connection enables the Swift layout on the engine address.
+const SWIFT_BLOCK: [u8; 2] = [0x21, 0];
+
+impl Link {
+    pub(crate) fn can_try_swift(&self) -> bool {
+        self.rate == CanBitRate::Kbps500
+            && self.source == ELEVEN_BIT[0]
+            && self.supported.is_empty()
+            && self
+                .profiles
+                .get(self.source.request_id)
+                .is_some_and(|p| p.supports(KWP_FAULTS[0]))
+    }
+
+    pub(crate) fn enable_swift<A: Adapter + ?Sized>(
+        &mut self,
+        adapter: &mut A,
+    ) -> Result<(), elm::Error> {
+        if !self.can_try_swift() {
+            return Err(elm::Error::UnsupportedService);
+        }
+        reach(adapter, self.rate, self.source)?;
+        let values = swift_values(&query(adapter, &SWIFT_BLOCK)?)?;
+        self.swift = true;
+        self.supported = values.into_keys().collect();
+        Ok(())
+    }
+}
+
+fn swift_values(reply: &[u8]) -> Result<BTreeMap<u8, f64>, elm::Error> {
+    let invalid = || elm::Error::Invalid("Unexpected Swift live data".into());
+    let data = reply
+        .strip_prefix(&[0x61, 0])
+        .filter(|d| d.len() == 144)
+        .ok_or_else(invalid)?;
+    // Offsets start after the service and local identifier.
+    let rpm = u16::from_be_bytes([data[35], data[36]]);
+    let mv = u16::from_be_bytes([data[97], data[98]]);
+    if rpm > 40000 || !(5000..=20000).contains(&mv) {
+        return Err(invalid());
+    }
+    Ok(BTreeMap::from([
+        (0x0c, f64::from(rpm) / 4.),
+        (0x42, f64::from(mv) / 1000.),
+    ]))
+}
+
 /// Reads those of `pids` that the ECU supports, several to a request.
 pub(crate) fn read<A: Adapter + ?Sized>(
     adapter: &mut A,
@@ -441,6 +491,11 @@ pub(crate) fn read<A: Adapter + ?Sized>(
         return Err(elm::Error::UnsupportedService);
     }
     reach(adapter, link.rate, link.source)?;
+    if link.swift {
+        let mut values = swift_values(&query(adapter, &SWIFT_BLOCK)?)?;
+        values.retain(|id, _| pids.contains(id));
+        return Ok(values);
+    }
     let profile = link
         .profiles
         .get_mut(link.source.request_id)
@@ -1077,6 +1132,7 @@ mod tests {
     fn link(supported: &[u8]) -> Link {
         Link {
             rate: ENGINE.0,
+            swift: false,
             source: ELEVEN_BIT[0],
             ecus: &ELEVEN_BIT,
             profiles: BTreeMap::from([(
@@ -1261,6 +1317,49 @@ mod tests {
         assert!(session.obd_read(&[13]).unwrap().1.is_some());
         assert!(session.obd_read(&[12]).is_err());
         assert!(session.obd_read(&[13]).unwrap().1.is_none());
+    }
+
+    #[test]
+    fn swift_profile_is_explicit_and_scoped_to_one_connection() {
+        let mut block = [0u8; 146];
+        block[..2].copy_from_slice(&[0x61, 0]);
+        block[37..39].copy_from_slice(&6000u16.to_be_bytes());
+        block[99..101].copy_from_slice(&13250u16.to_be_bytes());
+        let reply: &'static str = hex::upper(&block).leak();
+        let car = || Car::on(ENGINE, &[("1800FF00", "5800"), ("2100", reply)]);
+        let mut session = crate::session::Session::new(car());
+        let generation = session.generation();
+        session.obd_faults().unwrap();
+        assert!(session.can_try_swift());
+        assert!(session.obd_pids().unwrap().is_empty());
+        session.enable_swift(generation).unwrap();
+        assert_eq!(session.obd_pids().unwrap(), [12, 66]);
+        assert_eq!(
+            session.obd_read(&[12, 13, 66]).unwrap().0,
+            BTreeMap::from([(12, 1500.), (66, 13.25)])
+        );
+        assert!(session.obd_faults().unwrap().targets.is_empty());
+        session.replace_adapter(car()).unwrap();
+        assert!(session.obd_pids().unwrap().is_empty());
+        assert!(session.enable_swift(generation).is_err());
+        assert!(session.obd_read(&[12]).is_err());
+    }
+
+    #[test]
+    fn refuses_wrong_swift_layout_and_out_of_range_values() {
+        let mut block = [0xff; 146];
+        block[..2].copy_from_slice(&[0x61, 0]);
+        assert!(swift_values(&block).is_err());
+        block[37..39].fill(0);
+        block[99..101].copy_from_slice(&12000u16.to_be_bytes());
+        assert_eq!(swift_values(&block).unwrap()[&12], 0.);
+        assert!(swift_values(&block[..145]).is_err());
+        block[1] = 1;
+        assert!(swift_values(&block).is_err());
+        let mut car = Car::on(ENGINE, &[("0100", "410000180000"), ("1800FF00", "5800")]);
+        let mut link = connect(&mut car, None).unwrap();
+        assert!(link.enable_swift(&mut car).is_err());
+        assert!(!car.log.iter().any(|r| r == "2100"));
     }
 
     #[test]
