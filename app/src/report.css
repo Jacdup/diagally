@@ -27,10 +27,38 @@
   margin: 0.2em 0;
   break-inside: avoid;
 }
-.diagnostic-report section {
-  margin: 0.6em 0;
-  padding-left: 1em;
-  border-left: 3px solid #ae502a;
+.diagnostic-report h4 {
+  margin: 0.8em 0 0.25em;
+  font-size: 1em;
+  break-after: avoid;
+}
+.diagnostic-report .report-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  margin: 0.4em 0 0.85em;
+}
+.diagnostic-report .report-table th,
+.diagnostic-report .report-table td {
+  border: 1px solid #c8d1df;
+  padding: 0.4em 0.65em;
+  text-align: start;
+  vertical-align: top;
+}
+.diagnostic-report .report-table th {
+  background: #f0f4f9;
+  font-weight: 600;
+}
+.diagnostic-report .report-table th[scope="row"] {
+  width: 38%;
+}
+.diagnostic-report .report-faults thead th:first-child {
+  width: 30%;
+}
+.diagnostic-report .report-faults thead th:last-child {
+  width: 24%;
+}
+.diagnostic-report .report-table tr {
   break-inside: avoid;
 }
 @media print {
