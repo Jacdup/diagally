@@ -507,7 +507,10 @@ mod tests {
     #[test]
     fn reports_standard_demo_identification_without_an_ecu_database() {
         let mut session = Session::new(Simulator::new(Database::empty()));
-        let info = session.vehicle_information().unwrap();
+        session.obd_pids().unwrap();
+        let info = session
+            .vehicle_information(Instant::now() + crate::identification::READ_BUDGET)
+            .unwrap();
         let engine = &info.obd[0];
         assert_eq!(engine.vin.as_deref(), Some("ZZZTEST0000000001"));
         assert_eq!(engine.ecu_name.as_deref(), Some("ECM - EngineControl"));

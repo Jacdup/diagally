@@ -136,6 +136,7 @@ struct Card {
     /// For a definition found by testing: reads answered, and its reads.
     reads: Option<(usize, usize)>,
     ident: AutoIdent,
+    identification_rescan_required: bool,
 }
 
 /// A car found on Ethernet.
@@ -317,7 +318,7 @@ fn recover(state: &mut State, app: &AppHandle, error: Error) -> String {
     let Some(old) = state.session.take() else {
         return text(error);
     };
-    invalidate_vehicle(state, app, true);
+    invalidate_vehicle(state, app);
     let resume = old.release_adapter();
     let reopened = open_adapter(state.can_rate, &state.adapter, app)
         .and_then(|(link, _)| resume(link).map_err(text));
@@ -428,6 +429,7 @@ fn card(db: &Database, ecu: &Found) -> Card {
         matched,
         reads,
         ident: ecu.ident.clone(),
+        identification_rescan_required: ecu.bus == Protocol::Can && ecu.can_route.is_none(),
     }
 }
 
@@ -543,7 +545,7 @@ async fn open_database(app: AppHandle, database: String) -> Result<Vehicles> {
         settings.database = database;
         save_settings(app, &settings);
         session(state)?.discovered_mut().clear();
-        invalidate_vehicle(state, app, false);
+        invalidate_vehicle(state, app);
         let opened = Vehicles {
             vehicles: vehicles(&db),
             vehicle: settings.vehicle,
@@ -1105,12 +1107,12 @@ fn main() {
         });
 }
 
-fn invalidate_vehicle(state: &mut State, app: &AppHandle, adapter_lost: bool) {
+fn invalidate_vehicle(state: &mut State, app: &AppHandle) {
     state.layout = None;
     state.recording = None;
     state.log_reading = None;
     state.plugins.clear();
-    let _ = app.emit("inventory-invalidated", adapter_lost);
+    let _ = app.emit("inventory-invalidated", ());
 }
 
 impl State {
@@ -1122,6 +1124,30 @@ impl State {
 #[cfg(test)]
 mod recovery_tests {
     use super::*;
+
+    #[test]
+    fn older_saved_can_ecus_require_a_rescan_for_live_identification() {
+        let mut found: Found = serde_json::from_value(serde_json::json!({
+            "address": "26",
+            "bus": "CAN",
+            "ident": {
+                "diagnostic_version": "1",
+                "supplier_code": "",
+                "soft_version": "",
+                "version": ""
+            },
+            "definition": null
+        }))
+        .unwrap();
+
+        assert!(card(&Database::empty(), &found).identification_rescan_required);
+        found.can_route = Some(diag::session::CanRoute {
+            tx: "745".into(),
+            rx: "765".into(),
+        });
+        assert!(!card(&Database::empty(), &found).identification_rescan_required);
+    }
+
     #[test]
     fn reconnects_without_repeating_an_interrupted_screen_write() {
         for (kind, expert, retries) in [

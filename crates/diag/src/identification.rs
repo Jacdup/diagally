@@ -1,5 +1,7 @@
 //! Vehicle information from ISO 15031-5 (SAE J1979) and ISO 14229-1.
 
+use std::time::{Duration, Instant};
+
 use serde::Serialize;
 
 use crate::{db::Protocol, elm, hex, session::Adapter};
@@ -8,7 +10,12 @@ use crate::{db::Protocol, elm, hex, session::Adapter};
 pub struct VehicleInformation {
     pub obd: Vec<ObdInformation>,
     pub uds: Vec<UdsInformation>,
+    pub gateway_vin: Option<String>,
 }
+
+/// Time to start optional identification reads. An exchange already on the
+/// wire must finish normally to leave the adapter ready for its next request.
+pub const READ_BUDGET: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Serialize)]
 pub struct ObdInformation {
@@ -37,7 +44,11 @@ fn read(
     adapter: &mut impl Adapter,
     request: &[u8],
     echo: &[u8],
+    deadline: Instant,
 ) -> Result<Option<Vec<u8>>, elm::Error> {
+    if Instant::now() >= deadline {
+        return Ok(None);
+    }
     match adapter.request(request) {
         Ok(reply) => Ok(reply.strip_prefix(echo).map(<[u8]>::to_vec)),
         Err(error) if error.requires_reconnect() => Err(error),
@@ -48,23 +59,20 @@ fn read(
 pub(crate) fn obd(
     adapter: &mut impl Adapter,
     ecu: &'static str,
+    vin: Option<String>,
+    deadline: Instant,
 ) -> Result<Option<ObdInformation>, elm::Error> {
-    let mut ask = |kind| read(adapter, &[0x09, kind], &[0x49, kind]);
+    let mut ask = |kind| read(adapter, &[0x09, kind], &[0x49, kind], deadline);
     let supported = ask(0x00)?
         .and_then(|data| <[u8; 4]>::try_from(data).ok())
         .map(u32::from_be_bytes);
     let mut info = |kind| {
-        // Some ECUs answer VIN directly even when the support reply is missing.
-        if supported.map_or(kind == 0x02, |bits| bits & (1u32 << (32 - kind)) != 0) {
+        if supported.is_some_and(|bits| bits & (1u32 << (32 - kind)) != 0) {
             ask(kind)
         } else {
             Ok(None)
         }
     };
-    let vin = info(0x02)?.as_deref().and_then(|data| match data {
-        [1, bytes @ ..] => parse_vin(bytes),
-        _ => None,
-    });
     let ecu_name = info(0x0a)?.as_deref().and_then(|data| match data {
         [1, a, b, c, d, b'-', name @ ..] if name.len() == 15 => ascii(&[*a, *b, *c, *d])
             .zip(ascii(name))
@@ -94,16 +102,12 @@ pub(crate) fn uds(
     adapter: &mut impl Adapter,
     ecu: String,
     bus: Protocol,
-    read_vin: bool,
+    vin: Option<String>,
+    deadline: Instant,
 ) -> Result<Option<UdsInformation>, elm::Error> {
     let mut ask = |did: u16| {
         let [hi, lo] = did.to_be_bytes();
-        read(adapter, &[0x22, hi, lo], &[0x62, hi, lo])
-    };
-    let vin = if read_vin {
-        ask(0xf190)?.as_deref().and_then(parse_vin)
-    } else {
-        None
+        read(adapter, &[0x22, hi, lo], &[0x62, hi, lo], deadline)
     };
     let uds_version = ask(0xff00)?.as_deref().and_then(uds_version);
     let mut identifier = |did| Ok::<_, elm::Error>(ask(did)?.as_deref().and_then(identifier));
@@ -130,6 +134,26 @@ pub(crate) fn uds(
         hardware_number,
         uds_version,
     }))
+}
+
+pub(crate) fn obd_vin(
+    adapter: &mut impl Adapter,
+    deadline: Instant,
+) -> Result<Option<String>, elm::Error> {
+    Ok(read(adapter, &[0x09, 0x02], &[0x49, 0x02, 0x01], deadline)?
+        .as_deref()
+        .and_then(parse_vin))
+}
+
+pub(crate) fn uds_vin(
+    adapter: &mut impl Adapter,
+    deadline: Instant,
+) -> Result<Option<String>, elm::Error> {
+    Ok(
+        read(adapter, &[0x22, 0xf1, 0x90], &[0x62, 0xf1, 0x90], deadline)?
+            .as_deref()
+            .and_then(parse_vin),
+    )
 }
 
 fn records(data: Option<&[u8]>, width: usize) -> impl Iterator<Item = &[u8]> {

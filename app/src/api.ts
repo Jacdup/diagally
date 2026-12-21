@@ -36,6 +36,7 @@ export type Card = {
   /** For a definition found by testing: reads answered, and its reads. */
   reads: [number, number] | null;
   ident: Ident;
+  identification_rescan_required: boolean;
 };
 /** A database's vehicles as (project code, name), and the one last scanned. */
 export type Vehicles = { vehicles: [string, string][]; vehicle: string };
@@ -222,6 +223,7 @@ export type Readiness = {
 };
 
 export type VehicleInformation = {
+  gateway_vin: string | null;
   obd: {
     ecu: string;
     vin: string | null;
@@ -278,8 +280,7 @@ export const api = {
   openDatabase: (database: string) => invoke<Vehicles>("open_database", { database }),
   disconnect: () => invoke<void>("disconnect"),
   scan: (vehicle: string, request: number) => invoke<Card[]>("scan", { vehicle, request }),
-  onInventoryInvalidated: (handle: (adapterLost: boolean) => void) =>
-    listen<boolean>("inventory-invalidated", ({ payload }) => handle(payload)),
+  onInventoryInvalidated: (handle: () => void) => listen("inventory-invalidated", handle),
   onScanProgress: (handle: (progress: Progress & { request: number }) => void): Promise<UnlistenFn> =>
     listen<Progress & { request: number }>("scan-progress", ({ payload }) => handle(payload)),
   /** Reports progress like a scan. Cancelled, it returns what it found so far. */

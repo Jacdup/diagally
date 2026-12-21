@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { api, type Card, type VehicleInformation } from "./api";
-  import { collect, documentHtml, reportUnits, reportVin, type Diagnostics } from "./diagnosticReport";
+  import { collect, documentHtml, identifyForReport, reportUnits, reportVin, type Diagnostics } from "./diagnosticReport";
   import { title } from "./faults";
   import { report, say } from "./notice.svelte";
   import { meanings, type CodeInfo } from "./obdCodes";
@@ -10,8 +10,8 @@
   import "./report.css";
   import css from "./report.css?inline";
 
-  let { cards, ethernetVin, inventory, onclose }: {
-    cards: Card[]; ethernetVin: string; inventory: number; onclose: () => void;
+  let { cards, inventory, onclose }: {
+    cards: Card[]; inventory: number; onclose: () => void;
   } = $props();
   const labels = s.diagnosticReport;
   const stamp = new Date().toLocaleString();
@@ -19,8 +19,9 @@
   let article = $state<HTMLElement>();
   let status = $state(s.obd.reading);
   let data = $state.raw<Diagnostics>();
-  let identification = $state.raw<VehicleInformation>({ obd: [], uds: [] });
-  const vin = $derived(reportVin(identification, ethernetVin));
+  const noIdentification: VehicleInformation = { obd: [], uds: [], gateway_vin: null };
+  let identification = $state.raw<VehicleInformation>(noIdentification);
+  const vin = $derived(reportVin(identification));
   let sourceInventory = $state<number>();
   const stale = $derived(sourceInventory !== undefined && sourceInventory !== inventory);
   let info = $state.raw<Record<string, CodeInfo>>({});
@@ -31,11 +32,7 @@
       const result = await collect(api, cards, (card) => status = s.diagnostics.reading(card.name));
       if (stale) return;
       status = labels.readingIdentification;
-      try {
-        identification = await api.vehicleInformation();
-      } catch {
-        // The report still includes the fault and readiness results.
-      }
+      identification = await identifyForReport(api.vehicleInformation) ?? noIdentification;
       if (result.obd?.codes.some((code) => code.uds_status === null)) {
         try {
           info = await meanings();
@@ -84,7 +81,16 @@
   {@const available = faultChecks.some((row) => row.status === "Available")}
   <article class="diagnostic-report" bind:this={article}>
     <h1>{labels.title}</h1>
-    {@render fields([[s.utilities.vin, vin ?? labels.vinUnavailable], [labels.date, stamp]])}
+    {@render fields([
+      [s.utilities.vin, vin.conflicts.length ? labels.vinConflict : vin.value ?? labels.vinUnavailable],
+      [labels.date, stamp],
+    ])}
+    {#if vin.conflicts.length}
+      <h2>{labels.reportedVins}</h2>
+      {@render fields(vin.conflicts.map(({ ecu, bus, vin }): [string, string] => [
+        ecu !== null ? units.name(ecu, bus) : labels.gateway, vin,
+      ]))}
+    {/if}
 
     <h2>{labels.identification}</h2>
     {#each units.identification as { name, obd, uds }}
@@ -165,6 +171,7 @@
     <h2>{s.diagnostics.tabs.ecu}</h2>
     {#each data.ecus as row}
       <h3>{row.card.name}</h3>
+      {#if row.card.identification_rescan_required}<p>{labels.rescanForIdentification}</p>{/if}
       {#if row.faults}
         {#each row.faults as fault}
           {#if Object.keys(fault).length}

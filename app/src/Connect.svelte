@@ -5,7 +5,7 @@
   import { s } from "./strings";
   import Segmented from "./Segmented.svelte";
 
-  let { onconnected }: { onconnected: (adapter: string, vin: string) => void } = $props();
+  let { onconnected }: { onconnected: (adapter: string) => void } = $props();
 
   /** The port of cars' diagnostic gateways. */
   const DOIP_PORT = ":13400";
@@ -86,9 +86,7 @@
     busy = true;
     try {
       const automatic = mode === "demo" || mode === "ethernet" || speed === "auto";
-      const address = target;
-      const vin = mode === "ethernet" ? cars.find((found) => found.address === address)?.vin ?? "" : "";
-      onconnected(await api.connect(address, automatic ? null : speed === "fast" ? 500 : 250), vin);
+      onconnected(await api.connect(target, automatic ? null : speed === "fast" ? 500 : 250));
     } catch (error) {
       report(error);
     } finally {

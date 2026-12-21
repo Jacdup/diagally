@@ -84,6 +84,10 @@ pub trait Adapter {
             "this ECU needs an Ethernet connection".into(),
         ))
     }
+    /// Address confirmed by routing activation on the open Ethernet connection.
+    fn doip_gateway(&self) -> Option<u16> {
+        None
+    }
     fn start_session(&mut self, request: &[u8]) -> Result<Vec<u8>, elm::Error>;
     fn request(&mut self, payload: &[u8]) -> Result<Vec<u8>, elm::Error>;
     /// Sends a line to the adapter itself, such as an AT command, and returns
@@ -211,6 +215,10 @@ impl<A: Adapter + ?Sized> Adapter for Box<A> {
 
     fn connect_doip(&mut self, address: &str) -> Result<(), elm::Error> {
         (**self).connect_doip(address)
+    }
+
+    fn doip_gateway(&self) -> Option<u16> {
+        (**self).doip_gateway()
     }
 
     fn start_session(&mut self, request: &[u8]) -> Result<Vec<u8>, elm::Error> {

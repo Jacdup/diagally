@@ -22,7 +22,6 @@
   let active = $state<ScreenId>("ecu");
   /** The adapter's identity; empty while not connected. */
   let adapter = $state("");
-  let ethernetVin = $state("");
   /** The open database's path; empty until ECU Edit opens one. */
   let database = $state("");
   let vehicles = $state<[string, string][]>([]);
@@ -49,19 +48,17 @@
   });
 
   onMount(() => {
-    const listener = api.onInventoryInvalidated((adapterLost) => {
+    const listener = api.onInventoryInvalidated(() => {
       ecu = null;
       inventory++;
-      if (adapterLost) ethernetVin = "";
       cards = [];
       searched = false;
     }).catch(report);
     return () => { listener.then((stop) => stop?.()); };
   });
 
-  function onconnected(identity: string, vin: string) {
+  function onconnected(identity: string) {
     adapter = identity;
-    ethernetVin = vin;
     database = "";
     vehicles = [];
     cards = [];
@@ -74,7 +71,6 @@
   function disconnect() {
     disconnecting = true;
     adapter = "";
-    ethernetVin = "";
     database = "";
     cards = [];
     ecu = null;
@@ -126,7 +122,7 @@
     {:else if active === "ecu"}
       <EcuEdit bind:database bind:vehicles bind:vehicle bind:cards bind:searched bind:ecu {expert} />
     {:else if active === "diagnostics"}
-      <Diagnostics {ethernetVin} {cards} {expert} {inventory} />
+      <Diagnostics {cards} {expert} {inventory} />
     {:else if active === "dashboards"}
       <Dashboards {units} />
     {:else if active === "logs"}

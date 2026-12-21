@@ -108,16 +108,29 @@ impl<A: Adapter> Session<A> {
 
     /// Read standard identifiers directly, using only addresses from discovery
     /// or the scan. No ECU definition or diagnostic session change is needed.
-    pub fn vehicle_information(&mut self) -> Result<VehicleInformation, Error> {
-        let (mut information, responders) = match self.with_obd(obd::vehicle_information) {
-            Ok(info) => info,
-            Err(Error::Adapter(error)) if !error.requires_reconnect() => Default::default(),
-            Err(error) => return Err(error),
-        };
+    pub fn vehicle_information(&mut self, deadline: Instant) -> Result<VehicleInformation, Error> {
         self.forget_target();
-        let mut needs_vin = information.obd.iter().all(|row| row.vin.is_none())
-            && information.uds.iter().all(|row| row.vin.is_none());
+        // Use the link already discovered by the fault or readiness read.
+        // Optional identification must never start a new emissions scan.
+        let (mut information, responders) = if let Some(link) = &self.connection.link {
+            obd::vehicle_information(&mut self.adapter, link, deadline)?
+        } else {
+            Default::default()
+        };
+        let gateway = self
+            .adapter
+            .doip_gateway()
+            .map(|address| format!("{address:04X}"));
+        if let Some(address) = &gateway
+            && Instant::now() < deadline
+        {
+            self.adapter.connect_doip(address)?;
+            information.gateway_vin = identification::uds_vin(&mut self.adapter, deadline)?;
+        }
         for found in &self.connection.scanned {
+            if Instant::now() >= deadline {
+                break;
+            }
             let reached = match (found.bus, &found.can_route) {
                 (Protocol::Can, Some(route))
                     if !responders.iter().any(|ecu| {
@@ -136,13 +149,22 @@ impl<A: Adapter> Session<A> {
                 Err(error) if error.requires_reconnect() => return Err(error.into()),
                 Err(_) => continue,
             }
+            let is_gateway = found.bus == Protocol::Doip
+                && gateway
+                    .as_ref()
+                    .is_some_and(|address| address.eq_ignore_ascii_case(&found.address));
+            let vin = if is_gateway {
+                None
+            } else {
+                identification::uds_vin(&mut self.adapter, deadline)?
+            };
             if let Some(row) = identification::uds(
                 &mut self.adapter,
                 found.address.clone(),
                 found.bus,
-                needs_vin,
+                vin,
+                deadline,
             )? {
-                needs_vin &= row.vin.is_none();
                 information.uds.push(row);
             }
         }

@@ -213,8 +213,9 @@ Not ported:
 
 Diagnostics adds a combined HTML and printable report. It reads the car again using the existing fault and readiness commands and records missing replies alongside the results.
 Identification reads use ISO 15031-5 Mode 09 over CAN for VIN and calibration information,
-then ISO 14229 identifiers for ECU versions and other identification. The VIN can fall back
-to UDS or ISO 13400 discovery. The UDS protocol version uses DID FF00. OEM-specific
+then ISO 14229 identifiers for ECU versions and other identification. The report compares
+live VINs from the ECUs and the connected Ethernet gateway. Identification has a limited
+read budget. The UDS protocol version uses DID FF00. OEM-specific
 diagnostic versions from the DDT scan are outside this section.
 
 These screens extend the database-driven workflow. The diagnostic session owns

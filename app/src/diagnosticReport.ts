@@ -1,11 +1,28 @@
 import type { api, Card, Fault, ObdFaults, Readiness, VehicleInformation } from "./api";
 
-export function reportVin(information: VehicleInformation, ethernetVin: string) {
-  const obd = information.obd.find((row) => row.vin);
-  if (obd?.vin) return obd.vin;
-  const uds = information.uds.find((row) => row.vin);
-  if (uds?.vin) return uds.vin;
-  return /^(?!0{17}$)[A-HJ-NPR-Z0-9]{17}$/.test(ethernetVin) ? ethernetVin : null;
+export function reportVin(information: VehicleInformation) {
+  const readings = [
+    ...information.obd.flatMap(({ ecu, vin }) => vin ? [{ ecu, bus: "CAN", vin }] : []),
+    ...information.uds.flatMap(({ ecu, bus, vin }) => vin ? [{ ecu, bus, vin }] : []),
+    ...(information.gateway_vin ? [{ ecu: null, bus: null, vin: information.gateway_vin }] : []),
+  ];
+  const vin = readings[0]?.vin ?? null;
+  const conflicts = readings.some((row) => row.vin !== vin);
+  return { value: conflicts ? null : vin, conflicts: conflicts ? readings : [] };
+}
+
+/** The worker starts reads for up to three seconds. Give its last reply a
+ * short grace period so an unresponsive adapter can't hold the preview open. */
+export async function identifyForReport(read: () => Promise<VehicleInformation>, waitMs = 4000) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const cutoff = new Promise<undefined>((resolve) => { timer = setTimeout(resolve, waitMs); });
+    return await Promise.race([read(), cutoff]);
+  } catch {
+    return undefined;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 type Reader = Pick<typeof api, "obdFaults" | "obdReadiness" | "readEcuFaults">;
@@ -50,7 +67,7 @@ export function reportUnits(
   for (const row of data.obd?.kwp_codes ?? []) get("CAN", row.ecu);
   for (const row of data.readiness ?? []) get("CAN", row.ecu);
   return {
-    name: (ecu: string) => get("CAN", ecu).name,
+    name: (ecu: string, bus = "CAN") => get(bus, ecu).name,
     identification: [...units.values()].filter(({ obd, uds }) =>
       obd?.ecu_name || obd?.calibration_ids.length || obd?.calibration_verification_numbers.length || uds),
   };
