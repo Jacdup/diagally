@@ -234,8 +234,9 @@ If an address format only yields fault responders, discovery also checks the
 other format at the confirmed bitrate for dashboard values. Fault reports
 include the responders from both probed formats.
 Functional CAN requests with multiple source IDs are still unsupported. Discovery
-uses physical requests to 7E0-7E7 or 18DA10F1 and 18DA18F1. A PID source with
-engine speed is preferred. Faults can come from other addresses. Service 01 and
+uses physical requests to 7E0-7E7 or 18DA10F1 and 18DA18F1. The [standard readings](pids.md) on Diagnostics, Dashboards and Logs include
+values unique to other responders. A source with engine speed is preferred
+for shared PIDs. Faults can come from other addresses. Service 01 and
 UDS F4 identifiers are checked separately. Conventional services 03, 07 and 0A
 are reported individually. The read-only 19 02 0C fallback has no verified SAE
 format, emissions filter or permanent status. It cannot authorize a clear.
@@ -261,7 +262,7 @@ offsets and scales with the [Jimny ECM data block](https://www.bigjimny.com/medi
 All-FF fields are unavailable for that sample. The dashboard still offers every
 mapped gauge. Other Suzuki layouts need separate
 verification before they can supply gauges.
-Generic OBD over K-line and DoIP is unsupported.
+Generic OBD over K-line, J1850 and DoIP is unsupported.
 
 ## Trip stats
 

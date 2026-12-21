@@ -12,7 +12,7 @@ use crate::{Job, Result, SIMULATOR, history, on_session, session, work};
 /// A value a gauge can show.
 #[derive(Debug, Serialize)]
 pub struct ObdPid {
-    id: u8,
+    id: u16,
     unit: &'static str,
     /// The gauge's range.
     min: f64,
@@ -22,10 +22,10 @@ pub struct ObdPid {
 /// A reading: values by PID, and why it couldn't be added to the history, if so.
 #[derive(Debug, Serialize)]
 pub struct Reading {
-    values: BTreeMap<u8, f64>,
+    values: BTreeMap<u16, f64>,
     problem: Option<String>,
     demo: bool,
-    missing: Vec<u8>,
+    missing: Vec<u16>,
     generation: u64,
 }
 
@@ -49,19 +49,23 @@ pub async fn obd_pids(
     selection: Option<ManufacturerSelection>,
 ) -> Result<Supported> {
     work(app, move |state, app| {
-        let supported = on_session(state, app, Job::ReadOnly, |s| match &selection {
-            Some(choice) => s.select_dashboard_manufacturer(choice.generation, choice.manufacturer),
-            None => s.obd_pids(),
-        })?;
-        let pids = obd::dashboard_pids()
-            .filter(|pid| pid.id != obd::FUEL_TYPE && supported.contains(&pid.id))
-            .map(|pid| ObdPid {
-                id: pid.id,
-                unit: pid.unit,
-                min: pid.min,
-                max: pid.max,
-            })
-            .collect();
+        let pids = on_session(state, app, Job::ReadOnly, |s| {
+            let supported = match &selection {
+                Some(choice) => {
+                    s.select_dashboard_manufacturer(choice.generation, choice.manufacturer)
+                }
+                None => s.obd_pids(),
+            }?;
+            s.obd_signals(&supported)
+        })?
+        .into_iter()
+        .map(|pid| ObdPid {
+            id: pid.id,
+            unit: pid.unit,
+            min: pid.min,
+            max: pid.max,
+        })
+        .collect();
         let session = session(state)?;
         Ok(Supported {
             manufacturers: session.dashboard_manufacturers(),
@@ -76,13 +80,14 @@ pub async fn obd_pids(
 #[tauri::command]
 pub async fn obd_read(
     app: AppHandle,
-    pids: Vec<u8>,
+    pids: Vec<u16>,
     day: String,
     trip: Option<history::Trip>,
 ) -> Result<Reading> {
     let (mut reading, due) = work(app.clone(), move |state, app| {
         let mut wanted = pids.clone();
-        if trip.is_some() {
+        if let Some(trip) = &trip {
+            wanted.extend(&trip.pids);
             wanted.extend(obd::TRIP_COUNTERS);
         }
         let (values, _) = on_session(state, app, Job::ReadOnly, |s| s.obd_read(&wanted))?;

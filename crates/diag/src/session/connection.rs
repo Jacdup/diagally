@@ -87,10 +87,14 @@ impl<A: Adapter> Session<A> {
         self.with_obd(|adapter, link| link.dashboard_ids(adapter, Some(manufacturer)))
     }
 
+    pub fn obd_signals(&mut self, ids: &[u8]) -> Result<Vec<obd::Pid>, Error> {
+        self.with_obd(|a, l| l.signals(a, ids))
+    }
+
     pub fn obd_read(
         &mut self,
-        pids: &[u8],
-    ) -> Result<(BTreeMap<u8, f64>, Option<Duration>), Error> {
+        pids: &[u16],
+    ) -> Result<(BTreeMap<u16, f64>, Option<Duration>), Error> {
         let previous = self.connection.sample.take();
         let values = self.with_obd(|a, l| obd::read(a, l, pids))?;
         let now = Instant::now();

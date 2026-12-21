@@ -252,6 +252,7 @@ fn driving(pid: u8, at: Duration) -> Option<f64> {
         0x05 => 88.0,
         0x06 => 1.6,
         0x07 => -2.3,
+        0x0A => 300.,
         0x0B => 30.0 + speed / 2.0,
         0x0C => 800.0 + 25.0 * speed,
         0x0D => speed,
@@ -269,6 +270,7 @@ fn driving(pid: u8, at: Duration) -> Option<f64> {
         0x42 => 14.1,
         0x46 => 17.0,
         obd::FUEL_TYPE => 1.0,
+        0x52 => 10.,
         0x5C => 92.0,
         0x5E => 1.0 + 0.06 * speed,
         _ => return None,
@@ -279,8 +281,10 @@ fn driving(pid: u8, at: Duration) -> Option<f64> {
 /// last bit set while more follow.
 fn support(block: u8) -> [u8; 4] {
     let simulated = |pid: u32| {
-        u8::try_from(pid)
-            .is_ok_and(|pid| pid == obd::MONITOR_STATUS || driving(pid, Duration::ZERO).is_some())
+        u8::try_from(pid).is_ok_and(|pid| {
+            matches!(pid, obd::MONITOR_STATUS | 0x14 | 0x67)
+                || driving(pid, Duration::ZERO).is_some()
+        })
     };
     let next = u32::from(block) + 32;
     let bits = (1..=32u32)
@@ -303,6 +307,10 @@ fn obd_reply(pids: &[u8], at: Duration, cleared: bool) -> Option<Vec<u8>> {
         } else if pid == obd::MONITOR_STATUS {
             reply.push(pid);
             reply.extend(monitor_status(cleared));
+        } else if pid == 0x14 {
+            reply.extend([pid, 100, 130]);
+        } else if pid == 0x67 {
+            reply.extend([pid, 3, 128, 119]);
         } else if let (Some(value), Some(known)) = (driving(pid, at), obd::find(pid)) {
             reply.push(pid);
             reply.extend(known.encode(value));
@@ -676,11 +684,16 @@ mod tests {
             "{:?}",
             link.supported
         );
+        let simulated: Vec<_> = simulated.into_iter().map(u16::from).collect();
         let values = obd::read(&mut simulator, &mut link, &simulated).unwrap();
         assert_eq!(values.len(), simulated.len());
         assert!((20.0..=80.0).contains(&values[&0x0D]), "{values:?}");
         assert_eq!(values[&0x05], 88.0);
-        assert_eq!(values[&obd::FUEL_TYPE], 1.0);
+        assert_eq!(values[&u16::from(obd::FUEL_TYPE)], 1.0);
+        let values = obd::read(&mut simulator, &mut link, &[0x14, 0x114, 0x167]).unwrap();
+        assert_eq!(values[&0x14], 0.5);
+        assert_eq!(values[&0x114], 1.5625);
+        assert_eq!(values[&0x167], 79.);
     }
 
     #[test]

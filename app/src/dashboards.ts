@@ -4,15 +4,15 @@
 export const defaultGauges: readonly number[] = [0x0d, 0x0c, 0x05, 0x2f, 0x0f, 0x42];
 
 /** The gauges saved as `text` (JSON), or the defaults where there is none or it is garbled. */
-export function savedGauges(text: string | null): readonly number[] {
+export function savedGauges(text: string | null, fallback: readonly number[] = defaultGauges): readonly number[] {
   try {
     const saved: unknown = JSON.parse(text ?? "null");
-    const pid = (id: unknown) => Number.isInteger(id) && (id as number) >= 0 && (id as number) <= 0xff;
-    if (Array.isArray(saved) && saved.every(pid)) return saved;
+    const pid = (id: unknown) => Number.isInteger(id) && (id as number) >= 0 && (id as number) <= 0xffff;
+    if (Array.isArray(saved) && saved.every(pid)) return [...new Set(saved)];
   } catch {
     // Garbled: the defaults, rather than a screen that won't open.
   }
-  return defaultGauges;
+  return fallback;
 }
 
 /** Keep the saved order, including when a profile supplies only a few gauges. */
@@ -58,4 +58,20 @@ export function trendPath(samples: Sample[], id: number): string {
     previous = time;
   }
   return path;
+}
+
+/** A status has a label instead of a physical unit. Freeze frames store
+ * the two-byte trouble code, including the system in its top two bits. */
+export function stateLabel(id: number, value: number, states: Record<number, Record<number, string>>) {
+  if (id === 2 && value !== 0) {
+    return "PCBU"[value >> 14] + (value & 0x3fff).toString(16).padStart(4, "0").toUpperCase();
+  }
+  return states[id]?.[value];
+}
+
+export function readingText(id: number, value: number, states: Record<number, Record<number, string>>) {
+  return stateLabel(id, value, states) ?? value.toLocaleString(undefined, {
+    maximumFractionDigits: id === 12 || id === 13 ? 0 : Math.abs(value) < 1 ? 5 : 3,
+    useGrouping: false,
+  });
 }

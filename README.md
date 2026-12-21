@@ -40,6 +40,13 @@ Choose **Export** in **Diagnostics** to preview a dated report with fresh fault 
 
 ## Dashboards and Logs
 
+**Diagnostics > Live data**, **Dashboards** and **Logs > Recorded values** share
+the [standard readings](docs/pids.md) available on the connected car. Search
+by name, choose a value and select **Add**. Each screen remembers its own list.
+In Logs, choose readings before starting a recording. Trip Stats and the CSV
+show the daily low, high and latest reading, or the latest state for switches
+and other named values.
+
 **Dashboards** shows gauges of what the engine reports over OBD-II, such as speed, engine speed, temperatures and fuel level. Add a gauge from the values the car supports, or remove one. ECU Edit, Diagnostics and Dashboards share the confirmed CAN speed. Generic OBD requires CAN. K-line and DoIP are unsupported for these OBD requests.
 
 In **Logs > Trip Stats**, choose **Start Recording** to collect readings across screens. The top bar shows when recording is active. Choose **Stop Recording** to finish. Trips are grouped by VIN and local day. Missing or conflicting VINs keep each connection separate. Use **Export CSV** for one car or **Delete** to remove a day. Demo stays in memory. Real drives are saved in `vehicle-trips.json` in the app data folder. Older estimates remain in `history.json` and are excluded from the table and CSV. Distance comes from changes in the odometer or the distance since fault codes were cleared. Average speed divides that distance by the change in engine runtime, including idle time. Short trips are limited by the car's counter resolution. Missing or reset counters leave the affected totals unavailable.

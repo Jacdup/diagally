@@ -1,0 +1,61 @@
+# Standard live readings
+
+The catalogue covers 211 current-data PIDs and 700 selectable measurements and
+states. The wire IDs run from 01 through DC except the support bitmaps, AD,
+CA and DB. There are no definitions here for DD through FF. The Swift profile
+has its own local measurements. The list has been checked against the public
+sources below. Completeness against the current licensed SAE Digital Annex
+has not been verified.
+
+## Scope
+
+- [ISO 15031-5 and SAE J1979](https://saemobilus.sae.org/standards/j1979_202505-e-e-diagnostic-test-modes)
+  define current-data reads. The app uses service 01 and the corresponding
+  F4xx identifiers with service 22 under [ISO 27145](https://www.iso.org/standard/46276.html),
+  ISO 14229 and SAE J1979-2. Both paths use the same decoder.
+- ISO 15765-2 and ISO 15765-4 carry the requests on CAN. The existing physical
+  addressing and adapter restrictions still apply. Generic reads over
+  ISO 14230-4 K-line, SAE J1850 and DoIP are outside this implementation.
+  The existing KWP2000 fault and Swift reads remain separate.
+- [SAE J2012](https://saemobilus.sae.org/standards/supplements) defines trouble
+  codes. A freeze-frame cause is displayed as a trouble code. Stored fault
+  lists, other freeze-frame services, test results, vehicle identification
+  and manufacturer-specific data identifiers are separate from current data.
+  [SAE J1062](https://webstore.ansi.org/standards/sae/sae10622019) concerns
+  snowmobile passenger handgrips.
+
+## Discovery and recording
+
+Each responding control unit advertises its own support bitmaps. Prefer the
+engine for shared PIDs. Bind each PID to one source for the connection so a
+temporary read failure cannot switch the odometer to a different unit.
+Individual fields use a 16-bit app key. The low byte is the PID and the high
+byte identifies the field in catalogue order. Only the low byte goes on the
+wire. The first field keeps the old gauge key. Preserve these assignments
+when updating the catalogue.
+
+Discovery checks records with optional fields for presence flags and lengths.
+A failed optional probe leaves the fields available for a later read.
+Transient unavailable flags and sentinel values suppress individual samples.
+Only the selected readings and active trip counters are polled after discovery.
+A trip saves daily low, high and latest values in metric units. The table and
+CSV show the latest state for categorical values. Raw samples are not stored.
+
+## Data and attribution
+
+The generated catalogue and English measurement labels adapt the
+[OBDb SAEJ1979 signal set](https://github.com/OBDb/SAEJ1979/blob/8d89d2f648d95a7ffc24d590ba15c3d71f0d14a6/signalsets/v3/default.json)
+by OBDb contributors. The data and adaptations are available under
+[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), without
+warranty. See the [source licence](https://github.com/OBDb/SAEJ1979/blob/8d89d2f648d95a7ffc24d590ba15c3d71f0d14a6/LICENSE).
+The generator selects service 01, maps units and support bits, shortens labels,
+preserves gauge ranges, distinguishes ignition types, adds optional banks,
+corrects injection timing and record widths, and fills in 6F, 7D, 87, 98, 99
+and A9. Additional references include the [public PID table](https://en.wikipedia.org/wiki/OBD-II_PIDs)
+and [J1979 tables B91 and B114](https://www.autonerdz.com/yabbfiles/Attachments/1979v3.pdf).
+
+From the project root, run `node tools/gen_pids.mjs path/to/default.json`
+with the linked file, then `cargo fmt --all`. The input digest is pinned to
+make catalogue changes explicit. Builds use checked-in data and require no
+downloads. Review new layouts against the [SAE Digital Annex](https://saemobilus.sae.org/standards/supplements)
+before extending coverage. Use synthetic payloads for tests.

@@ -24,7 +24,7 @@ struct Counters {
 }
 
 impl Counters {
-    fn read(values: &BTreeMap<u8, f64>) -> Self {
+    fn read(values: &BTreeMap<u16, f64>) -> Self {
         let word = |id| values.get(&id).filter(|&&v| v < 65535.).map(|&v| v as u64);
         Self {
             odometer: values
@@ -46,6 +46,7 @@ impl Counters {
                 .map(|km| km * 10),
         };
         Day {
+            readings: BTreeMap::new(),
             distance_tenths_km: distance,
             engine_s: self
                 .runtime
@@ -56,7 +57,34 @@ impl Counters {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Range {
+    unit: String,
+    min: f64,
+    max: f64,
+    last: f64,
+}
+
+impl Range {
+    fn sample(id: u16, value: f64) -> Self {
+        Self {
+            unit: diag::obd::unit(id).to_owned(),
+            min: value,
+            max: value,
+            last: value,
+        }
+    }
+
+    fn extend(&mut self, next: &Self) {
+        self.min = self.min.min(next.min);
+        self.max = self.max.max(next.max);
+        self.last = next.last;
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Day {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    readings: BTreeMap<u16, Range>,
     distance_tenths_km: Option<u64>,
     engine_s: Option<u64>,
 }
@@ -90,6 +118,12 @@ fn merge(days: &mut Days, key: String, delta: Day) {
                 .distance_tenths_km
                 .zip(delta.distance_tenths_km)
                 .map(|(a, b)| a + b);
+            for (&id, range) in &delta.readings {
+                day.readings
+                    .entry(id)
+                    .and_modify(|r| r.extend(range))
+                    .or_insert_with(|| range.clone());
+            }
             day.engine_s = day.engine_s.zip(delta.engine_s).map(|(a, b)| a + b);
         })
         .or_insert(delta);
@@ -102,6 +136,7 @@ enum DistanceSource {
 }
 
 struct Baseline {
+    initial: BTreeMap<u16, f64>,
     generation: u64,
     key: String,
     source: DistanceSource,
@@ -124,7 +159,7 @@ pub struct Store {
 }
 
 impl Store {
-    fn add(&self, trip: &Trip, demo: bool, day: &str, values: &BTreeMap<u8, f64>) -> bool {
+    fn add(&self, trip: &Trip, demo: bool, day: &str, values: &BTreeMap<u16, f64>) -> bool {
         let mut buffer = self.buffer.lock().unwrap();
         let source = if demo {
             "demo".to_owned()
@@ -157,14 +192,40 @@ impl Store {
             DistanceSource::Odometer => counters.since_clear = None,
             DistanceSource::SinceClear => counters.odometer = None,
         }
+        let initial = if previous.is_none() {
+            trip.pids
+                .iter()
+                .filter_map(|&id| Some((id, *values.get(&id)?)))
+                .collect()
+        } else {
+            BTreeMap::new()
+        };
         buffer.previous = Some(Baseline {
+            initial,
             generation: trip.generation,
             key: key.clone(),
             source: distance,
             counters,
         });
         let Some(last) = previous else { return false };
-        let change = last.counters.change(counters);
+        let mut change = last.counters.change(counters);
+        if last.key == key {
+            change.readings = last
+                .initial
+                .into_iter()
+                .map(|(id, value)| (id, Range::sample(id, value)))
+                .collect();
+        }
+        for &id in &trip.pids {
+            if let Some(&value) = values.get(&id) {
+                let sample = Range::sample(id, value);
+                change
+                    .readings
+                    .entry(id)
+                    .and_modify(|r| r.extend(&sample))
+                    .or_insert(sample);
+            }
+        }
         if demo {
             merge(&mut buffer.demo, key, change);
             return false;
@@ -204,7 +265,9 @@ impl Store {
         let result = append(path, &delta);
         let mut buffer = self.buffer.lock().unwrap();
         if result.is_err() {
-            for (key, d) in delta {
+            // Samples received during the failed write are newer.
+            let newer = std::mem::replace(&mut buffer.pending, delta);
+            for (key, d) in newer {
                 merge(&mut buffer.pending, key, d);
             }
         } else {
@@ -216,6 +279,8 @@ impl Store {
 
 #[derive(Deserialize)]
 pub struct Trip {
+    #[serde(default)]
+    pub pids: Vec<u16>,
     pub generation: u64,
     #[serde(default)]
     start: bool,
@@ -240,7 +305,7 @@ pub fn record(
     demo: bool,
     day: &str,
 
-    values: &BTreeMap<u8, f64>,
+    values: &BTreeMap<u16, f64>,
 ) -> bool {
     app.state::<Store>().add(trip, demo, day, values)
 }
@@ -333,8 +398,45 @@ pub async fn save_trips(app: AppHandle, csv: String) -> Result<bool> {
 mod tests {
     use super::*;
 
-    fn values(pairs: &[(u8, f64)]) -> BTreeMap<u8, f64> {
+    fn values(pairs: &[(u16, f64)]) -> BTreeMap<u16, f64> {
         pairs.iter().copied().collect()
+    }
+
+    #[test]
+    fn records_only_selected_fields_across_flushes_and_reads_old_days() {
+        let folder = Folder::new("readings");
+        let path = folder.0.join("history.json");
+        let store = Store::default();
+        let trip = Trip {
+            generation: 9,
+            vin: None,
+            start: false,
+            pids: vec![0x167, 0x51],
+        };
+        for temp in [105., 85., 95.] {
+            store.add(
+                &trip,
+                false,
+                "day",
+                &values(&[(0x167, temp), (0x51, 1.), (13, 100.)]),
+            );
+            store.flush(&path).unwrap();
+        }
+        let days = load(&path).unwrap();
+        let day = days.values().next().unwrap();
+        assert_eq!(
+            day.readings[&0x167],
+            Range {
+                unit: "\u{b0}C".into(),
+                min: 85.,
+                max: 105.,
+                last: 95.
+            }
+        );
+        assert_eq!(day.readings.len(), 2);
+        assert_eq!(day.engine_s, None);
+        let old: Day = serde_json::from_str(r#"{"distance_tenths_km":10,"engine_s":4}"#).unwrap();
+        assert!(old.readings.is_empty());
     }
 
     #[test]
@@ -360,6 +462,7 @@ mod tests {
         assert_eq!(
             a.change(b),
             Day {
+                readings: BTreeMap::new(),
                 distance_tenths_km: Some(50),
                 engine_s: None
             }
@@ -369,6 +472,7 @@ mod tests {
         assert_eq!(
             a.change(rates),
             Day {
+                readings: BTreeMap::new(),
                 distance_tenths_km: None,
                 engine_s: None
             }
@@ -395,8 +499,9 @@ mod tests {
     #[test]
     fn keeps_one_distance_source_across_midnight_and_excludes_stopped_time() {
         let store = Store::default();
-        let add = |day, start, values: &[(u8, f64)]| {
+        let add = |day, start, values: &[(u16, f64)]| {
             let trip = Trip {
+                pids: vec![],
                 generation: 1,
                 vin: None,
                 start,
@@ -421,6 +526,7 @@ mod tests {
         assert_eq!(
             buffer.demo["2026-01-02|demo"],
             Day {
+                readings: BTreeMap::new(),
                 distance_tenths_km: Some(15),
                 engine_s: Some(70)
             }
@@ -431,11 +537,12 @@ mod tests {
     fn recovers_the_same_odometer_after_a_gap_even_when_the_other_counter_keeps_reporting() {
         let store = Store::default();
         let trip = Trip {
+            pids: vec![],
             generation: 1,
             vin: None,
             start: false,
         };
-        let add = |day, pairs: &[(u8, f64)]| {
+        let add = |day, pairs: &[(u16, f64)]| {
             store.add(&trip, true, day, &values(pairs));
         };
         add("day1", &[(0xa6, 500.), (0x31, 1.)]);
@@ -454,6 +561,7 @@ mod tests {
         let store = Store::default();
         for (generation, demo) in [(1, false), (2, true), (3, false)] {
             let trip = Trip {
+                pids: vec![],
                 generation,
                 vin: None,
                 start: false,
@@ -478,6 +586,7 @@ mod tests {
         let store = Store::default();
         let add = |generation, vin: &str| {
             let trip = Trip {
+                pids: vec![],
                 generation,
                 vin: Some(vin.into()),
                 start: true,
@@ -526,6 +635,7 @@ mod tests {
     }
     fn record(path: &Path, day: &str, seconds: u64) -> Result<()> {
         let d = Day {
+            readings: BTreeMap::new(),
             distance_tenths_km: None,
             engine_s: Some(seconds),
         };

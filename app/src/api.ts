@@ -172,11 +172,12 @@ export type Manufacturer = "Suzuki";
 export type ManufacturerSelection = { manufacturer: Manufacturer; generation: number };
 
 export type ObdPid = { id: number; unit: string; min: number; max: number };
-export type Trip = { generation: number; vin: string | null; demo?: boolean; start?: boolean };
+export type Trip = { pids?: number[]; generation: number; vin: string | null; demo?: boolean; start?: boolean };
 /** Values by PID and any problem saving a trip sample. */
 export type ObdReading = { missing: number[]; demo: boolean; generation: number; values: Record<number, number>; problem: string | null };
 /** Changes in the vehicle's counters across recordings on one day. */
 export type Day = {
+  readings?: Record<number, { unit: string; min: number; max: number; last: number }>;
   distance_tenths_km: number | null;
   engine_s: number | null;
 };

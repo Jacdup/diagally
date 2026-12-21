@@ -2,6 +2,7 @@
   import { FaultScans } from "./faults";
   import { onMount, setContext } from "svelte";
   import { operations, operating } from "./operations";
+  import { availableGauges, savedGauges } from "./dashboards";
   import { TripSampler } from "./trips";
   import { reportVin } from "./diagnosticReport";
   import { api, type Card, type EcuView, type Trip } from "./api";
@@ -83,9 +84,11 @@
     starting = true;
     try {
       await sampler.finish();
-      const { generation } = await api.obdPids();
+      const { generation, pids: available } = await api.obdPids();
+      const chosen = savedGauges(localStorage.getItem("logValues"), []);
+      const pids = availableGauges(chosen, available).map((pid) => pid.id);
       const { value: vin } = reportVin(await api.vehicleInformation());
-      const next = { generation, vin };
+      const next = { generation, vin, pids };
       const first = await sampler.read(api.obdRead, [], { ...next, start: true });
       if (first.generation !== generation) {
         report(s.logs.unavailable);
@@ -206,13 +209,13 @@
     {:else if active === "ecu"}
       <EcuEdit bind:database bind:vehicles bind:vehicle bind:cards bind:searched bind:ecu {expert} />
     {:else if active === "diagnostics"}
-      <Diagnostics bind:tab={diagnosticTab} {cards} {expert} {inventory}>
+      <Diagnostics {read} {units} bind:tab={diagnosticTab} {cards} {expert} {inventory}>
         <EcuEdit scanOnly bind:database bind:vehicles bind:vehicle bind:cards bind:searched bind:ecu {expert} />
       </Diagnostics>
     {:else if active === "dashboards"}
       <Dashboards {units} {read} />
     {:else if active === "logs"}
-      <Logs {units} {connected} {trip} {starting} {toggleRecording} />
+      <Logs {read} {units} {connected} {trip} {starting} {toggleRecording} />
     {/if}
   </main>
 </div>
