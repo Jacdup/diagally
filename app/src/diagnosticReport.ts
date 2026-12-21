@@ -93,7 +93,7 @@ export async function collect(reader: Reader, cards: Card[], progress: (card: Ca
     if (card.matched === "unknown") continue;
     progress(card);
     try {
-      row.faults = await reader.readEcuFaults(card.address, card.bus);
+      row.faults = (await reader.readEcuFaults(card)).faults;
     } catch {
       // Leave the faults unavailable for this unit and continue with the next.
     }

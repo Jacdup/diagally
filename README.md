@@ -34,7 +34,7 @@ Discovery checks physical CAN addresses 7E0 through 7E7 or 18DA10F1 and 18DA18F1
 
 Choose **Export** in **Diagnostics** to preview a dated report with fresh fault and readiness results, the VIN, and available ECU identification. Scan the car in ECU faults or ECU Edit first to include additional ECUs and their decoded faults. Choose **Save HTML** for a standalone file or **Print / Save as PDF** and select a PDF printer.
 
-**ECU faults** shares the database, vehicle and scan with **ECU Edit**. Scan from either screen to read faults for each matched ECU. In Expert mode, confirm **Clear faults** on an individual ECU to clear its faults. Both fault tabs keep successful readings across screen changes during the connection. Choose **Read again** for current results.
+**ECU faults** shares the database, vehicle and scan with **ECU Edit**. Scan from either screen to read faults for each matched ECU. In Expert mode, **Clear faults** is available for exact matches from a live scan. Each confirmation is valid once for five minutes after reading that ECU. Choose **Read again** to renew it. Both fault tabs keep successful readings across screen changes during the connection. Choose **Read again** for current results.
 
 **System checks** checks a whole system, such as air conditioning, across the car's ECUs, naming the first step that fails. Systems are JSON files, so adding one needs no code: see [docs/systems.md](docs/systems.md).
 

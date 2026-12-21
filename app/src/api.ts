@@ -70,6 +70,7 @@ export type EcuView = {
 /** Values of one request's outputs by data name, or why there are none. */
 export type RequestValues = { values: Record<string, string | null>; problem: string | null };
 export type Fault = Record<string, string>;
+export type EcuReading = { faults: Fault[]; confirmation: string | null };
 export type Progress = {
   done: number;
   total: number;
@@ -343,9 +344,10 @@ export const api = {
   vehicleInformation: () => invoke<VehicleInformation>("vehicle_information"),
   obdReadiness: () => invoke<Readiness[]>("obd_readiness"),
   obdFaults: () => invoke<ObdFaults>("obd_faults"),
-  /** The faults of an ECU the last scan found, as its definition decodes them. */
-  clearEcuFaults: ({ address, bus }: Card) => invoke<void>("clear_ecu_faults", { address, bus }),
-  readEcuFaults: (address: string, bus: Card["bus"]) => invoke<Fault[]>("read_ecu_faults", { address, bus }),
+  /** Only a live, exact match with a fresh confirmation can be cleared. */
+  clearEcuFaults: ({ address, bus }: Card, confirmation: string) =>
+    invoke<void>("clear_ecu_faults", { address, bus, confirmation }),
+  readEcuFaults: ({ address, bus }: Card) => invoke<EcuReading>("read_ecu_faults", { address, bus }),
   /** Expert mode only. */
   clearObdFaults: (confirmation: string) => invoke<ClearResult[]>("clear_obd_faults", { confirmation }),
 };

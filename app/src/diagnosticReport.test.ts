@@ -40,10 +40,10 @@ test("uses the monitors from the fault read and keeps failures separate from cle
   const read = [];
   const data = await collect({
     obdFaults: async () => ({ readiness }),
-    readEcuFaults: async (address, bus) => {
+    readEcuFaults: async ({ address, bus }) => {
       read.push([address, bus]);
       if (bus === "CAN") throw Error("No reply");
-      return [];
+      return { faults: [], confirmation: null };
     },
   }, [
     { address: "01", bus: "CAN" }, { address: "01", bus: "DoIP" }, { matched: "unknown" },

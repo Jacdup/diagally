@@ -1,7 +1,7 @@
 <script lang="ts">
   import { FaultScans, title } from "./faults";
   import { getContext, onMount } from "svelte";
-  import { api, type Card, type Fault } from "./api";
+  import { api, type Card, type EcuReading } from "./api";
   import { confirm, report } from "./notice.svelte";
   import { operations, operating } from "./operations";
   import { s } from "./strings";
@@ -12,7 +12,7 @@
   let { cards, expert }: { cards: Card[]; expert: boolean } = $props();
 
   /** An ECU's faults, or why they couldn't be read. */
-  type Read = { card: Card; faults: Fault[] } | { card: Card; problem: string };
+  type Read = ({ card: Card } & EcuReading) | { card: Card; problem: string };
 
   let reads = $state.raw<Read[]>([]);
   let busy = $state(false);
@@ -27,8 +27,8 @@
       if (closed) return;
       let read: Read;
       try {
-        const faults = await scans.ecu(card, () => api.readEcuFaults(card.address, card.bus), refresh);
-        read = { card, faults };
+        const reading = await scans.ecu(card, () => api.readEcuFaults(card), refresh);
+        read = { card, ...reading };
       } catch (error) {
         read = { card, problem: String(error) };
       }
@@ -37,12 +37,12 @@
     busy = false;
   }
 
-  async function clear(card: Card) {
-    if (!expert || busy) return;
+  async function clear(card: Card, confirmation: string | null) {
+    if (!expert || busy || !confirmation) return;
     if (!(await confirm(s.ecuFaults.confirmClear(card), s.faults.clear))) return;
     scans.reset(card);
     try {
-      await api.clearEcuFaults(card);
+      await api.clearEcuFaults(card, confirmation);
     } catch (error) {
       report(error);
     }
@@ -79,12 +79,12 @@
             <span class="tag {read.faults.length ? 'fail' : 'ok'}">
               {read.faults.length ? s.faults.count(read.faults.length) : s.ecuFaults.none}
             </span>
-            {#if read.faults.length}
+            {#if read.faults.length && read.confirmation}
               <button
                 class="danger"
                 disabled={!expert || busy || $operating}
                 title={expert ? undefined : s.obd.expertToClear}
-                onclick={() => operations.run(() => clear(read.card)).catch(report)}
+                onclick={() => operations.run(() => clear(read.card, read.confirmation)).catch(report)}
               >{s.faults.clear}</button>
             {/if}
           {/if}

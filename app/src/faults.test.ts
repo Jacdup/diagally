@@ -26,7 +26,7 @@ test("retries failed ECUs but keeps successful empty reads only for the same inv
   const card = { address: "01", bus: "CAN" } as import("./api").Card;
   await assert.rejects(scans.ecu(card, async () => { throw Error("offline"); }));
   let calls = 0;
-  const read = async () => { calls++; return []; };
+  const read = async () => { calls++; return { faults: [], confirmation: null }; };
   await scans.ecu(card, read);
   await scans.ecu(card, read);
   assert.equal(calls, 1);
@@ -37,4 +37,13 @@ test("retries failed ECUs but keeps successful empty reads only for the same inv
   await scans.ecu(other, read);
   await scans.ecu(card, read);
   assert.equal(calls, 3);
+});
+
+test("report refresh replaces the cached confirmation together with its faults", async () => {
+  const scans = new FaultScans();
+  const card = { address: "01", bus: "CAN" } as import("./api").Card;
+  const read = async () => ({ faults: [{ DTC: "example" }], confirmation: "first" });
+  await scans.ecu(card, read);
+  await scans.ecu(card, async () => ({ faults: [], confirmation: null }), true);
+  assert.deepEqual(await scans.ecu(card, read), { faults: [], confirmation: null });
 });

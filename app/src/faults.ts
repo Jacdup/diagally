@@ -1,4 +1,4 @@
-import type { Card, Fault, ObdFaults } from "./api";
+import type { Card, EcuReading, Fault, ObdFaults } from "./api";
 
 /** What a fault is named by: the field naming the faulty part, which ECU files call differently, else its first. */
 export function title(fault: Fault): string {
@@ -9,7 +9,7 @@ export function title(fault: Fault): string {
 // Cards are replaced on each scan, even when the new car has the same addresses.
 export class FaultScans {
   private report?: Promise<ObdFaults>;
-  private readings = new WeakMap<Card, Promise<Fault[]>>();
+  private readings = new WeakMap<Card, Promise<EcuReading>>();
 
   reset(card?: Card) {
     this.report = undefined;
@@ -27,7 +27,7 @@ export class FaultScans {
     return request;
   }
 
-  ecu(card: Card, read: () => Promise<Fault[]>, refresh = false) {
+  ecu(card: Card, read: () => Promise<EcuReading>, refresh = false) {
     const cached = this.readings.get(card);
     if (!refresh && cached) return cached;
     const request = read();
