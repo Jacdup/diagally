@@ -2,7 +2,7 @@
   import { api, type TripPoint } from "./api";
   import { readingText, type Sample } from "./dashboards";
   import Dialog from "./Dialog.svelte";
-  import { livePoints, nearest, plot } from "./series";
+  import { livePoints, moveCursor, nearest, plot } from "./series";
   import { s } from "./strings";
   import { convert, type Units } from "./units";
 
@@ -54,6 +54,14 @@
     const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
     cursor = chart.first + (chart.last - chart.first) * (event.clientX - rect.left) / rect.width;
   }
+
+  function navigate(event: KeyboardEvent) {
+    if (!points) return;
+    const next = moveCursor(points, index, event.key);
+    if (next === undefined) return;
+    event.preventDefault();
+    cursor = next;
+  }
 </script>
 
 <Dialog wide title={s.dashboards.pids[id]} {onclose}>
@@ -77,7 +85,10 @@
           {/if}
         </div>
       {/if}
-      <div class="plot" role="img" aria-label={s.dashboards.pids[id]} onpointermove={inspect} onpointerdown={inspect}>
+      <div class="plot" role="slider" tabindex="0" aria-label={s.logs.time}
+        aria-valuemin="0" aria-valuemax={points.length - 1} aria-valuenow={index}
+        aria-valuetext={time(point[0]) + " " + format(point[1])}
+        onkeydown={navigate} onpointermove={inspect} onpointerdown={inspect}>
         <svg viewBox="0 0 600 200" preserveAspectRatio="none" aria-hidden="true">
           <path class="grid" d="M0 6H600 M0 53H600 M0 100H600 M0 147H600 M0 194H600" />
           <path class="line" d={chart.path} />
@@ -88,9 +99,6 @@
     </div>
     <div class="scale"><span>{time(chart.first)}</span><span>{time(chart.last)}</span></div>
     {#if points.length > 1}
-      <input type="range" min="0" max={points.length - 1} value={index}
-        aria-label={s.logs.time} aria-valuetext={time(point[0]) + " " + format(point[1])}
-        oninput={(event) => { cursor = points?.[event.currentTarget.valueAsNumber][0]; }} />
       <p class="muted small">{s.logs.inspect}</p>
     {/if}
     {#if !s.dashboards.states[id]}
@@ -134,5 +142,5 @@
     background: var(--accent);
   }
   .scale { color: var(--muted); font-size: 0.88rem; margin-top: -0.6rem; }
-  input { width: 100%; padding: 0; accent-color: var(--accent); }
+  .plot:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
 </style>

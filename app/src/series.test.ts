@@ -1,7 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { livePoints, plot, nearest } from "./series.ts";
+import { livePoints, plot, nearest, moveCursor } from "./series.ts";
 import type { TripPoint } from "./api";
+
+test("the focused graph steps between actual readings and stops at the ends", () => {
+  const points: TripPoint[] = [[1000, 2, true], [1300, 3, false], [4500, 6, false]];
+  assert.equal(moveCursor(points, 2, "ArrowLeft"), 1300);
+  assert.equal(moveCursor(points, 1, "ArrowRight"), 4500);
+  assert.equal(moveCursor(points, 0, "ArrowDown"), 1000);
+  assert.equal(moveCursor(points, 2, "ArrowUp"), 4500);
+  assert.equal(moveCursor(points, 1, "Home"), 1000);
+  assert.equal(moveCursor(points, 1, "End"), 4500);
+  assert.equal(moveCursor(points, 1, "Tab"), undefined);
+});
 
 test("plots elapsed time and breaks on missing samples, pauses and separate recordings", () => {
   const points = livePoints([

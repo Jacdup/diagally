@@ -22,6 +22,18 @@ export function nearest(points: TripPoint[], time: number): number {
   return left && time - points[left-1][0] < points[left][0] - time ? left - 1 : left;
 }
 
+/** Navigate by sample so even irregularly spaced readings are reachable. */
+export function moveCursor(points: TripPoint[], index: number, key: string) {
+  switch (key) {
+    case "Home": return points[0]?.[0];
+    case "End": return points.at(-1)?.[0];
+    case "ArrowDown":
+    case "ArrowLeft": return points[Math.max(0, index - 1)]?.[0];
+    case "ArrowUp":
+    case "ArrowRight": return points[Math.min(points.length - 1, index + 1)]?.[0];
+  }
+}
+
 /** One horizontal pixel can represent many readings. Keep its first, last
  * and both extremes in time order, retaining the original data for inspection. */
 export function plot(points: TripPoint[], stepped: boolean) {
