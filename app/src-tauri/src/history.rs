@@ -95,9 +95,22 @@ fn merge(days: &mut Days, key: String, delta: Day) {
         .or_insert(delta);
 }
 
+#[derive(Clone, Copy)]
+enum DistanceSource {
+    Odometer,
+    SinceClear,
+}
+
+struct Baseline {
+    generation: u64,
+    key: String,
+    source: DistanceSource,
+    counters: Counters,
+}
+
 #[derive(Default)]
 struct Buffer {
-    previous: Option<(u64, String, Counters)>,
+    previous: Option<Baseline>,
     pending: Days,
     demo: Days,
     last: Option<Instant>,
@@ -130,24 +143,28 @@ impl Store {
         let mut counters = Counters::read(values);
         // A new recording, connection or deletion establishes a fresh baseline.
         // The interval that crosses midnight belongs to the day it ends on.
-        let previous = buffer.previous.take();
-        let start = previous.and_then(|(generation, previous_key, start)| {
-            let same_car = previous_key
-                .split_once('|')
-                .is_some_and(|(_, id)| id == source);
-            (!trip.start && generation == trip.generation && same_car).then_some(start)
+        let previous = buffer.previous.take().filter(|last| {
+            !trip.start
+                && last.generation == trip.generation
+                && last.key.split_once('|').is_some_and(|(_, id)| id == source)
         });
-        if let Some(start) = start {
-            // Keep the selected distance source fixed for this recording.
-            if start.odometer.is_some() {
-                counters.since_clear = None;
-            } else {
-                counters.odometer = None;
-            }
+        let distance = match &previous {
+            Some(last) => last.source,
+            None if counters.odometer.is_some() => DistanceSource::Odometer,
+            None => DistanceSource::SinceClear,
+        };
+        match distance {
+            DistanceSource::Odometer => counters.since_clear = None,
+            DistanceSource::SinceClear => counters.odometer = None,
         }
-        buffer.previous = Some((trip.generation, key.clone(), counters));
-        let Some(start) = start else { return false };
-        let change = start.change(counters);
+        buffer.previous = Some(Baseline {
+            generation: trip.generation,
+            key: key.clone(),
+            source: distance,
+            counters,
+        });
+        let Some(last) = previous else { return false };
+        let change = last.counters.change(counters);
         if demo {
             merge(&mut buffer.demo, key, change);
             return false;
@@ -171,7 +188,7 @@ impl Store {
         if buffer
             .previous
             .as_ref()
-            .is_some_and(|(_, previous, _)| previous == key)
+            .is_some_and(|previous| previous.key == key)
         {
             buffer.previous = None;
         }
@@ -401,6 +418,26 @@ mod tests {
                 engine_s: Some(70)
             }
         );
+    }
+
+    #[test]
+    fn recovers_the_same_odometer_after_a_gap_even_when_the_other_counter_keeps_reporting() {
+        let store = Store::default();
+        let trip = Trip {
+            generation: 1,
+            vin: None,
+            start: false,
+        };
+        let add = |day, pairs: &[(u8, f64)]| {
+            store.add(&trip, true, day, &values(pairs));
+        };
+        add("day1", &[(0xa6, 500.), (0x31, 1.)]);
+        add("day1", &[(0x31, 2.)]);
+        add("day1", &[(0xa6, 502.), (0x31, 3.)]);
+        add("day2", &[(0xa6, 502.5), (0x31, 4.)]);
+        let buffer = store.buffer.lock().unwrap();
+        assert_eq!(buffer.demo["day1|demo"].distance_tenths_km, None);
+        assert_eq!(buffer.demo["day2|demo"].distance_tenths_km, Some(5));
     }
 
     #[test]
