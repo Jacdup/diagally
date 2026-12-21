@@ -126,7 +126,7 @@
     {:else if active === "ecu"}
       <EcuEdit bind:database bind:vehicles bind:vehicle bind:cards bind:searched bind:ecu {expert} />
     {:else if active === "diagnostics"}
-      <Diagnostics {adapter} {ethernetVin} {cards} {expert} {inventory} />
+      <Diagnostics {ethernetVin} {cards} {expert} {inventory} />
     {:else if active === "dashboards"}
       <Dashboards {units} />
     {:else if active === "logs"}

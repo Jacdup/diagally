@@ -30,7 +30,6 @@ pub struct UdsInformation {
     pub supplier: Option<String>,
     pub hardware_number: Option<String>,
     pub uds_version: Option<String>,
-    pub odx_file: Option<String>,
 }
 
 /// Positive replies must echo the requested InfoType or DID.
@@ -113,15 +112,13 @@ pub(crate) fn uds(
     let supplier_software_version = identifier(0xf195)?;
     let supplier = identifier(0xf18a)?;
     let hardware_number = identifier(0xf191)?;
-    let odx_file = identifier(0xf19e)?;
     Ok((vin.is_some()
         || software_version.is_some()
         || supplier_software_number.is_some()
         || supplier_software_version.is_some()
         || supplier.is_some()
         || hardware_number.is_some()
-        || uds_version.is_some()
-        || odx_file.is_some())
+        || uds_version.is_some())
     .then_some(UdsInformation {
         ecu,
         bus,
@@ -132,7 +129,6 @@ pub(crate) fn uds(
         supplier,
         hardware_number,
         uds_version,
-        odx_file,
     }))
 }
 

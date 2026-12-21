@@ -239,7 +239,6 @@ export type VehicleInformation = {
     supplier: string | null;
     hardware_number: string | null;
     uds_version: string | null;
-    odx_file: string | null;
   }[];
 };
 

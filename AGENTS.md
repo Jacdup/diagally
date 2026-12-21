@@ -28,6 +28,8 @@ derivative of ddt4all.
 - **UI text** is short and plain. It names no implementation details and makes no
   comparisons with ddt4all. All of it lives in `app/src/strings.ts`. The interface stays
   minimal: few buttons, no clutter.
+  Apply the same rule to reports and exports. Use plain names for control units and
+  keep protocol names, request identifiers, data sources, and raw errors out of user-facing text.
 - **Git.**
   - Work in `C:/DEV/diagally` by default. Create a separate Git worktree only when
     the owner explicitly asks for one.

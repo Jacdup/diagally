@@ -9,8 +9,8 @@
   import SystemChecks from "./SystemChecks.svelte";
 
   /** `cards`: the ECUs ECU Edit's last scan found. */
-  let { cards, expert, inventory, adapter, ethernetVin }: {
-    inventory: number; cards: Card[]; expert: boolean; adapter: string; ethernetVin: string;
+  let { cards, expert, inventory, ethernetVin }: {
+    inventory: number; cards: Card[]; expert: boolean; ethernetVin: string;
   } = $props();
 
   let exporting = $state(false);
@@ -22,7 +22,7 @@
 </script>
 
 {#if exporting}
-  <DiagnosticReport {cards} {adapter} {ethernetVin} {inventory} onclose={() => (exporting = false)} />
+  <DiagnosticReport {cards} {ethernetVin} {inventory} onclose={() => (exporting = false)} />
 {:else}
   <nav class="tabs" style:flex-wrap="wrap" aria-label={s.screens.diagnostics}>
     {#each tabs as name (name)}
