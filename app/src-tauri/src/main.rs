@@ -1088,6 +1088,7 @@ fn main() {
             diagnostics::obd_readiness,
             diagnostics::clear_obd_faults,
             diagnostics::read_ecu_faults,
+            diagnostics::clear_ecu_faults,
             dashboards::obd_pids,
             dashboards::obd_read,
             history::history,

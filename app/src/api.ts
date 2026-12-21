@@ -348,6 +348,7 @@ export const api = {
   obdReadiness: () => invoke<Readiness[]>("obd_readiness"),
   obdFaults: () => invoke<ObdFaults>("obd_faults"),
   /** The faults of an ECU the last scan found, as its definition decodes them. */
+  clearEcuFaults: ({ address, bus }: Card) => invoke<void>("clear_ecu_faults", { address, bus }),
   readEcuFaults: (address: string, bus: Card["bus"]) => invoke<Fault[]>("read_ecu_faults", { address, bus }),
   /** Expert mode only. */
   clearObdFaults: (confirmation: string) => invoke<ClearResult[]>("clear_obd_faults", { confirmation }),

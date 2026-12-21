@@ -1,4 +1,10 @@
+<script module lang="ts">
+  const tabs = ["obd", "ecu", "readiness", "systems"] as const;
+  export type DiagnosticTab = (typeof tabs)[number];
+</script>
+
 <script lang="ts">
+  import type { Snippet } from "svelte";
   import { operating } from "./operations";
   import { type Card } from "./api";
   import { s } from "./strings";
@@ -8,14 +14,14 @@
   import Readiness from "./Readiness.svelte";
   import SystemChecks from "./SystemChecks.svelte";
 
-  /** `cards`: the ECUs ECU Edit's last scan found. */
-  let { cards, expert, inventory }: {
-    inventory: number; cards: Card[]; expert: boolean;
-  } = $props();
-
   let exporting = $state(false);
-  const tabs = ["obd", "ecu", "readiness", "systems"] as const;
-  let tab = $state<(typeof tabs)[number]>("obd");
+  let { cards, expert, inventory, children, tab = $bindable() }: {
+    cards: Card[];
+    expert: boolean;
+    inventory: number;
+    children: Snippet;
+    tab: DiagnosticTab;
+  } = $props();
 
   /** The ECUs with a definition, whose faults and systems can be read. */
   const defined = $derived(cards.filter((card) => card.matched !== "unknown"));
@@ -34,7 +40,10 @@
   {#if tab === "obd"}
     <ObdFaults {expert} />
   {:else if tab === "ecu"}
-    <EcuFaults cards={defined} />
+    {@render children()}
+    {#key cards}
+      {#if cards.length}<EcuFaults cards={defined} {expert} />{/if}
+    {/key}
   {:else if tab === "readiness"}
     <Readiness />
   {:else}

@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { FaultScans } from "./faults";
+  import { onMount, setContext } from "svelte";
   import { operations, operating } from "./operations";
   import { api, type Card, type EcuView } from "./api";
   import { report } from "./notice.svelte";
@@ -8,7 +9,7 @@
   import type { Units } from "./units";
   import Connect from "./Connect.svelte";
   import Dashboards from "./Dashboards.svelte";
-  import Diagnostics from "./Diagnostics.svelte";
+  import Diagnostics, { type DiagnosticTab } from "./Diagnostics.svelte";
   import EcuEdit from "./EcuEdit.svelte";
   import Icon from "./Icon.svelte";
   import Logs from "./Logs.svelte";
@@ -19,10 +20,12 @@
 
   // What the screens share: the connection, the database, the last scan, the ECU
   // open, and settings.
-  let active = $state<ScreenId>("ecu");
+  const scans = setContext(FaultScans, new FaultScans());
+  let diagnosticTab = $state<DiagnosticTab>("obd");
+  let active = $state<ScreenId>(screens[0].id);
   /** The adapter's identity; empty while not connected. */
   let adapter = $state("");
-  /** The open database's path; empty until ECU Edit opens one. */
+  /** The open database's path; empty until one is opened. */
   let database = $state("");
   let vehicles = $state<[string, string][]>([]);
   let vehicle = $state("");
@@ -50,6 +53,7 @@
   onMount(() => {
     const listener = api.onInventoryInvalidated(() => {
       ecu = null;
+      scans.reset();
       inventory++;
       cards = [];
       searched = false;
@@ -58,6 +62,8 @@
   });
 
   function onconnected(identity: string) {
+    scans.reset();
+    diagnosticTab = "obd";
     adapter = identity;
     database = "";
     vehicles = [];
@@ -122,7 +128,9 @@
     {:else if active === "ecu"}
       <EcuEdit bind:database bind:vehicles bind:vehicle bind:cards bind:searched bind:ecu {expert} />
     {:else if active === "diagnostics"}
-      <Diagnostics {cards} {expert} {inventory} />
+      <Diagnostics bind:tab={diagnosticTab} {cards} {expert} {inventory}>
+        <EcuEdit scanOnly bind:database bind:vehicles bind:vehicle bind:cards bind:searched bind:ecu {expert} />
+      </Diagnostics>
     {:else if active === "dashboards"}
       <Dashboards {units} />
     {:else if active === "logs"}

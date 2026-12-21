@@ -94,6 +94,21 @@ pub async fn clear_obd_faults(
 /// its definition decodes them.
 #[tauri::command]
 pub async fn read_ecu_faults(app: AppHandle, address: String, bus: Protocol) -> Result<Vec<Fault>> {
+    with_ecu(app, address, bus, Job::Definition, Session::read_faults).await
+}
+
+#[tauri::command]
+pub async fn clear_ecu_faults(app: AppHandle, address: String, bus: Protocol) -> Result<()> {
+    with_ecu(app, address, bus, Job::Write, Session::clear_faults).await
+}
+
+async fn with_ecu<T: Send + 'static>(
+    app: AppHandle,
+    address: String,
+    bus: Protocol,
+    kind: Job,
+    action: fn(&mut crate::DiagSession) -> std::result::Result<T, Error>,
+) -> Result<T> {
     work(app, move |state, app| {
         let found = state
             .found()
@@ -107,10 +122,10 @@ pub async fn read_ecu_faults(app: AppHandle, address: String, bus: Protocol) -> 
             .ok_or("No definition for this ECU")?;
         let db = state.db.as_mut().ok_or(NO_DATABASE)?;
         let file = db.ecu_file(href).map_err(text)?;
-        on_session(state, app, Job::Definition, |session| {
+        on_session(state, app, kind, |session| {
             session.aside(|session| {
                 session.open_found(file.clone(), &found)?;
-                session.read_faults()
+                action(session)
             })
         })
     })
