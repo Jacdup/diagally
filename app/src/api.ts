@@ -171,7 +171,8 @@ export type Manufacturer = "Suzuki";
 export type ManufacturerSelection = { manufacturer: Manufacturer; generation: number };
 
 export type ObdPid = { id: number; unit: string; min: number; max: number };
-/** Values by PID, and why the reading couldn't be added to the day's history, if so. */
+export type Trip = { generation: number; vin: string | null; demo?: boolean };
+/** Values by PID and any problem saving a trip sample. */
 export type ObdReading = { missing: number[]; demo: boolean; generation: number; values: Record<number, number>; problem: string | null };
 /** A day's driving, in metric units. `fuel_l` is null where fuel use couldn't be told. */
 export type Day = {
@@ -339,9 +340,11 @@ export const api = {
   /** The OBD values the car supports, finding where its engine answers the first time. */
   obdPids: (selection?: ManufacturerSelection) =>
     invoke<{ generation: number; pids: ObdPid[]; manufacturers: Manufacturer[] }>("obd_pids", { selection }),
-  /** Reads `pids`, adding the reading to today's history. */
-  obdRead: (pids: number[]) => invoke<ObdReading>("obd_read", { pids, day: today() }),
-  /** The days recorded, by date (YYYY-MM-DD). */
+  /** Only an active trip adds readings to the history. */
+  obdRead: (pids: number[], trip?: Trip) => invoke<ObdReading>("obd_read", { pids, day: today(), trip }),
+  deleteDay: (key: string) => invoke<void>("delete_day", { key }),
+  saveTrips: (csv: string) => invoke<boolean>("save_trips", { csv }),
+  /** Local date and car, separated by a pipe. */
   history: () => invoke<Record<string, Day>>("history"),
   saveDiagnostics: (html: string) => invoke<boolean>("save_diagnostics", { html }),
   vehicleInformation: () => invoke<VehicleInformation>("vehicle_information"),

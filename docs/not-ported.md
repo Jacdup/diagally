@@ -262,3 +262,7 @@ All-FF fields are unavailable for that sample. The dashboard still offers every
 mapped gauge. Other Suzuki layouts need separate
 verification before they can supply gauges.
 Generic OBD over K-line and DoIP is unsupported.
+
+## Trip stats
+
+Trip recording in Logs runs across screens until stopped or disconnected. It groups daily totals by VIN and exports one car at a time as CSV. Live screen recording remains separate.

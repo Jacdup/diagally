@@ -1,5 +1,5 @@
 //! The Logs screen's history: what each day's driving added up to, from the
-//! OBD values Dashboards read while open. One JSON file with a row per day and connection.
+//! recorded readings. A day belongs to one VIN, or one unidentified connection.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -15,7 +15,7 @@ use tauri::{AppHandle, Manager};
 
 use crate::{Result, text};
 
-/// The PIDs the history adds up, read with whatever Dashboards shows.
+/// The PIDs needed during a recording.
 pub const NEEDS: [u8; 5] = [0x0C, 0x0D, 0x10, obd::FUEL_TYPE, 0x5E];
 
 /// Petrol's fuel type code (ISO 15031-5), mass of air burnt per mass of fuel,
@@ -139,7 +139,7 @@ pub struct Store {
 impl Store {
     fn add(
         &self,
-        generation: u64,
+        trip: &Trip,
         demo: bool,
         day: &str,
         seconds: f64,
@@ -154,18 +154,37 @@ impl Store {
                 .add(seconds, values);
             return false;
         }
-        let epoch = self.epoch.get_or_init(|| {
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        });
-        let key = format!("{day}|{epoch:x}-{}-{generation}", std::process::id());
+        let source = if let Some(vin) = &trip.vin {
+            format!("vin:{vin}")
+        } else {
+            let epoch = self.epoch.get_or_init(|| {
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos()
+            });
+            format!("{epoch:x}-{}-{}", std::process::id(), trip.generation)
+        };
+        let key = format!("{day}|{source}");
         buffer.pending.entry(key).or_default().add(seconds, values);
         buffer
             .last
             .is_none_or(|t| t.elapsed() >= Duration::from_secs(5))
     }
+    fn delete(&self, path: &Path, key: &str) -> Result<()> {
+        let _writer = self.writer.lock().map_err(text)?;
+        let mut buffer = self.buffer.lock().map_err(text)?;
+        if key.ends_with("|demo") {
+            buffer.demo.remove(key);
+        } else {
+            update(path, |days| {
+                days.remove(key);
+            })?;
+            buffer.pending.remove(key);
+        }
+        Ok(())
+    }
+
     fn flush(&self, path: &Path) -> Result<()> {
         let _writer = self.writer.lock().map_err(text)?;
         let delta = std::mem::take(&mut self.buffer.lock().unwrap().pending);
@@ -185,16 +204,33 @@ impl Store {
     }
 }
 
+#[derive(Deserialize)]
+pub struct Trip {
+    pub generation: u64,
+    pub vin: Option<String>,
+}
+
+impl Trip {
+    pub fn matches(&self, generation: u64) -> bool {
+        self.generation == generation
+            && self.vin.as_ref().is_none_or(|vin| {
+                vin.len() == 17
+                    && vin
+                        .bytes()
+                        .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+            })
+    }
+}
+
 pub fn sample(
     app: &AppHandle,
-    generation: u64,
+    trip: &Trip,
     demo: bool,
     day: &str,
     seconds: f64,
     values: &BTreeMap<u8, f64>,
 ) -> bool {
-    app.state::<Store>()
-        .add(generation, demo, day, seconds, values)
+    app.state::<Store>().add(trip, demo, day, seconds, values)
 }
 
 pub fn flush(app: &AppHandle) -> Result<()> {
@@ -202,6 +238,14 @@ pub fn flush(app: &AppHandle) -> Result<()> {
 }
 
 fn append(path: &Path, delta: &Days) -> Result<()> {
+    update(path, |days| {
+        for (key, d) in delta {
+            days.entry(key.clone()).or_default().merge(d)
+        }
+    })
+}
+
+fn update(path: &Path, change: impl FnOnce(&mut Days)) -> Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(text)?;
     }
@@ -214,9 +258,7 @@ fn append(path: &Path, delta: &Days) -> Result<()> {
         .map_err(text)?;
     lock.lock().map_err(text)?;
     let mut days = load(path)?;
-    for (key, d) in delta {
-        days.entry(key.clone()).or_default().merge(d)
-    }
+    change(&mut days);
     let partial = path.with_extension(format!(
         "{}.{}.partial",
         std::process::id(),
@@ -245,6 +287,27 @@ pub fn history(app: AppHandle) -> Result<Days> {
     let mut days = load(&path(&app)?)?;
     days.extend(app.state::<Store>().buffer.lock().unwrap().demo.clone());
     Ok(days)
+}
+
+#[tauri::command]
+pub fn delete_day(app: AppHandle, key: String) -> Result<()> {
+    app.state::<Store>().delete(&path(&app)?, &key)
+}
+
+#[tauri::command]
+pub async fn save_trips(app: AppHandle, csv: String) -> Result<bool> {
+    use tauri_plugin_dialog::DialogExt;
+    let Some(file) = app
+        .dialog()
+        .file()
+        .add_filter("CSV", &["csv"])
+        .set_file_name("trips.csv")
+        .blocking_save_file()
+    else {
+        return Ok(false);
+    };
+    fs::write(file.into_path().map_err(text)?, csv).map_err(text)?;
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -344,7 +407,16 @@ mod tests {
         let path = folder.0.join("history.json");
         let store = Store::default();
         for (id, demo) in [(1, false), (2, true), (3, false)] {
-            store.add(id, demo, "2026-01-01", 60., &values(&[(13, 60.)]));
+            store.add(
+                &Trip {
+                    generation: id,
+                    vin: None,
+                },
+                demo,
+                "2026-01-01",
+                60.,
+                &values(&[(13, 60.)]),
+            );
         }
         fs::create_dir_all(&folder.0).unwrap();
         fs::write(&path, "bad").unwrap();
@@ -356,6 +428,35 @@ mod tests {
         assert!(days.values().all(|day| day.distance_km == 1.));
         assert_eq!(store.buffer.lock().unwrap().demo.len(), 1);
     }
+    #[test]
+    fn merges_connections_by_vin_and_deletes_saved_and_buffered_samples_for_only_one_car() {
+        let folder = Folder::new("by-vin");
+        let path = folder.0.join("history.json");
+        let store = Store::default();
+        let add = |generation, vin: &str| {
+            let trip = Trip {
+                generation,
+                vin: Some(vin.into()),
+            };
+            assert!(trip.matches(generation));
+            assert!(!trip.matches(generation + 1));
+            store.add(&trip, false, "2026-01-01", 60., &values(&[(13, 60.)]));
+        };
+        add(1, "ZZZTEST0000000001");
+        add(2, "ZZZTEST0000000002");
+        store.flush(&path).unwrap();
+        add(3, "ZZZTEST0000000001");
+        store.flush(&path).unwrap();
+        let key = "2026-01-01|vin:ZZZTEST0000000001";
+        assert_eq!(load(&path).unwrap()[key].distance_km, 2.);
+        add(3, "ZZZTEST0000000001");
+        store.delete(&path, key).unwrap();
+        store.flush(&path).unwrap();
+        let days = load(&path).unwrap();
+        assert_eq!(days.len(), 1);
+        assert_eq!(days["2026-01-01|vin:ZZZTEST0000000002"].distance_km, 1.);
+    }
+
     #[test]
     fn tracks_partial_coverage() {
         let mut d = Day::default();

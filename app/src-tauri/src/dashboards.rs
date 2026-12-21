@@ -1,5 +1,5 @@
 //! The Dashboards screen: the OBD values the car supports, read over and over
-//! while it is open, each reading added to the day's history (`history`).
+//! for gauges and for the trip recorder.
 
 use std::collections::BTreeMap;
 
@@ -75,9 +75,17 @@ pub async fn obd_pids(
 /// Reads `pids`, and what the history needs, adding the reading to `day`, the
 /// UI's local date, if the last one came less than `GAP` before.
 #[tauri::command]
-pub async fn obd_read(app: AppHandle, pids: Vec<u8>, day: String) -> Result<Reading> {
+pub async fn obd_read(
+    app: AppHandle,
+    pids: Vec<u8>,
+    day: String,
+    trip: Option<history::Trip>,
+) -> Result<Reading> {
     let (mut reading, due) = work(app.clone(), move |state, app| {
-        let wanted: Vec<_> = pids.iter().chain(&history::NEEDS).copied().collect();
+        let mut wanted = pids.clone();
+        if trip.is_some() {
+            wanted.extend(history::NEEDS);
+        }
         let (values, elapsed) = on_session(state, app, Job::ReadOnly, |s| s.obd_read(&wanted))?;
         let generation = session(state)?.generation();
         let demo = state.adapter == SIMULATOR;
@@ -85,9 +93,13 @@ pub async fn obd_read(app: AppHandle, pids: Vec<u8>, day: String) -> Result<Read
             .into_iter()
             .filter(|id| !values.contains_key(id))
             .collect();
-        let due = elapsed.is_some_and(|elapsed| {
-            history::sample(app, generation, demo, &day, elapsed.as_secs_f64(), &values)
-        });
+        // A reconnect during the read must never put another car's data in this trip.
+        let due = trip
+            .filter(|trip| trip.matches(generation))
+            .zip(elapsed)
+            .is_some_and(|(trip, elapsed)| {
+                history::sample(app, &trip, demo, &day, elapsed.as_secs_f64(), &values)
+            });
         Ok((
             Reading {
                 values,

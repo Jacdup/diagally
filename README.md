@@ -42,7 +42,7 @@ Choose **Export** in **Diagnostics** to preview a dated report with fresh fault 
 
 **Dashboards** shows gauges of what the engine reports over OBD-II, such as speed, engine speed, temperatures and fuel level. Add a gauge from the values the car supports, or remove one. ECU Edit, Diagnostics and Dashboards share the confirmed CAN speed. Generic OBD requires CAN. K-line and DoIP are unsupported for these OBD requests.
 
-**Logs** groups readings by local day and connection while Dashboards is open. Demo stays in memory. Real drives are buffered and saved to `history.json` in the app data folder (`%APPDATA%\app.diagally` on Windows). Older totals are unassigned. Missing speed or fuel data limits the figures shown. Fuel estimates based on petrol air flow assume a fixed mixture and can overstate consumption during fuel cut.
+In **Logs > Trip Stats**, choose **Start Recording** to collect readings across screens. The top bar shows when recording is active. Choose **Stop Recording** to finish. Trips are grouped by VIN and local day. Missing or conflicting VINs keep each connection separate. Use **Export CSV** for one car or **Delete** to remove a day. Demo stays in memory. Real drives are buffered and saved to `history.json` in the app data folder (`%APPDATA%\app.diagally` on Windows). Older totals are unassigned. Missing speed or fuel data limits the figures shown. Fuel estimates based on petrol air flow assume a fixed mixture and can overstate consumption during fuel cut.
 
 ## Translations
 

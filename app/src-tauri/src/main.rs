@@ -1092,6 +1092,8 @@ fn main() {
             dashboards::obd_pids,
             dashboards::obd_read,
             history::history,
+            history::delete_day,
+            history::save_trips,
         ])
         .build(tauri::generate_context!())
         .expect("the window opens")
