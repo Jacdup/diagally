@@ -15,6 +15,8 @@ derivative of ddt4all.
   clear, tested, documented. `CLAUDE.md` is the owner's file: read it, never edit it.
 - **Tests come with every change, but preferably before the code is written** New behaviour gets a test beside it. Prefer to write a test before code changes to avoid simply testing the introduced bugs. Bug fixes get a
   test that fails without the fix. Do not chase line/statement coverage percentages with trivial getters, mock-echoing assertions, or snapshot spam. 
+- **Use ISO standards by default.** Use ISO-standard diagnostic services and identifiers
+  for new vehicle reads. Use the DDT database when the owner explicitly requests it.
 - **Port ddt4all faithfully.** Where diagally deliberately differs, or hasn't ported
   something yet, say so in [docs/not-ported.md](docs/not-ported.md) in the same commit.
 - **Nothing from a real car or the ECU database goes in the repo.** That means VINs, part numbers, and content derived from `ecu.zip` or DDT2000 data. Use made-up
