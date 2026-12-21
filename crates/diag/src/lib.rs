@@ -5,6 +5,7 @@ pub mod db;
 pub mod doip;
 pub mod elm;
 pub mod hex;
+pub mod identification;
 pub mod macros;
 pub mod obd;
 pub mod proto;

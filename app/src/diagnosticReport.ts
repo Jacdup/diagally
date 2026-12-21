@@ -1,4 +1,15 @@
-import type { api, Card, Fault, ObdFaults, Readiness } from "./api";
+import type { api, Card, Fault, ObdFaults, Readiness, VehicleInformation } from "./api";
+
+export function reportVin(information: VehicleInformation, ethernetVin: string) {
+  const obd = information.obd.find((row) => row.vin);
+  if (obd?.vin) return { value: obd.vin, source: "obd", ecu: obd.ecu } as const;
+  const uds = information.uds.find((row) => row.vin);
+  if (uds?.vin) return { value: uds.vin, source: "uds", ecu: uds.ecu } as const;
+  if (/^(?!0{17}$)[A-HJ-NPR-Z0-9]{17}$/.test(ethernetVin)) {
+    return { value: ethernetVin, source: "doip", ecu: null } as const;
+  }
+  return null;
+}
 
 type Reader = Pick<typeof api, "obdFaults" | "obdReadiness" | "readEcuFaults">;
 type EcuResult = { card: Card; faults?: Fault[]; problem?: string };

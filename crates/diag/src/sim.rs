@@ -175,9 +175,19 @@ impl<R: Read + Seek> Adapter for Simulator<R> {
             _ => None,
         };
         let reply = match (obd, payload) {
+            (Some(OBD_ENGINE), [0x09, 0x00]) => Some(vec![0x49, 0x00, 0x54, 0x40, 0x00, 0x00]),
             (Some(OBD_ENGINE), [0x09, 0x02]) => {
                 Some([&[0x49, 0x02, 0x01][..], b"ZZZTEST0000000001"].concat())
             }
+            (Some(OBD_ENGINE), [0x09, 0x04]) => Some(b"\x49\x04\x01DEMO-ENG-01\0\0\0\0\0".to_vec()),
+            (Some(OBD_ENGINE), [0x09, 0x06]) => {
+                Some(vec![0x49, 0x06, 0x01, 0xDE, 0xAD, 0xBE, 0xEF])
+            }
+            (Some(OBD_ENGINE), [0x09, 0x0a]) => {
+                Some(b"\x49\x0a\x01ECM\0-EngineControl\0\0".to_vec())
+            }
+            (Some(OBD_ENGINE), [0x22, 0xf1, 0x89]) => Some(b"\x62\xf1\x89DEMO-1.2".to_vec()),
+            (Some(OBD_ENGINE), [0x22, 0xff, 0x00]) => Some(vec![0x62, 0xff, 0x00, 3, 0, 0, 0]),
             (Some(OBD_ENGINE), [0x01, pids @ ..]) => {
                 obd_reply(pids, self.started.elapsed(), self.obd_cleared)
             }
@@ -495,12 +505,16 @@ mod tests {
     }
 
     #[test]
-    fn reports_the_demo_vin_through_obd() {
-        let mut session = Session::new(Simulator::new(database()));
-        assert_eq!(
-            session.vehicle_vin().unwrap().as_deref(),
-            Some("ZZZTEST0000000001")
-        );
+    fn reports_standard_demo_identification_without_an_ecu_database() {
+        let mut session = Session::new(Simulator::new(Database::empty()));
+        let info = session.vehicle_information().unwrap();
+        let engine = &info.obd[0];
+        assert_eq!(engine.vin.as_deref(), Some("ZZZTEST0000000001"));
+        assert_eq!(engine.ecu_name.as_deref(), Some("ECM - EngineControl"));
+        assert_eq!(engine.calibration_ids, ["DEMO-ENG-01"]);
+        assert_eq!(engine.calibration_verification_numbers, ["DEADBEEF"]);
+        assert_eq!(info.uds[0].software_version.as_deref(), Some("DEMO-1.2"));
+        assert_eq!(info.uds[0].uds_version.as_deref(), Some("3.0.0.0"));
     }
 
     #[test]

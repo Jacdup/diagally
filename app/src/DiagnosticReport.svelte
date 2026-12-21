@@ -1,17 +1,17 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { api, type Card } from "./api";
-  import { collect, documentHtml, type Diagnostics } from "./diagnosticReport";
+  import { api, type Card, type VehicleInformation } from "./api";
+  import { collect, documentHtml, reportVin, type Diagnostics } from "./diagnosticReport";
   import { title } from "./faults";
   import { report, say } from "./notice.svelte";
   import { meanings, type CodeInfo } from "./obdCodes";
   import { operations, operating } from "./operations";
-  import { s, language, matchText } from "./strings";
+  import { s, language } from "./strings";
   import "./report.css";
   import css from "./report.css?inline";
 
-  let { cards, vehicle, adapter, ethernetVin, inventory, onclose }: {
-    cards: Card[]; vehicle: string; adapter: string; ethernetVin: string; inventory: number; onclose: () => void;
+  let { cards, adapter, ethernetVin, inventory, onclose }: {
+    cards: Card[]; adapter: string; ethernetVin: string; inventory: number; onclose: () => void;
   } = $props();
   const labels = s.diagnosticReport;
   const stamp = new Date().toLocaleString();
@@ -20,7 +20,14 @@
   let article = $state<HTMLElement>();
   let status = $state(s.obd.reading);
   let data = $state.raw<Diagnostics>();
-  let vin = $state("");
+  let identification = $state.raw<VehicleInformation>({ obd: [], uds: [] });
+  let identificationProblem = $state("");
+  const vin = $derived(reportVin(identification, ethernetVin));
+  const vinSources = {
+    obd: labels.obdIdentification,
+    uds: labels.udsIdentification,
+    doip: labels.doipIdentification,
+  };
   let sourceInventory = $state<number>();
   const stale = $derived(sourceInventory !== undefined && sourceInventory !== inventory);
   let info = $state.raw<Record<string, CodeInfo>>({});
@@ -30,14 +37,11 @@
       sourceInventory = inventory;
       const result = await collect(api, cards, (card) => status = s.diagnostics.reading(card.name));
       if (stale) return;
-      if (/^(?!0{17}$)[A-HJ-NPR-Z0-9]{17}$/.test(ethernetVin)) {
-        vin = ethernetVin;
-      } else if (result.obd || result.readiness?.length) {
-        try {
-          vin = await api.vehicleVin() ?? "";
-        } catch {
-          // Identification is optional. The fault and readiness results still apply.
-        }
+      status = labels.readingIdentification;
+      try {
+        identification = await api.vehicleInformation();
+      } catch (error) {
+        identificationProblem = String(error);
       }
       if (result.obd?.codes.some((code) => code.uds_status === null)) {
         try {
@@ -73,9 +77,39 @@
   <article class="diagnostic-report" bind:this={article}>
     <h1>{labels.title}</h1>
     <p>diagally · {stamp}</p>
-    <p><strong>{s.utilities.vin}</strong> · {vin || labels.vinUnavailable}</p>
-    {#if vehicle}<p>{labels.selected} · {vehicle}</p>{/if}
     {#if adapter}<p>{s.connect.connection} · {adapter}</p>{/if}
+
+    <h2>{labels.identification}</h2>
+    <p><strong>{s.utilities.vin}</strong> · {vin?.value ?? labels.vinUnavailable}
+      {#if vin}({vinSources[vin.source]}{vin.ecu ? ` · ${s.obd.ecu(vin.ecu)}` : ""}){/if}
+    </p>
+    {#each identification.obd as row (row.ecu)}
+      {#if row.ecu_name || row.calibration_ids.length || row.calibration_verification_numbers.length}
+        <h3>{s.obd.ecu(row.ecu)} · {labels.obdIdentification}</h3>
+        {#if row.ecu_name}<p>{s.info.name} · {row.ecu_name}</p>{/if}
+        {#if row.calibration_ids.length}<p>{labels.calibrationIds} · {row.calibration_ids.join(", ")}</p>{/if}
+        {#if row.calibration_verification_numbers.length}
+          <p>{labels.calibrationVerificationNumbers} · {row.calibration_verification_numbers.join(", ")}</p>
+        {/if}
+      {/if}
+    {/each}
+    {#each identification.uds as row (row.bus + row.ecu)}
+      <h3>{s.obd.ecu(row.ecu)} · {row.bus} · {labels.udsIdentification}</h3>
+      {#each [
+        [labels.softwareVersion, row.software_version],
+        [labels.supplierSoftwareNumber, row.supplier_software_number],
+        [labels.supplierSoftwareVersion, row.supplier_software_version],
+        [s.info.supplier, row.supplier],
+        [labels.hardwareNumber, row.hardware_number],
+        [labels.udsVersion, row.uds_version ?? labels.fieldUnavailable],
+        [labels.odxFile, row.odx_file],
+      ] as [label, value]}
+        {#if value}<p>{label} · {value}</p>{/if}
+      {/each}
+    {/each}
+    {#if !identification.obd.length && !identification.uds.length}
+      <p>{identificationProblem || labels.identityUnavailable}</p>
+    {/if}
 
     <h2>{s.diagnostics.tabs.obd}</h2>
     {#if obd}
@@ -133,19 +167,7 @@
 
     <h2>{s.diagnostics.tabs.ecu}</h2>
     {#each data.ecus as row}
-      {@const identity = [
-        [labels.softwareVersion, row.card.ident.soft_version],
-        [s.info.diagnosticVersion, row.card.ident.diagnostic_version],
-        [s.info.supplier, row.card.ident.supplier_code],
-        [s.info.version, row.card.ident.version],
-      ].filter(([, value]) => value.trim())}
       <h3>{row.card.name} · {row.card.group} · {row.card.bus} {row.card.address}</h3>
-      {#each identity as [label, value]}
-        <p>{label} · {value.trim()}</p>
-      {:else}
-        <p>{labels.identityUnavailable}</p>
-      {/each}
-      {#if row.card.matched !== "unknown"}<p>{s.info.match} · {matchText(row.card)}</p>{/if}
       {#if row.faults}
         {#each row.faults as fault}
           <section>

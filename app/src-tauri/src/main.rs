@@ -1081,7 +1081,7 @@ fn main() {
             diagnostics::read_system_ecu,
             diagnostics::evaluate_system,
             diagnostics::save_diagnostics,
-            diagnostics::vehicle_vin,
+            diagnostics::vehicle_information,
             diagnostics::obd_faults,
             diagnostics::obd_readiness,
             diagnostics::clear_obd_faults,

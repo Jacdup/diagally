@@ -13,6 +13,7 @@ use serde::Serialize;
 
 use crate::elm::{self, CanBitRate};
 use crate::hex;
+use crate::identification::{self, VehicleInformation};
 use crate::session::Adapter;
 
 /// Service 01: current data.
@@ -63,7 +64,7 @@ const TWENTY_NINE_BIT: [Ecu; 2] = [ecu("18DA10F1", "18DAF110"), ecu("18DA18F1", 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Ecu {
     pub request_id: &'static str,
-    response_id: &'static str,
+    pub(crate) response_id: &'static str,
 }
 
 const fn ecu(request_id: &'static str, response_id: &'static str) -> Ecu {
@@ -492,42 +493,45 @@ fn reach<A: Adapter + ?Sized>(
     adapter.connect_can(ecu.request_id, ecu.request_id, ecu.response_id, Some(rate))
 }
 
-/// Ask the discovered emissions ECUs for the vehicle's VIN.
-pub(crate) fn vehicle_vin<A: Adapter + ?Sized>(
+/// Read Mode 09 before trying the UDS VIN on any emissions responder.
+pub(crate) fn vehicle_information<A: Adapter>(
     adapter: &mut A,
-    link: &Link,
-) -> Result<Option<String>, elm::Error> {
+    link: &mut Link,
+) -> Result<(VehicleInformation, Vec<Ecu>), elm::Error> {
+    let mut information = VehicleInformation::default();
+    let mut responders = Vec::new();
     for &ecu in &link.ecus {
-        reach(adapter, link.rate, ecu)?;
-        for request in [&[0x09, 0x02][..], &[0x22, 0xf1, 0x90][..]] {
-            match query(adapter, request) {
-                Ok(reply) => {
-                    if let Some(vin) = vin_reply(&reply) {
-                        return Ok(Some(vin.to_owned()));
-                    }
-                }
-                Err(error) if error.requires_reconnect() => return Err(error),
-                Err(_) => {}
+        let Some(profile) = link.profiles.get(ecu.request_id) else {
+            continue;
+        };
+        let available = |service| profile.services.get(&service) == Some(&Availability::Available);
+        let conventional = [CURRENT_DATA, STORED, PENDING, PERMANENT]
+            .into_iter()
+            .any(available);
+        if conventional || available(READ_DATA) || available(READ_FAULTS[0]) {
+            responders.push(ecu);
+        }
+        if conventional {
+            reach(adapter, link.rate, ecu)?;
+            if let Some(row) = identification::obd(adapter, ecu.request_id)? {
+                information.obd.push(row);
             }
         }
     }
-    Ok(None)
-}
-
-fn vin_reply(reply: &[u8]) -> Option<&str> {
-    let vin = match reply {
-        [0x49, 0x02, 0x01, vin @ ..] | [0x62, 0xf1, 0x90, vin @ ..] => vin,
-        _ => return None,
-    };
-    if vin.len() != 17
-        || vin.iter().all(|&byte| byte == b'0')
-        || !vin.iter().all(
-            |byte| matches!(byte, b'0'..=b'9' | b'A'..=b'H' | b'J'..=b'N' | b'P' | b'R'..=b'Z'),
-        )
-    {
-        return None;
+    let mut needs_vin = information.obd.iter().all(|row| row.vin.is_none());
+    for &ecu in &responders {
+        reach(adapter, link.rate, ecu)?;
+        if let Some(row) = identification::uds(
+            adapter,
+            ecu.request_id.into(),
+            crate::db::Protocol::Can,
+            needs_vin,
+        )? {
+            needs_vin &= row.vin.is_none();
+            information.uds.push(row);
+        }
     }
-    std::str::from_utf8(vin).ok()
+    Ok((information, responders))
 }
 
 // A local identifier is specific to the manufacturer and the ECU.
@@ -1299,16 +1303,6 @@ mod tests {
     use super::*;
     use crate::elm::KLineInit;
 
-    #[test]
-    fn accepts_vehicle_identification_replies_with_a_complete_vin() {
-        let vin = "ZZZTEST0000000001";
-        assert_eq!(vin_reply(b"\x49\x02\x01ZZZTEST0000000001"), Some(vin));
-        assert_eq!(vin_reply(b"\x62\xf1\x90ZZZTEST0000000001"), Some(vin));
-        assert_eq!(vin_reply(b"\x49\x02\x02ZZZTEST0000000001"), None);
-        assert_eq!(vin_reply(b"\x62\xf1\x90ZZZTEST000000000"), None);
-        assert_eq!(vin_reply(b"\x62\xf1\x9000000000000000000"), None);
-    }
-
     type Replies = BTreeMap<&'static str, &'static str>;
 
     /// ECUs answering on one bus only, each by the ID it is asked on; logs what
@@ -1400,6 +1394,35 @@ mod tests {
             )]),
             supported: supported.to_vec(),
         }
+    }
+
+    #[test]
+    fn prefers_mode_09_to_uds_vin_across_emissions_responders() {
+        let mut car = Car::on(
+            ENGINE,
+            &[
+                ("0100", "410000100000"),
+                ("22F190", "62F1905A5A5A5445535430303030303030303032"),
+            ],
+        )
+        .with(
+            "7E1",
+            &[
+                ("0100", "410080000000"),
+                // This ECU answers VIN directly without a Mode 09 bitmap.
+                ("0902", "4902015A5A5A5445535430303030303030303031"),
+                // A response echoing a different DID must not populate the software version.
+                ("22F189", "62F188313233"),
+            ],
+        );
+        let mut link = connect(&mut car, None).unwrap();
+        car.log.clear();
+        let (information, _) = vehicle_information(&mut car, &mut link).unwrap();
+        assert_eq!(information.obd[0].ecu, "7E1");
+        assert_eq!(information.obd[0].vin.as_deref(), Some("ZZZTEST0000000001"));
+        assert!(information.uds.is_empty());
+        assert!(!car.log.iter().any(|request| request == "22F190"));
+        assert!(!car.log.iter().any(|request| request == "22F1A0"));
     }
 
     #[test]

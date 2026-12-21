@@ -221,6 +221,28 @@ export type Readiness = {
   monitors: { name: string; ready: boolean }[];
 };
 
+export type VehicleInformation = {
+  obd: {
+    ecu: string;
+    vin: string | null;
+    ecu_name: string | null;
+    calibration_ids: string[];
+    calibration_verification_numbers: string[];
+  }[];
+  uds: {
+    ecu: string;
+    bus: "CAN" | "DoIP";
+    vin: string | null;
+    software_version: string | null;
+    supplier_software_number: string | null;
+    supplier_software_version: string | null;
+    supplier: string | null;
+    hardware_number: string | null;
+    uds_version: string | null;
+    odx_file: string | null;
+  }[];
+};
+
 /** Today's date in the user's time zone, as the history files days: YYYY-MM-DD. */
 const today = () => new Date().toLocaleDateString("sv");
 
@@ -322,7 +344,7 @@ export const api = {
   /** The days recorded, by date (YYYY-MM-DD). */
   history: () => invoke<Record<string, Day>>("history"),
   saveDiagnostics: (html: string) => invoke<boolean>("save_diagnostics", { html }),
-  vehicleVin: () => invoke<string | null>("vehicle_vin"),
+  vehicleInformation: () => invoke<VehicleInformation>("vehicle_information"),
   obdReadiness: () => invoke<Readiness[]>("obd_readiness"),
   obdFaults: () => invoke<ObdFaults>("obd_faults"),
   /** The faults of an ECU the last scan found, as its definition decodes them. */

@@ -12,6 +12,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use diag::db::{Fault, Protocol};
+use diag::identification::VehicleInformation;
 use diag::obd;
 use diag::session::{Error, Session};
 use serde::Serialize;
@@ -47,9 +48,9 @@ fn folder(app: &AppHandle) -> Option<PathBuf> {
 }
 
 #[tauri::command]
-pub async fn vehicle_vin(app: AppHandle) -> Result<Option<String>> {
+pub async fn vehicle_information(app: AppHandle) -> Result<VehicleInformation> {
     work(app, |state, app| {
-        on_session(state, app, Job::ReadOnly, Session::vehicle_vin)
+        on_session(state, app, Job::ReadOnly, Session::vehicle_information)
     })
     .await
 }
