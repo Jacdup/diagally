@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use diag::db::{EcuFile, Fault, Match, Obd, Protocol};
+use diag::db::{EcuEntry, EcuFile, Fault, Match, Obd, Protocol};
 use diag::identification::{READ_BUDGET, VehicleInformation};
 use diag::obd;
 use diag::session::{Error, Found, Session};
@@ -163,7 +163,11 @@ impl FaultClears {
     }
 }
 
-fn resolve(state: &mut crate::State, address: &str, bus: Protocol) -> Result<(Found, EcuFile)> {
+fn resolve(
+    state: &mut crate::State,
+    address: &str,
+    bus: Protocol,
+) -> Result<(EcuFile, Option<Target>)> {
     let found = state
         .found()
         .iter()
@@ -174,37 +178,48 @@ fn resolve(state: &mut crate::State, address: &str, bus: Protocol) -> Result<(Fo
         .definition
         .as_ref()
         .ok_or("No definition for this ECU")?;
-    let mut file = state
-        .db
-        .as_mut()
-        .ok_or(NO_DATABASE)?
-        .ecu_file(href)
-        .map_err(text)?;
-    found.apply_can_route(&mut file);
-    Ok((found, file))
+    let generation = session(state)?.generation();
+    let db = state.db.as_mut().ok_or(NO_DATABASE)?;
+    let file = db.ecu_file(href).map_err(text)?;
+    let entry = db.ecus.get(href);
+    Ok(routed_definition(generation, found, entry, file))
 }
 
-fn target(generation: u64, found: Found, file: &EcuFile) -> Option<Target> {
-    let request = file.fault_clear_request().ok()?;
-    if request.first() != Some(&0x14)
-        || file.obd.protocol != found.bus
-        || !file.obd.address.eq_ignore_ascii_case(&found.address)
-    {
-        return None;
-    }
-    Some(Target {
-        generation,
-        found,
-        route: file.obd.clone(),
-        request,
-    })
+fn routed_definition(
+    generation: u64,
+    found: Found,
+    entry: Option<&EcuEntry>,
+    mut file: EcuFile,
+) -> (EcuFile, Option<Target>) {
+    // Identification can match another address. Check both original sources
+    // before the scanned CAN route replaces the file's protocol and address.
+    let matches = |protocol, address: &str| {
+        protocol == found.bus && address.eq_ignore_ascii_case(&found.address)
+    };
+    let verified = entry.is_some_and(|e| matches(e.protocol, &e.address))
+        && matches(file.obd.protocol, &file.obd.address);
+    found.apply_can_route(&mut file);
+    let target = if verified {
+        file.fault_clear_request()
+            .ok()
+            .filter(|request| request.first() == Some(&0x14))
+            .map(|request| Target {
+                generation,
+                found,
+                route: file.obd.clone(),
+                request,
+            })
+    } else {
+        None
+    };
+    (file, target)
 }
 
 #[tauri::command]
 pub async fn read_ecu_faults(app: AppHandle, address: String, bus: Protocol) -> Result<EcuReading> {
     work(app, move |state, app| {
         state.fault_clears.forget(&address, bus);
-        let (found, file) = resolve(state, &address, bus)?;
+        let (file, target) = resolve(state, &address, bus)?;
         let faults = on_session(state, app, Job::Definition, |session| {
             session.aside(|session| {
                 session.open(file.clone())?;
@@ -214,8 +229,7 @@ pub async fn read_ecu_faults(app: AppHandle, address: String, bus: Protocol) -> 
         let confirmation = if faults.is_empty() {
             None
         } else {
-            target(session(state)?.generation(), found, &file)
-                .and_then(|target| state.fault_clears.issue(target))
+            target.and_then(|target| state.fault_clears.issue(target))
         };
         Ok(EcuReading {
             faults,
@@ -233,9 +247,8 @@ pub async fn clear_ecu_faults(
     confirmation: String,
 ) -> Result<()> {
     work(app, move |state, app| {
-        let (found, file) = resolve(state, &address, bus)?;
-        let current = target(session(state)?.generation(), found, &file)
-            .ok_or("This control unit cannot be cleared.")?;
+        let (file, target) = resolve(state, &address, bus)?;
+        let current = target.ok_or("This control unit cannot be cleared.")?;
         let expert = state.expert && session(state)?.expert;
         state
             .fault_clears
@@ -400,6 +413,68 @@ mod tests {
             route: Obd::default(),
             request: vec![0x14, 0xff, 0],
         }
+    }
+
+    #[test]
+    fn cross_address_exact_match_can_read_on_the_scanned_route_but_cannot_clear() {
+        use diag::db::{AutoIdent, Database};
+        use diag::session::CanRoute;
+
+        let mut db = Database::empty();
+        let ident = AutoIdent {
+            diagnostic_version: "01".into(),
+            supplier_code: "ABC".into(),
+            soft_version: "0010".into(),
+            version: "0001".into(),
+        };
+        db.ecus.insert(
+            "example".into(),
+            EcuEntry {
+                name: "Example".into(),
+                group: String::new(),
+                projects: vec![],
+                protocol: Protocol::Can,
+                address: "02".into(),
+                autoidents: vec![ident.clone()],
+            },
+        );
+        let (href, matched) = db.identify(Protocol::Can, "01", &ident).unwrap();
+        assert_eq!(matched, Match::Exact);
+        let found = Found {
+            address: "01".into(),
+            bus: Protocol::Can,
+            ident,
+            definition: Some((href.into(), matched)),
+            can_route: Some(CanRoute {
+                tx: "701".into(),
+                rx: "709".into(),
+            }),
+        };
+        let mut entry = db.ecus[href].clone();
+        let mut file = EcuFile::from_json(
+            br#"{"devices":[],"requests":[],"data":{},"obd":{"protocol":"CAN","funcaddr":"02"}}"#,
+        )
+        .unwrap();
+        let resolve = |entry: &EcuEntry, file: &EcuFile| {
+            routed_definition(1, found.clone(), Some(entry), file.clone())
+        };
+        let (read, target) = resolve(&entry, &file);
+        assert_eq!(read.obd.address, "01");
+        assert_eq!(read.obd.send_id, "701");
+        assert_eq!(read.obd.recv_id, "709");
+        assert!(target.is_none());
+
+        // Neither source alone can authorize a clear.
+        file.obd.address = "01".into();
+        assert!(resolve(&entry, &file).1.is_none());
+        entry.address = "01".into();
+        let (_, target) = resolve(&entry, &file);
+        assert_eq!(target.unwrap().route, read.obd);
+        file.obd.address = "02".into();
+        assert!(resolve(&entry, &file).1.is_none());
+        file.obd.address = "01".into();
+        file.obd.protocol = Protocol::Kwp2000;
+        assert!(resolve(&entry, &file).1.is_none());
     }
 
     #[test]
