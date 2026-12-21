@@ -1098,6 +1098,7 @@ fn main() {
             dashboards::obd_pids,
             dashboards::obd_read,
             history::history,
+            history::flush_trips,
             history::delete_day,
             history::save_trips,
         ])

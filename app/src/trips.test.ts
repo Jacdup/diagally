@@ -34,3 +34,22 @@ test("dashboard reads suppress background polls and stop waits for the final sam
   assert.equal(sampler.due(performance.now()), false);
   assert.equal(sampler.due(performance.now() + 1000), true);
 });
+
+test("stop waits for the final read and the disk flush, including flush failures", async () => {
+  const sampler = new TripSampler();
+  const order: string[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const stopped = sampler.stop(async () => { order.push("read"); }, async () => {
+    order.push("flush");
+    await gate;
+    throw Error("disk full");
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(order, ["read", "flush"]);
+  release();
+  await assert.rejects(stopped, /disk full/);
+  await assert.rejects(sampler.stop(async () => { throw Error("offline"); },
+    async () => { order.push("retry"); }), /offline/);
+  assert.equal(order.at(-1), "retry");
+});

@@ -42,6 +42,16 @@ export class TripSampler {
     }
   }
 
+  async stop(finalRead: () => Promise<void>, flush: () => Promise<void>) {
+    await this.finish();
+    // Persist earlier readings even if the car no longer answers.
+    try {
+      await finalRead();
+    } finally {
+      await flush();
+    }
+  }
+
   finish() {
     return Promise.allSettled(this.pending);
   }

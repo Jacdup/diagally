@@ -294,6 +294,13 @@ fn update(path: &Path, change: impl FnOnce(&mut Days)) -> Result<()> {
 }
 
 #[tauri::command]
+pub async fn flush_trips(app: AppHandle) -> Result<()> {
+    tauri::async_runtime::spawn_blocking(move || flush(&app))
+        .await
+        .map_err(text)?
+}
+
+#[tauri::command]
 pub fn history(app: AppHandle) -> Result<Days> {
     flush(&app)?;
     let mut days = load(&path(&app)?)?;

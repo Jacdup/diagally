@@ -336,6 +336,7 @@ export const api = {
     invoke<{ generation: number; pids: ObdPid[]; manufacturers: Manufacturer[] }>("obd_pids", { selection }),
   /** Only an active trip adds readings to the history. */
   obdRead: (pids: number[], trip?: Trip) => invoke<ObdReading>("obd_read", { pids, day: today(), trip }),
+  flushTrips: () => invoke<void>("flush_trips"),
   deleteDay: (key: string) => invoke<void>("delete_day", { key }),
   saveTrips: (csv: string) => invoke<boolean>("save_trips", { csv }),
   /** Local date and car, separated by a pipe. */

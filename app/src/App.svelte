@@ -65,13 +65,19 @@
 
   async function toggleRecording() {
     if (trip) {
-      await sampler.finish();
       try {
-        if (trip) await read([]);
+        await sampler.stop(async () => {
+          try {
+            if (trip) await read([]);
+          } catch {
+            report(s.logs.interrupted);
+          }
+        }, api.flushTrips);
       } catch {
-        report(s.logs.interrupted);
+        report(s.logs.saveFailed);
+      } finally {
+        trip = undefined;
       }
-      trip = undefined;
       return;
     }
     starting = true;
