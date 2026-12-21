@@ -35,7 +35,8 @@ derivative of ddt4all.
     example "Reach ECUs through STN chips without chip-side ISO-TP"), and a body that
     says why.
   - Commits end with a `Co-Authored-By:` trailer for the model.
-  - Commit or push only when asked.
+  - Commit completed changes and push the working branch by default. Follow any
+    instructions from the owner to leave changes local.
 - **Be brief with the owner.** Give the important points only; details on request.
 
 ## Layout
