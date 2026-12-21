@@ -363,6 +363,10 @@ impl Adapter for Doip {
         self.reach(address, 0)
     }
 
+    fn doip_gateway(&self) -> Option<u16> {
+        Some(self.gateway())
+    }
+
     fn start_session(&mut self, request: &[u8]) -> Result<Vec<u8>, Error> {
         self.session = None;
         let reply = self.request(request)?;
@@ -569,6 +573,25 @@ mod tests {
             }
         });
         (address, car)
+    }
+
+    #[test]
+    fn reads_vin_from_the_gateway_on_the_open_connection() {
+        let (address, car) = gateway(vec![|mut car| {
+            car.activates();
+            car.takes(0x00D4, &[0x22, 0xF1, 0x90]);
+            car.replies(0x00D4, b"\x62\xf1\x90ZZZTEST0000000001");
+        }]);
+        let adapter: Box<dyn Adapter> = Box::new(Doip::connect(&address).unwrap());
+        let mut session = crate::session::Session::new(adapter);
+        let identification = session
+            .vehicle_information(Instant::now() + crate::identification::READ_BUDGET)
+            .unwrap();
+        assert_eq!(
+            identification.gateway_vin.as_deref(),
+            Some("ZZZTEST0000000001")
+        );
+        car.join().unwrap();
     }
 
     #[test]

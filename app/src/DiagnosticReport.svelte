@@ -1,0 +1,214 @@
+<script lang="ts">
+  import { onMount } from "svelte";
+  import { api, type Card, type VehicleInformation } from "./api";
+  import { collect, documentHtml, identifyForReport, reportUnits, reportVin, type Diagnostics } from "./diagnosticReport";
+  import { title } from "./faults";
+  import { report, say } from "./notice.svelte";
+  import { meanings, type CodeInfo } from "./obdCodes";
+  import { operations, operating } from "./operations";
+  import { s, language } from "./strings";
+  import "./report.css";
+  import css from "./report.css?inline";
+
+  let { cards, inventory, onclose }: {
+    cards: Card[]; inventory: number; onclose: () => void;
+  } = $props();
+  const labels = s.diagnosticReport;
+  const stamp = new Date().toLocaleString();
+  const kinds = ["stored", "pending", "permanent"] as const;
+  let article = $state<HTMLElement>();
+  let status = $state(s.obd.reading);
+  let data = $state.raw<Diagnostics>();
+  const noIdentification: VehicleInformation = { obd: [], uds: [], gateway_vin: null };
+  let identification = $state.raw<VehicleInformation>(noIdentification);
+  const vin = $derived(reportVin(identification));
+  let sourceInventory = $state<number>();
+  const stale = $derived(sourceInventory !== undefined && sourceInventory !== inventory);
+  let info = $state.raw<Record<string, CodeInfo>>({});
+
+  onMount(() => {
+    operations.run(async () => {
+      sourceInventory = inventory;
+      const result = await collect(api, cards, (card) => status = s.diagnostics.reading(card.name));
+      if (stale) return;
+      status = labels.readingIdentification;
+      identification = await identifyForReport(api.vehicleInformation) ?? noIdentification;
+      if (result.obd?.codes.some((code) => code.uds_status === null)) {
+        try {
+          info = await meanings();
+        } catch {
+          // Fault codes remain useful without descriptions.
+        }
+      }
+      data = result;
+    }).catch(() => { status = labels.unavailable; });
+  });
+
+  async function save() {
+    if (!article) return;
+    const html = documentHtml(labels.title, language, css, article.outerHTML);
+    if (await api.saveDiagnostics(html)) say(labels.saved);
+  }
+</script>
+
+{#snippet fields(rows: [string, string | null | undefined][])}
+  <table class="report-table">
+    <tbody>
+      {#each rows as [key, value]}
+        {#if value != null}
+          <tr><th scope="row">{key}</th><td>{value}</td></tr>
+        {/if}
+      {/each}
+    </tbody>
+  </table>
+{/snippet}
+
+<div class="toolbar">
+  <button disabled={$operating} onclick={onclose}>{s.back}</button>
+  <span class="grow"></span>
+  <button disabled={!data || stale || $operating} onclick={() => window.print()}>{labels.print}</button>
+  <button class="primary" disabled={!data || stale || $operating} onclick={() => operations.run(save).catch(() => report(labels.saveFailed))}>{labels.save}</button>
+</div>
+
+{#if stale}
+  <p role="status">{labels.connectionChanged}</p>
+{:else if !data}
+  <p role="status">{status}</p>
+{:else}
+  {@const obd = data.obd}
+  {@const units = reportUnits(identification, data, labels.unnamedUnit)}
+  {@const faultChecks = obd?.services.filter((row) => [3, 7, 10, 0x18, 0x19].includes(row.service)) ?? []}
+  {@const available = faultChecks.some((row) => row.status === "Available")}
+  <article class="diagnostic-report" bind:this={article}>
+    <h1>{labels.title}</h1>
+    {@render fields([
+      [s.utilities.vin, vin.conflicts.length ? labels.vinConflict : vin.value ?? labels.vinUnavailable],
+      [labels.date, stamp],
+    ])}
+    {#if vin.conflicts.length}
+      <h2>{labels.reportedVins}</h2>
+      {@render fields(vin.conflicts.map(({ ecu, bus, vin }): [string, string] => [
+        ecu !== null ? units.name(ecu, bus) : labels.gateway, vin,
+      ]))}
+    {/if}
+
+    <h2>{labels.identification}</h2>
+    {#each units.identification as { name, obd, uds }}
+      <h3>{name}</h3>
+      {@render fields([
+        [labels.calibrationIds, obd?.calibration_ids.join(", ") || null],
+        [labels.calibrationVerificationNumbers, obd?.calibration_verification_numbers.join(", ") || null],
+        [labels.softwareVersion, uds?.software_version],
+        [labels.supplierSoftwareNumber, uds?.supplier_software_number],
+        [labels.supplierSoftwareVersion, uds?.supplier_software_version],
+        [s.info.supplier, uds?.supplier],
+        [labels.hardwareNumber, uds?.hardware_number],
+        [labels.diagnosticVersion, uds?.uds_version],
+      ])}
+    {:else}
+      <p>{labels.identityUnavailable}</p>
+    {/each}
+
+    <h2>{s.diagnostics.tabs.obd}</h2>
+    {#if obd}
+      {#if obd.codes.length || obd.kwp_codes.length}
+        <table class="report-table report-faults">
+          <thead>
+            <tr>
+              <th scope="col">{labels.controlUnit}</th>
+              <th scope="col">{labels.faultCode}</th>
+              <th scope="col">{s.obd.status}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {#each obd.codes as code}
+              <tr>
+                <td>{units.name(code.ecu)}</td>
+                <td>
+                  <strong>{code.code}</strong>
+                  {#if code.uds_status === null && info[code.code]?.title}
+                    <div>{info[code.code].title}</div>
+                  {/if}
+                </td>
+                <td>
+                  {#if code.uds_status === null}
+                    {kinds.filter((kind) => code[kind]).map((kind) => s.obd.kinds[kind]).join(", ")}
+                  {/if}
+                </td>
+              </tr>
+            {/each}
+            {#each obd.kwp_codes as code}
+              <tr><td>{units.name(code.ecu)}</td><td><strong>{code.code}</strong></td><td></td></tr>
+            {/each}
+          </tbody>
+        </table>
+      {:else}
+        <p>{available ? labels.noCodes : labels.unavailable}</p>
+      {/if}
+      {#if available && faultChecks.some((row) => row.status === "Failed" || row.status === "Malformed")}
+        <p>{labels.incompleteFaultRead}</p>
+      {/if}
+    {:else}
+      <p>{labels.unavailable}</p>
+    {/if}
+
+    <h2>{s.diagnostics.tabs.readiness}</h2>
+    {#each data.readiness ?? [] as row}
+      <h3>{units.name(row.ecu)}</h3>
+      {@render fields([
+        [labels.faultLamp, row.lamp === null ? labels.lampUnavailable : row.lamp ? labels.lampOn : labels.lampOff],
+        ...row.monitors.map(({ name, ready }): [string, string] => [
+          s.obd.monitors[name] ?? name, ready ? s.obd.ready : s.obd.notReady,
+        ]),
+      ])}
+      {#if !row.monitors.length}
+        <p>{row.lamp === null ? labels.unavailable : s.obd.noMonitors}</p>
+      {/if}
+    {:else}
+      <p>{labels.unavailable}</p>
+    {/each}
+
+    <h2>{s.diagnostics.tabs.ecu}</h2>
+    {#each data.ecus as row}
+      <h3>{row.card.name}</h3>
+      {#if row.card.identification_rescan_required}<p>{labels.rescanForIdentification}</p>{/if}
+      {#if row.faults}
+        {#each row.faults as fault}
+          {#if Object.keys(fault).length}
+            {#if title(fault)}<h4>{title(fault)}</h4>{/if}
+            {@render fields(Object.entries(fault))}
+          {/if}
+        {:else}
+          <p>{s.ecuFaults.none}</p>
+        {/each}
+      {:else}
+        <p>{labels.faultsUnavailable}</p>
+      {/if}
+    {:else}
+      <p>{s.ecuFaults.scanFirst}</p>
+    {/each}
+  </article>
+{/if}
+
+<style>
+  @media print {
+    :global(html:has(.diagnostic-report)),
+    :global(body:has(.diagnostic-report)) {
+      background: white;
+    }
+    :global(#app:has(.diagnostic-report)),
+    :global(.body:has(.diagnostic-report)),
+    :global(main:has(.diagnostic-report)) {
+      display: block;
+      height: auto;
+      overflow: visible;
+      margin: 0;
+      padding: 0;
+    }
+    :global(#app:has(.diagnostic-report) > :not(.body)),
+    :global(.body:has(.diagnostic-report) > :not(main)),
+    .toolbar {
+      display: none;
+    }
+  }
+</style>

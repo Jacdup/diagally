@@ -136,6 +136,7 @@ struct Card {
     /// For a definition found by testing: reads answered, and its reads.
     reads: Option<(usize, usize)>,
     ident: AutoIdent,
+    identification_rescan_required: bool,
 }
 
 /// A car found on Ethernet.
@@ -428,6 +429,7 @@ fn card(db: &Database, ecu: &Found) -> Card {
         matched,
         reads,
         ident: ecu.ident.clone(),
+        identification_rescan_required: ecu.bus == Protocol::Can && ecu.can_route.is_none(),
     }
 }
 
@@ -1080,6 +1082,8 @@ fn main() {
             diagnostics::system_ecus,
             diagnostics::read_system_ecu,
             diagnostics::evaluate_system,
+            diagnostics::save_diagnostics,
+            diagnostics::vehicle_information,
             diagnostics::obd_faults,
             diagnostics::obd_readiness,
             diagnostics::clear_obd_faults,
@@ -1120,6 +1124,30 @@ impl State {
 #[cfg(test)]
 mod recovery_tests {
     use super::*;
+
+    #[test]
+    fn older_saved_can_ecus_require_a_rescan_for_live_identification() {
+        let mut found: Found = serde_json::from_value(serde_json::json!({
+            "address": "26",
+            "bus": "CAN",
+            "ident": {
+                "diagnostic_version": "1",
+                "supplier_code": "",
+                "soft_version": "",
+                "version": ""
+            },
+            "definition": null
+        }))
+        .unwrap();
+
+        assert!(card(&Database::empty(), &found).identification_rescan_required);
+        found.can_route = Some(diag::session::CanRoute {
+            tx: "745".into(),
+            rx: "765".into(),
+        });
+        assert!(!card(&Database::empty(), &found).identification_rescan_required);
+    }
+
     #[test]
     fn reconnects_without_repeating_an_interrupted_screen_write() {
         for (kind, expert, retries) in [

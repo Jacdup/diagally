@@ -32,6 +32,8 @@ cargo test --workspace
 
 Discovery checks physical CAN addresses 7E0 through 7E7 or 18DA10F1 and 18DA18F1. Other ECUs can be missed. Where conventional fault services are unavailable, a separate read-only UDS list shows raw three-byte codes and status. These faults can include non-emissions systems. Their SAE format and permanent status are unknown.
 
+Choose **Export** in **Diagnostics** to preview a dated report with fresh fault and readiness results, the VIN, and available ECU identification. Scan the car in ECU Edit first to include additional ECUs and their decoded faults. Choose **Save HTML** for a standalone file or **Print / Save as PDF** and select a PDF printer.
+
 Once ECU Edit has scanned the car, Diagnostics also reads every ECU's own faults, as its definition describes them, and checks a whole system, such as air conditioning, across the car's ECUs, naming the first step that fails. Systems are JSON files, so adding one needs no code: see [docs/systems.md](docs/systems.md).
 
 ## Dashboards and Logs

@@ -1,0 +1,70 @@
+.diagnostic-report {
+  max-width: 50rem;
+  margin: 1rem auto;
+  padding: clamp(1rem, 4vw, 3rem);
+  font: 11pt/1.45 system-ui, sans-serif;
+  background: white;
+  color: #1b263b;
+  overflow-wrap: anywhere;
+}
+.diagnostic-report h1 {
+  margin: 0;
+  font-size: 1.7em;
+}
+.diagnostic-report h2 {
+  margin: 1.5em 0 0.5em;
+  font-size: 1.25em;
+  color: #214da2;
+  border-bottom: 1px solid #9db3cf;
+  break-after: avoid;
+}
+.diagnostic-report h3 {
+  margin: 1em 0 0.25em;
+  font-size: 1em;
+  break-after: avoid;
+}
+.diagnostic-report p {
+  margin: 0.2em 0;
+  break-inside: avoid;
+}
+.diagnostic-report h4 {
+  margin: 0.8em 0 0.25em;
+  font-size: 1em;
+  break-after: avoid;
+}
+.diagnostic-report .report-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  margin: 0.4em 0 0.85em;
+}
+.diagnostic-report .report-table th,
+.diagnostic-report .report-table td {
+  border: 1px solid #c8d1df;
+  padding: 0.4em 0.65em;
+  text-align: start;
+  vertical-align: top;
+}
+.diagnostic-report .report-table th {
+  background: #f0f4f9;
+  font-weight: 600;
+}
+.diagnostic-report .report-table th[scope="row"] {
+  width: 38%;
+}
+.diagnostic-report .report-faults thead th:first-child {
+  width: 30%;
+}
+.diagnostic-report .report-faults thead th:last-child {
+  width: 24%;
+}
+.diagnostic-report .report-table tr {
+  break-inside: avoid;
+}
+@media print {
+  .diagnostic-report {
+    max-width: none;
+    margin: 0;
+    padding: 0;
+  }
+}

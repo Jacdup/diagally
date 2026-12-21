@@ -1,7 +1,12 @@
 //! One capability manager per physical adapter lifetime. Session's exclusive
 //! borrow covers discovery and the operation together, including on retries.
 use super::{Adapter, Error, Found, Session, allowed};
-use crate::{elm, obd};
+use crate::{
+    db::Protocol,
+    elm,
+    identification::{self, VehicleInformation},
+    obd,
+};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -100,6 +105,72 @@ impl<A: Adapter> Session<A> {
     pub fn readiness(&mut self) -> Result<Vec<obd::Readiness>, Error> {
         self.with_obd(|a, l| obd::readiness(a, l))
     }
+
+    /// Read standard identifiers directly, using only addresses from discovery
+    /// or the scan. No ECU definition or diagnostic session change is needed.
+    pub fn vehicle_information(&mut self, deadline: Instant) -> Result<VehicleInformation, Error> {
+        self.forget_target();
+        // Use the link already discovered by the fault or readiness read.
+        // Optional identification must never start a new emissions scan.
+        let (mut information, responders) = if let Some(link) = &self.connection.link {
+            obd::vehicle_information(&mut self.adapter, link, deadline)?
+        } else {
+            Default::default()
+        };
+        let gateway = self
+            .adapter
+            .doip_gateway()
+            .map(|address| format!("{address:04X}"));
+        if let Some(address) = &gateway
+            && Instant::now() < deadline
+        {
+            self.adapter.connect_doip(address)?;
+            information.gateway_vin = identification::uds_vin(&mut self.adapter, deadline)?;
+        }
+        for found in &self.connection.scanned {
+            if Instant::now() >= deadline {
+                break;
+            }
+            let reached = match (found.bus, &found.can_route) {
+                (Protocol::Can, Some(route))
+                    if !responders.iter().any(|ecu| {
+                        route.tx.eq_ignore_ascii_case(ecu.request_id)
+                            && route.rx.eq_ignore_ascii_case(ecu.response_id)
+                    }) =>
+                {
+                    self.adapter
+                        .connect_can(&found.address, &route.tx, &route.rx, None)
+                }
+                (Protocol::Doip, _) => self.adapter.connect_doip(&found.address),
+                _ => continue,
+            };
+            match reached {
+                Ok(()) => {}
+                Err(error) if error.requires_reconnect() => return Err(error.into()),
+                Err(_) => continue,
+            }
+            let is_gateway = found.bus == Protocol::Doip
+                && gateway
+                    .as_ref()
+                    .is_some_and(|address| address.eq_ignore_ascii_case(&found.address));
+            let vin = if is_gateway {
+                None
+            } else {
+                identification::uds_vin(&mut self.adapter, deadline)?
+            };
+            if let Some(row) = identification::uds(
+                &mut self.adapter,
+                found.address.clone(),
+                found.bus,
+                vin,
+                deadline,
+            )? {
+                information.uds.push(row);
+            }
+        }
+        Ok(information)
+    }
+
     pub fn obd_faults(&mut self) -> Result<obd::Faults, Error> {
         self.connection.pending = None;
         let initial = if self.connection.link.is_none() {

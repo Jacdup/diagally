@@ -8,11 +8,13 @@
 
 use std::collections::BTreeMap;
 use std::iter;
+use std::time::Instant;
 
 use serde::Serialize;
 
 use crate::elm::{self, CanBitRate};
 use crate::hex;
+use crate::identification::{self, VehicleInformation};
 use crate::session::Adapter;
 
 /// Service 01: current data.
@@ -63,7 +65,7 @@ const TWENTY_NINE_BIT: [Ecu; 2] = [ecu("18DA10F1", "18DAF110"), ecu("18DA18F1", 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Ecu {
     pub request_id: &'static str,
-    response_id: &'static str,
+    pub(crate) response_id: &'static str,
 }
 
 const fn ecu(request_id: &'static str, response_id: &'static str) -> Ecu {
@@ -490,6 +492,68 @@ fn reach<A: Adapter + ?Sized>(
     ecu: Ecu,
 ) -> Result<(), elm::Error> {
     adapter.connect_can(ecu.request_id, ecu.request_id, ecu.response_id, Some(rate))
+}
+
+/// Prioritize VINs from the confirmed source and other known responders
+/// before collecting additional identification.
+pub(crate) fn vehicle_information<A: Adapter>(
+    adapter: &mut A,
+    link: &Link,
+    deadline: Instant,
+) -> Result<(VehicleInformation, Vec<Ecu>), elm::Error> {
+    let mut information = VehicleInformation::default();
+    let mut responders = Vec::new();
+    let mut vins = Vec::new();
+    let prioritized = std::iter::once(link.source)
+        .chain(link.ecus.iter().copied().filter(|&ecu| ecu != link.source));
+    for ecu in prioritized {
+        let Some(profile) = link.profiles.get(ecu.request_id) else {
+            continue;
+        };
+        let available = |service| profile.services.get(&service) == Some(&Availability::Available);
+        let conventional = [CURRENT_DATA, STORED, PENDING, PERMANENT]
+            .into_iter()
+            .any(available);
+        if !(conventional || available(READ_DATA) || available(READ_FAULTS[0])) {
+            continue;
+        }
+        responders.push(ecu);
+        if Instant::now() >= deadline {
+            continue;
+        }
+        reach(adapter, link.rate, ecu)?;
+        let obd_vin = if conventional {
+            identification::obd_vin(adapter, deadline)?
+        } else {
+            None
+        };
+        let uds_vin = if obd_vin.is_none() {
+            identification::uds_vin(adapter, deadline)?
+        } else {
+            None
+        };
+        vins.push((ecu, conventional, obd_vin, uds_vin));
+    }
+    for (ecu, conventional, obd_vin, uds_vin) in vins {
+        if Instant::now() < deadline {
+            reach(adapter, link.rate, ecu)?;
+        }
+        if conventional
+            && let Some(row) = identification::obd(adapter, ecu.request_id, obd_vin, deadline)?
+        {
+            information.obd.push(row);
+        }
+        if let Some(row) = identification::uds(
+            adapter,
+            ecu.request_id.into(),
+            crate::db::Protocol::Can,
+            uds_vin,
+            deadline,
+        )? {
+            information.uds.push(row);
+        }
+    }
+    Ok((information, responders))
 }
 
 // A local identifier is specific to the manufacturer and the ECU.
@@ -1352,6 +1416,63 @@ mod tests {
             )]),
             supported: supported.to_vec(),
         }
+    }
+
+    #[test]
+    fn prioritizes_known_responders_and_retains_conflicting_vins() {
+        let mut car = Car::on(
+            ENGINE,
+            &[
+                ("0100", "410000100000"),
+                ("22F190", "62F1905A5A5A5445535430303030303030303032"),
+            ],
+        )
+        .with(
+            "7E1",
+            &[
+                ("0100", "410080000000"),
+                // This ECU answers VIN directly without a Mode 09 bitmap.
+                ("0902", "4902015A5A5A5445535430303030303030303031"),
+                // A response echoing a different DID must not populate the software version.
+                ("22F189", "62F188313233"),
+            ],
+        );
+        let link = connect(&mut car, None).unwrap();
+        car.log.clear();
+        let (information, _) = vehicle_information(
+            &mut car,
+            &link,
+            Instant::now() + identification::READ_BUDGET,
+        )
+        .unwrap();
+        assert_eq!(
+            &car.log[..5],
+            [
+                "can 7E0 Some(Kbps500)",
+                "0902",
+                "22F190",
+                "can 7E1 Some(Kbps500)",
+                "0902"
+            ]
+        );
+        // The other candidate addresses stayed silent during discovery.
+        assert!(
+            car.log
+                .iter()
+                .filter(|entry| entry.starts_with("can "))
+                .all(|entry| { entry.starts_with("can 7E0 ") || entry.starts_with("can 7E1 ") })
+        );
+        assert_eq!(information.obd[0].ecu, "7E1");
+        assert_eq!(information.obd[0].vin.as_deref(), Some("ZZZTEST0000000001"));
+        assert_eq!(information.uds.len(), 1);
+        assert_eq!(information.uds[0].ecu, "7E0");
+        assert_eq!(information.uds[0].vin.as_deref(), Some("ZZZTEST0000000002"));
+        assert!(!car.log.iter().any(|request| request == "22F1A0"));
+
+        car.log.clear();
+        let (expired, _) = vehicle_information(&mut car, &link, Instant::now()).unwrap();
+        assert!(car.log.is_empty());
+        assert!(expired.obd.is_empty() && expired.uds.is_empty());
     }
 
     #[test]
