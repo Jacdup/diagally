@@ -47,6 +47,14 @@ fn folder(app: &AppHandle) -> Option<PathBuf> {
 }
 
 #[tauri::command]
+pub async fn vehicle_vin(app: AppHandle) -> Result<Option<String>> {
+    work(app, |state, app| {
+        on_session(state, app, Job::ReadOnly, Session::vehicle_vin)
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn obd_faults(app: AppHandle) -> Result<obd::Faults> {
     work(app, |state, app| {
         on_session(state, app, Job::ReadOnly, Session::obd_faults)

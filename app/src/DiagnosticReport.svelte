@@ -6,11 +6,13 @@
   import { report, say } from "./notice.svelte";
   import { meanings, type CodeInfo } from "./obdCodes";
   import { operations, operating } from "./operations";
-  import { s, language } from "./strings";
+  import { s, language, matchText } from "./strings";
   import "./report.css";
   import css from "./report.css?inline";
 
-  let { cards, vehicle, onclose }: { cards: Card[]; vehicle: string; onclose: () => void } = $props();
+  let { cards, vehicle, adapter, ethernetVin, inventory, onclose }: {
+    cards: Card[]; vehicle: string; adapter: string; ethernetVin: string; inventory: number; onclose: () => void;
+  } = $props();
   const labels = s.diagnosticReport;
   const stamp = new Date().toLocaleString();
   const kinds = ["stored", "pending", "permanent"] as const;
@@ -18,11 +20,25 @@
   let article = $state<HTMLElement>();
   let status = $state(s.obd.reading);
   let data = $state.raw<Diagnostics>();
+  let vin = $state("");
+  let sourceInventory = $state<number>();
+  const stale = $derived(sourceInventory !== undefined && sourceInventory !== inventory);
   let info = $state.raw<Record<string, CodeInfo>>({});
 
   onMount(() => {
     operations.run(async () => {
+      sourceInventory = inventory;
       const result = await collect(api, cards, (card) => status = s.diagnostics.reading(card.name));
+      if (stale) return;
+      if (/^(?!0{17}$)[A-HJ-NPR-Z0-9]{17}$/.test(ethernetVin)) {
+        vin = ethernetVin;
+      } else if (result.obd || result.readiness?.length) {
+        try {
+          vin = await api.vehicleVin() ?? "";
+        } catch {
+          // Identification is optional. The fault and readiness results still apply.
+        }
+      }
       if (result.obd?.codes.some((code) => code.uds_status === null)) {
         try {
           info = await meanings();
@@ -44,18 +60,22 @@
 <div class="toolbar">
   <button disabled={$operating} onclick={onclose}>{s.back}</button>
   <span class="grow"></span>
-  <button disabled={!data || $operating} onclick={() => window.print()}>{labels.print}</button>
-  <button class="primary" disabled={!data || $operating} onclick={() => operations.run(save).catch(report)}>{labels.save}</button>
+  <button disabled={!data || stale || $operating} onclick={() => window.print()}>{labels.print}</button>
+  <button class="primary" disabled={!data || stale || $operating} onclick={() => operations.run(save).catch(report)}>{labels.save}</button>
 </div>
 
-{#if !data}
+{#if stale}
+  <p role="status">{labels.connectionChanged}</p>
+{:else if !data}
   <p role="status">{status}</p>
 {:else}
   {@const obd = data.obd}
   <article class="diagnostic-report" bind:this={article}>
     <h1>{labels.title}</h1>
     <p>diagally · {stamp}</p>
+    <p><strong>{s.utilities.vin}</strong> · {vin || labels.vinUnavailable}</p>
     {#if vehicle}<p>{labels.selected} · {vehicle}</p>{/if}
+    {#if adapter}<p>{s.connect.connection} · {adapter}</p>{/if}
 
     <h2>{s.diagnostics.tabs.obd}</h2>
     {#if obd}
@@ -113,7 +133,19 @@
 
     <h2>{s.diagnostics.tabs.ecu}</h2>
     {#each data.ecus as row}
+      {@const identity = [
+        [labels.softwareVersion, row.card.ident.soft_version],
+        [s.info.diagnosticVersion, row.card.ident.diagnostic_version],
+        [s.info.supplier, row.card.ident.supplier_code],
+        [s.info.version, row.card.ident.version],
+      ].filter(([, value]) => value.trim())}
       <h3>{row.card.name} · {row.card.group} · {row.card.bus} {row.card.address}</h3>
+      {#each identity as [label, value]}
+        <p>{label} · {value.trim()}</p>
+      {:else}
+        <p>{labels.identityUnavailable}</p>
+      {/each}
+      {#if row.card.matched !== "unknown"}<p>{s.info.match} · {matchText(row.card)}</p>{/if}
       {#if row.faults}
         {#each row.faults as fault}
           <section>

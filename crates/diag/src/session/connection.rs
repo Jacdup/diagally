@@ -100,6 +100,11 @@ impl<A: Adapter> Session<A> {
     pub fn readiness(&mut self) -> Result<Vec<obd::Readiness>, Error> {
         self.with_obd(|a, l| obd::readiness(a, l))
     }
+
+    pub fn vehicle_vin(&mut self) -> Result<Option<String>, Error> {
+        self.with_obd(|adapter, link| obd::vehicle_vin(adapter, link))
+    }
+
     pub fn obd_faults(&mut self) -> Result<obd::Faults, Error> {
         self.connection.pending = None;
         let initial = if self.connection.link.is_none() {

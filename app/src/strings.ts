@@ -208,6 +208,10 @@ const en = {
     unavailable: "No results available.",
     unknown: "No definition. Faults not read.",
     selected: "Selected vehicle",
+    vinUnavailable: "VIN unavailable",
+    softwareVersion: "Software version",
+    identityUnavailable: "ECU identification unavailable",
+    connectionChanged: "Vehicle connection changed. Go back and export again.",
   },
   diagnostics: {
     tabs: { obd: "OBD faults", ecu: "ECU faults", readiness: "Readiness", systems: "System checks" },

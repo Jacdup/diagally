@@ -492,6 +492,44 @@ fn reach<A: Adapter + ?Sized>(
     adapter.connect_can(ecu.request_id, ecu.request_id, ecu.response_id, Some(rate))
 }
 
+/// Ask the discovered emissions ECUs for the vehicle's VIN.
+pub(crate) fn vehicle_vin<A: Adapter + ?Sized>(
+    adapter: &mut A,
+    link: &Link,
+) -> Result<Option<String>, elm::Error> {
+    for &ecu in &link.ecus {
+        reach(adapter, link.rate, ecu)?;
+        for request in [&[0x09, 0x02][..], &[0x22, 0xf1, 0x90][..]] {
+            match query(adapter, request) {
+                Ok(reply) => {
+                    if let Some(vin) = vin_reply(&reply) {
+                        return Ok(Some(vin.to_owned()));
+                    }
+                }
+                Err(error) if error.requires_reconnect() => return Err(error),
+                Err(_) => {}
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn vin_reply(reply: &[u8]) -> Option<&str> {
+    let vin = match reply {
+        [0x49, 0x02, 0x01, vin @ ..] | [0x62, 0xf1, 0x90, vin @ ..] => vin,
+        _ => return None,
+    };
+    if vin.len() != 17
+        || vin.iter().all(|&byte| byte == b'0')
+        || !vin.iter().all(
+            |byte| matches!(byte, b'0'..=b'9' | b'A'..=b'H' | b'J'..=b'N' | b'P' | b'R'..=b'Z'),
+        )
+    {
+        return None;
+    }
+    std::str::from_utf8(vin).ok()
+}
+
 // A local identifier is specific to the manufacturer and the ECU.
 const SUZUKI_BLOCK: [u8; 2] = [0x21, 0];
 
@@ -1260,6 +1298,16 @@ fn unexpected(reply: &[u8]) -> elm::Error {
 mod tests {
     use super::*;
     use crate::elm::KLineInit;
+
+    #[test]
+    fn accepts_vehicle_identification_replies_with_a_complete_vin() {
+        let vin = "ZZZTEST0000000001";
+        assert_eq!(vin_reply(b"\x49\x02\x01ZZZTEST0000000001"), Some(vin));
+        assert_eq!(vin_reply(b"\x62\xf1\x90ZZZTEST0000000001"), Some(vin));
+        assert_eq!(vin_reply(b"\x49\x02\x02ZZZTEST0000000001"), None);
+        assert_eq!(vin_reply(b"\x62\xf1\x90ZZZTEST000000000"), None);
+        assert_eq!(vin_reply(b"\x62\xf1\x9000000000000000000"), None);
+    }
 
     type Replies = BTreeMap<&'static str, &'static str>;
 

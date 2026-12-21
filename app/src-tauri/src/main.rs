@@ -317,7 +317,7 @@ fn recover(state: &mut State, app: &AppHandle, error: Error) -> String {
     let Some(old) = state.session.take() else {
         return text(error);
     };
-    invalidate_vehicle(state, app);
+    invalidate_vehicle(state, app, true);
     let resume = old.release_adapter();
     let reopened = open_adapter(state.can_rate, &state.adapter, app)
         .and_then(|(link, _)| resume(link).map_err(text));
@@ -543,7 +543,7 @@ async fn open_database(app: AppHandle, database: String) -> Result<Vehicles> {
         settings.database = database;
         save_settings(app, &settings);
         session(state)?.discovered_mut().clear();
-        invalidate_vehicle(state, app);
+        invalidate_vehicle(state, app, false);
         let opened = Vehicles {
             vehicles: vehicles(&db),
             vehicle: settings.vehicle,
@@ -1081,6 +1081,7 @@ fn main() {
             diagnostics::read_system_ecu,
             diagnostics::evaluate_system,
             diagnostics::save_diagnostics,
+            diagnostics::vehicle_vin,
             diagnostics::obd_faults,
             diagnostics::obd_readiness,
             diagnostics::clear_obd_faults,
@@ -1104,12 +1105,12 @@ fn main() {
         });
 }
 
-fn invalidate_vehicle(state: &mut State, app: &AppHandle) {
+fn invalidate_vehicle(state: &mut State, app: &AppHandle, adapter_lost: bool) {
     state.layout = None;
     state.recording = None;
     state.log_reading = None;
     state.plugins.clear();
-    let _ = app.emit("inventory-invalidated", ());
+    let _ = app.emit("inventory-invalidated", adapter_lost);
 }
 
 impl State {

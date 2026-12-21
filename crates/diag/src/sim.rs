@@ -175,6 +175,9 @@ impl<R: Read + Seek> Adapter for Simulator<R> {
             _ => None,
         };
         let reply = match (obd, payload) {
+            (Some(OBD_ENGINE), [0x09, 0x02]) => {
+                Some([&[0x49, 0x02, 0x01][..], b"ZZZTEST0000000001"].concat())
+            }
             (Some(OBD_ENGINE), [0x01, pids @ ..]) => {
                 obd_reply(pids, self.started.elapsed(), self.obd_cleared)
             }
@@ -489,6 +492,15 @@ mod tests {
             .open(EcuFile::from_json(UCH.as_bytes()).unwrap())
             .unwrap();
         session
+    }
+
+    #[test]
+    fn reports_the_demo_vin_through_obd() {
+        let mut session = Session::new(Simulator::new(database()));
+        assert_eq!(
+            session.vehicle_vin().unwrap().as_deref(),
+            Some("ZZZTEST0000000001")
+        );
     }
 
     #[test]

@@ -257,7 +257,8 @@ export const api = {
   openDatabase: (database: string) => invoke<Vehicles>("open_database", { database }),
   disconnect: () => invoke<void>("disconnect"),
   scan: (vehicle: string, request: number) => invoke<Card[]>("scan", { vehicle, request }),
-  onInventoryInvalidated: (handle: () => void) => listen("inventory-invalidated", handle),
+  onInventoryInvalidated: (handle: (adapterLost: boolean) => void) =>
+    listen<boolean>("inventory-invalidated", ({ payload }) => handle(payload)),
   onScanProgress: (handle: (progress: Progress & { request: number }) => void): Promise<UnlistenFn> =>
     listen<Progress & { request: number }>("scan-progress", ({ payload }) => handle(payload)),
   /** Reports progress like a scan. Cancelled, it returns what it found so far. */
@@ -321,6 +322,7 @@ export const api = {
   /** The days recorded, by date (YYYY-MM-DD). */
   history: () => invoke<Record<string, Day>>("history"),
   saveDiagnostics: (html: string) => invoke<boolean>("save_diagnostics", { html }),
+  vehicleVin: () => invoke<string | null>("vehicle_vin"),
   obdReadiness: () => invoke<Readiness[]>("obd_readiness"),
   obdFaults: () => invoke<ObdFaults>("obd_faults"),
   /** The faults of an ECU the last scan found, as its definition decodes them. */

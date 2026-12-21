@@ -9,7 +9,9 @@
   import SystemChecks from "./SystemChecks.svelte";
 
   /** `cards`: the ECUs ECU Edit's last scan found. */
-  let { cards, expert, inventory, vehicle }: { vehicle: string; inventory: number; cards: Card[]; expert: boolean } = $props();
+  let { cards, expert, inventory, vehicle, adapter, ethernetVin }: {
+    vehicle: string; inventory: number; cards: Card[]; expert: boolean; adapter: string; ethernetVin: string;
+  } = $props();
 
   let exporting = $state(false);
   const tabs = ["obd", "ecu", "readiness", "systems"] as const;
@@ -20,7 +22,7 @@
 </script>
 
 {#if exporting}
-  <DiagnosticReport {cards} {vehicle} onclose={() => (exporting = false)} />
+  <DiagnosticReport {cards} {vehicle} {adapter} {ethernetVin} {inventory} onclose={() => (exporting = false)} />
 {:else}
   <nav class="tabs" style:flex-wrap="wrap" aria-label={s.screens.diagnostics}>
     {#each tabs as name (name)}
