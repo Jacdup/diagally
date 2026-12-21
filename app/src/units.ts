@@ -24,24 +24,13 @@ export function convert(value: number, unit: string, units: Units): [number, str
   return to ? [to[1](value), to[0]] : [value, unit];
 }
 
-/** A day's driving in `units`: each measure as [value, unit], null where it can't be told. */
-export function summary(day: Day, units: Units, legacy = false) {
-  const speed = day.sampled_s > 0 && day.speed_s >= day.sampled_s;
-  const fuel = day.sampled_s > 0 && day.fuel_s >= day.sampled_s;
-  const hours = legacy || speed ? day.driving_s / 3600 : 0;
+/** Engine runtime includes idle time. Never use the app clock for trip statistics. */
+export function summary(day: Day, units: Units) {
+  const km = day.distance_tenths_km == null ? null : day.distance_tenths_km / 10;
+  const seconds = day.engine_s;
   return {
-    complete: !legacy && speed && fuel,
-    distance: legacy || speed ? convert(day.distance_km, "km", units) : null,
-    average: hours ? convert(day.distance_km / hours, "km/h", units) : null,
-    top: legacy || speed ? convert(day.max_speed_kmh, "km/h", units) : null,
-    fuel: (!legacy && !fuel) || day.fuel_l == null ? null : convert(day.fuel_l, "L", units),
-    economy: !legacy && speed && fuel ? economy(day, units) : null,
+    distance: km == null ? null : convert(km, "km", units),
+    average: km != null && seconds != null && seconds > 0
+      ? convert(km * 3600 / seconds, "km/h", units) : null,
   };
-}
-
-/** L/100 km, or miles per US gallon; null without fuel or distance to compare. */
-function economy(day: Day, units: Units): [number, string] | null {
-  if (!day.fuel_l || !day.distance_km) return null;
-  if (units === "metric") return [(day.fuel_l / day.distance_km) * 100, "L/100 km"];
-  return [day.distance_km / MILE_KM / (day.fuel_l / GALLON_L), "mpg"];
 }

@@ -66,6 +66,11 @@
   async function toggleRecording() {
     if (trip) {
       await sampler.finish();
+      try {
+        if (trip) await read([]);
+      } catch {
+        report(s.logs.interrupted);
+      }
       trip = undefined;
       return;
     }
@@ -75,9 +80,13 @@
       const { generation } = await api.obdPids();
       const { value: vin } = reportVin(await api.vehicleInformation());
       const next = { generation, vin };
-      const first = await sampler.read(api.obdRead, [], next);
-      if (first.generation !== generation || !Object.keys(first.values).length) {
+      const first = await sampler.read(api.obdRead, [], { ...next, start: true });
+      if (first.generation !== generation) {
         report(s.logs.unavailable);
+        return;
+      }
+      if (!Object.keys(first.values).length) {
+        report(s.logs.unsupported);
         return;
       }
       trip = { ...next, demo: first.demo };

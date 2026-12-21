@@ -171,23 +171,16 @@ export type Manufacturer = "Suzuki";
 export type ManufacturerSelection = { manufacturer: Manufacturer; generation: number };
 
 export type ObdPid = { id: number; unit: string; min: number; max: number };
-export type Trip = { generation: number; vin: string | null; demo?: boolean };
+export type Trip = { generation: number; vin: string | null; demo?: boolean; start?: boolean };
 /** Values by PID and any problem saving a trip sample. */
 export type ObdReading = { missing: number[]; demo: boolean; generation: number; values: Record<number, number>; problem: string | null };
-/** A day's driving, in metric units. `fuel_l` is null where fuel use couldn't be told. */
+/** Changes in the vehicle's counters across recordings on one day. */
 export type Day = {
-  sampled_s: number;
-  speed_s: number;
-  fuel_s: number;
-  estimated_s: number;
-  distance_km: number;
-  fuel_l: number | null;
-  driving_s: number;
-  engine_s: number;
-  max_speed_kmh: number;
+  distance_tenths_km: number | null;
+  engine_s: number | null;
 };
 
-/** A fault code an emissions ECU reports, as written, e.g. "P0420", and how. */
+/** A fault code an emissions ECU reports, as written, e.g. "P0420". */
 export type ObdCode = {
   uds_status: number | null;
   code: string;

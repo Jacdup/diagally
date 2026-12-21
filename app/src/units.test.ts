@@ -22,49 +22,22 @@ test("leaves metric, and units both share, as they are", () => {
   assert.deepEqual(convert(62, "%", "imperial"), [62, "%"]);
 });
 
-const day = { speed_s: 7500, sampled_s: 7500, fuel_s: 7500, estimated_s: 0, distance_km: 100, fuel_l: 6, driving_s: 7200, engine_s: 7500, max_speed_kmh: 130 };
-
-test("sums a day up in metric", () => {
+test("uses vehicle distance and runtime including idling in either unit system", () => {
+  const day = { distance_tenths_km: 1000, engine_s: 7200 };
   const metric = summary(day, "metric");
   assert.deepEqual(metric.distance, [100, "km"]);
   assert.deepEqual(metric.average, [50, "km/h"]);
-  assert.deepEqual(metric.fuel, [6, "L"]);
-  near(metric.economy, 6, "L/100 km");
-});
-
-test("sums a day up in imperial, economy as miles per gallon", () => {
   const imperial = summary(day, "imperial");
   near(imperial.distance, 62.14, "mi");
-  near(imperial.top, 80.78, "mph");
-  near(imperial.economy, 39.2, "mpg");
+  near(imperial.average, 31.07, "mph");
 });
 
-test("tells no economy or average speed it can't work out", () => {
-  const unknownFuel = summary({ ...day, fuel_l: null }, "metric");
-  assert.equal(unknownFuel.fuel, null);
-  assert.equal(unknownFuel.economy, null);
-  const parked = summary({ ...day, distance_km: 0, driving_s: 0 }, "metric");
-  assert.equal(parked.average, null);
-  assert.equal(parked.economy, null);
-});
-
-test("partial and legacy measurements cannot imply full-trip economy", () => {
-  for (const change of [{ fuel_s: 3000 }, { speed_s: 0 }, { sampled_s: 0 }]) {
-    const result = summary({ ...day, ...change }, "imperial");
-    assert.equal(result.complete, false);
-    assert.equal(result.economy, null);
+test("never substitutes sampled totals for unavailable vehicle counters", () => {
+  const old = { sampled_s: 60, driving_s: 45, distance_km: 1, max_speed_kmh: 90 };
+  for (const engine_s of [null, 0, 60]) {
+    const day = { ...old, distance_tenths_km: null, engine_s };
+    assert.deepEqual(summary(day, "metric"), { distance: null, average: null });
   }
-});
-
-test("legacy totals stay visible with unverified coverage", () => {
-  const legacy = JSON.parse('{"distance_km":100,"fuel_l":6,"driving_s":7200,"max_speed_kmh":130}');
-  for (const row of [legacy, { ...legacy, sampled_s: 0, speed_s: 0, fuel_s: 0 }]) {
-    const result = summary(row, "metric", true);
-    assert.deepEqual(result.distance, [100, "km"]);
-    assert.deepEqual(result.average, [50, "km/h"]);
-    assert.deepEqual(result.top, [130, "km/h"]);
-    assert.deepEqual(result.fuel, [6, "L"]);
-    assert.equal(result.complete, false);
-    assert.equal(result.economy, null);
-  }
+  assert.equal(summary({ distance_tenths_km: 10, engine_s: 0 }, "metric").average, null);
+  assert.equal(summary({ distance_tenths_km: 10, engine_s: null }, "metric").average, null);
 });

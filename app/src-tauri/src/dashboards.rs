@@ -72,8 +72,7 @@ pub async fn obd_pids(
     .await
 }
 
-/// Reads `pids`, and what the history needs, adding the reading to `day`, the
-/// UI's local date, if the last one came less than `GAP` before.
+/// Read vehicle counters with the gauges only while a trip is active.
 #[tauri::command]
 pub async fn obd_read(
     app: AppHandle,
@@ -84,9 +83,9 @@ pub async fn obd_read(
     let (mut reading, due) = work(app.clone(), move |state, app| {
         let mut wanted = pids.clone();
         if trip.is_some() {
-            wanted.extend(history::NEEDS);
+            wanted.extend(obd::TRIP_COUNTERS);
         }
-        let (values, elapsed) = on_session(state, app, Job::ReadOnly, |s| s.obd_read(&wanted))?;
+        let (values, _) = on_session(state, app, Job::ReadOnly, |s| s.obd_read(&wanted))?;
         let generation = session(state)?.generation();
         let demo = state.adapter == SIMULATOR;
         let missing = pids
@@ -96,10 +95,7 @@ pub async fn obd_read(
         // A reconnect during the read must never put another car's data in this trip.
         let due = trip
             .filter(|trip| trip.matches(generation))
-            .zip(elapsed)
-            .is_some_and(|(trip, elapsed)| {
-                history::sample(app, &trip, demo, &day, elapsed.as_secs_f64(), &values)
-            });
+            .is_some_and(|trip| history::record(app, &trip, demo, &day, &values));
         Ok((
             Reading {
                 values,

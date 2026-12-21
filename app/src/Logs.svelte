@@ -15,7 +15,7 @@
   } = $props();
 
   const labels = s.logs;
-  const columns = [labels.distance, labels.driving, labels.average, labels.fuel, labels.economy, labels.top];
+  const columns = [labels.distance, labels.runtime, labels.average];
   let days = $state.raw<Record<string, Day>>();
   let failed = $state(false);
   let request = 0;
@@ -50,16 +50,10 @@
   const date = (day: string) => new Date(day + "T12:00").toLocaleDateString(undefined,
     { weekday: "short", day: "numeric", month: "short", year: "numeric" });
 
-  function stats(row: TripRow, source: string) {
-    const sum = summary(row.day, units, !source);
-    const notes = [];
-    if (source && !sum.complete) notes.push(labels.partial);
-    if (source && sum.fuel) notes.push(row.day.estimated_s ? labels.estimate : labels.measured);
-    return {
-      values: [figure(sum.distance), sum.distance ? labels.duration(row.day.driving_s) : figure(null),
-        figure(sum.average, 0), figure(sum.fuel), figure(sum.economy), figure(sum.top, 0)],
-      notes: notes.join(" / "),
-    };
+  function stats(row: TripRow) {
+    const sum = summary(row.day, units);
+    const time = row.day.engine_s;
+    return [figure(sum.distance), time == null ? figure(null) : labels.duration(time), figure(sum.average)];
   }
 
   async function remove(row: TripRow, car: string) {
@@ -76,10 +70,7 @@
     try {
       const rows = byCar(await api.history()).get(source);
       if (!rows) return;
-      const csv = tripCsv([labels.car, labels.date, ...columns, labels.notes], carName(source), rows, (row) => {
-        const { values, notes } = stats(row, source);
-        return [...values, notes];
-      });
+      const csv = tripCsv([labels.car, labels.date, ...columns], carName(source), rows, stats);
       if (await api.saveTrips(csv)) say(labels.saved);
     } catch {
       report(labels.saveFailed);
@@ -102,6 +93,7 @@
       <span>{trip.demo ? labels.demo : trip.vin ?? labels.unknown}</span>
     {/if}
   </div>
+  <p class="muted small">{labels.basis}</p>
   {#if failed}
     <p class="problem">{labels.loadFailed}</p>
   {:else if days}
@@ -123,13 +115,11 @@
           </thead>
           <tbody>
             {#each rows as row (row.key)}
-              {@const { values, notes } = stats(row, source)}
               <tr>
                 <th scope="row">
                   {date(row.date)}
-                  {#if notes}<div class="small muted">{notes}</div>{/if}
                 </th>
-                {#each values as value}<td>{value}</td>{/each}
+                {#each stats(row) as value}<td>{value}</td>{/each}
                 <td><button class="danger" onclick={() => remove(row, car)}>{labels.remove}</button></td>
               </tr>
             {/each}

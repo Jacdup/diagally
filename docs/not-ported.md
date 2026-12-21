@@ -265,4 +265,4 @@ Generic OBD over K-line and DoIP is unsupported.
 
 ## Trip stats
 
-Trip recording in Logs runs across screens until stopped or disconnected. It groups daily totals by VIN and exports one car at a time as CSV. Live screen recording remains separate.
+Trip recording in Logs runs across screens until stopped or disconnected. It groups daily totals by VIN and exports one car at a time as CSV. Distance and engine runtime come from vehicle counters. App timing and sampled gauge values play no part in totals. Live screen recording remains separate.
