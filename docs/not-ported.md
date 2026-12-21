@@ -234,7 +234,7 @@ If an address format only yields fault responders, discovery also checks the
 other format at the confirmed bitrate for dashboard values. Fault reports
 include the responders from both probed formats.
 Functional CAN requests with multiple source IDs are still unsupported. Discovery
-uses physical requests to 7E0-7E7 or 18DA10F1 and 18DA18F1. The [standard readings](pids.md) on Diagnostics, Dashboards and Logs include
+uses physical requests to 7E0-7E7 or 18DA10F1 and 18DA18F1. The [standard readings](pids.md) on Dashboards and Logs include
 values unique to other responders. A source with engine speed is preferred
 for shared PIDs. Faults can come from other addresses. Service 01 and
 UDS F4 identifiers are checked separately. Conventional services 03, 07 and 0A
@@ -266,4 +266,4 @@ Generic OBD over K-line, J1850 and DoIP is unsupported.
 
 ## Trip stats
 
-Trip recording in Logs runs across screens until stopped or disconnected. It groups daily totals by VIN and exports one car at a time as CSV. Distance and engine runtime come from vehicle counters. App timing and sampled gauge values play no part in totals. Live screen recording remains separate.
+Trip recording in Logs runs across screens until stopped or disconnected. It groups daily totals by VIN and exports one car at a time as CSV. Distance and engine runtime come from vehicle counters. App timing and sampled gauge values play no part in totals. Trip Stats saves timestamped samples for selected values and plots them by day. ECU screen recording remains separate.

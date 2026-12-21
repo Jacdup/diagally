@@ -55,7 +55,7 @@
   async function read(pids: number[]) {
     const current = trip;
     const reading = await sampler.read(api.obdRead, pids, current);
-    if (current && current === trip) {
+    if (current && trip?.generation === current.generation) {
       if (reading.generation !== current.generation || reading.problem) {
         trip = undefined;
         report(reading.problem ? s.logs.saveFailed : s.logs.interrupted);
@@ -90,6 +90,10 @@
       const { value: vin } = reportVin(await api.vehicleInformation());
       const next = { generation, vin, pids };
       const first = await sampler.read(api.obdRead, [], { ...next, start: true });
+      if (first.problem) {
+        report(s.logs.saveFailed);
+        return;
+      }
       if (first.generation !== generation) {
         report(s.logs.unavailable);
         return;
@@ -209,13 +213,14 @@
     {:else if active === "ecu"}
       <EcuEdit bind:database bind:vehicles bind:vehicle bind:cards bind:searched bind:ecu {expert} />
     {:else if active === "diagnostics"}
-      <Diagnostics {read} {units} bind:tab={diagnosticTab} {cards} {expert} {inventory}>
+      <Diagnostics bind:tab={diagnosticTab} {cards} {expert} {inventory}>
         <EcuEdit scanOnly bind:database bind:vehicles bind:vehicle bind:cards bind:searched bind:ecu {expert} />
       </Diagnostics>
     {:else if active === "dashboards"}
       <Dashboards {units} {read} />
     {:else if active === "logs"}
-      <Logs {read} {units} {connected} {trip} {starting} {toggleRecording} />
+      <Logs {read} {units} {connected} {trip} {starting} {toggleRecording}
+        onselection={(pids) => { if (trip) trip = { ...trip, pids }; }} />
     {/if}
   </main>
 </div>

@@ -1,14 +1,12 @@
 <script module lang="ts">
-  const tabs = ["obd", "ecu", "live", "readiness", "systems"] as const;
+  const tabs = ["obd", "ecu", "readiness", "systems"] as const;
   export type DiagnosticTab = (typeof tabs)[number];
 </script>
 
 <script lang="ts">
   import type { Snippet } from "svelte";
   import { operating } from "./operations";
-  import Dashboards from "./Dashboards.svelte";
-  import type { Units } from "./units";
-  import { type api, type Card } from "./api";
+  import type { Card } from "./api";
   import { s } from "./strings";
   import DiagnosticReport from "./DiagnosticReport.svelte";
   import EcuFaults from "./EcuFaults.svelte";
@@ -17,9 +15,7 @@
   import SystemChecks from "./SystemChecks.svelte";
 
   let exporting = $state(false);
-  let { units, read, cards, expert, inventory, children, tab = $bindable() }: {
-    units: Units;
-    read: typeof api.obdRead;
+  let { cards, expert, inventory, children, tab = $bindable() }: {
     cards: Card[];
     expert: boolean;
     inventory: number;
@@ -43,8 +39,6 @@
   </nav>
   {#if tab === "obd"}
     <ObdFaults {expert} />
-  {:else if tab === "live"}
-    <Dashboards {units} {read} mode="live" />
   {:else if tab === "ecu"}
     {@render children()}
     {#key cards}

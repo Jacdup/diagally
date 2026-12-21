@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Day } from "./api";
-import { recordedIds, byCar, tripCsv, TripSampler } from "./trips.ts";
+import { tableIds, recordedIds, byCar, tripCsv, TripSampler } from "./trips.ts";
 
 test("exports only the chosen car, latest first, with quoted fields", () => {
   const day = {} as Day;
@@ -59,4 +59,6 @@ test("includes values from every day in a car's export, including older days wit
   const day = {engine_s: null, distance_tenths_km: null};
   const rows = byCar({a: day, b: {...day, readings: {276: sample}}, c: {...day, readings: {20: sample,276: sample}}});
   assert.deepEqual(recordedIds(rows.get("")!), [20,276]);
+  assert.deepEqual(tableIds([{id: 94}, {id: 276}], rows), [94,276,20]);
+  assert.deepEqual(tableIds([{id: 94}], new Map()), [94]);
 });

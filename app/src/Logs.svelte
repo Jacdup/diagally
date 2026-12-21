@@ -1,26 +1,30 @@
 <script lang="ts">
-  import { api, type Day, type Trip } from "./api";
+  import { api, type Day, type ObdPid, type Trip } from "./api";
   import { confirm, report, say } from "./notice.svelte";
   import { operating, operations } from "./operations";
   import { s } from "./strings";
   import Dashboards from "./Dashboards.svelte";
-  import { readingText } from "./dashboards";
-  import { recordedIds, byCar, tripCsv, type TripRow } from "./trips";
+  import Icon from "./Icon.svelte";
+  import TripGraph from "./TripGraph.svelte";
+  import { readingText, type Sample } from "./dashboards";
+  import { tableIds, recordedIds, byCar, tripCsv, type TripRow } from "./trips";
   import { convert, summary, type Units } from "./units";
 
-  let { units, read, connected, trip, starting, toggleRecording }: {
+  let { units, read, connected, trip, starting, onselection, toggleRecording }: {
     units: Units;
     read: typeof api.obdRead;
     connected: boolean;
     trip?: Trip;
     starting: boolean;
+    onselection: (pids: number[]) => void;
     toggleRecording: () => Promise<void>;
   } = $props();
 
-  let choosing = $state(false);
+  let graph = $state<{ id: number; unit: string; dayKey?: string; title: string }>();
   const labels = s.logs;
   const columns = [labels.distance, labels.runtime, labels.average];
   let days = $state.raw<Record<string, Day>>();
+  const groups = $derived(byCar(days ?? {}));
   let failed = $state(false);
   let request = 0;
 
@@ -70,6 +74,12 @@
     }
   }
 
+  function display(id: number, raw: number | undefined, metric: string) {
+    if (raw === undefined) return figure(null);
+    const [value, unit] = convert(raw, metric, units);
+    return (readingText(id, value, s.dashboards.states) + " " + unit).trim();
+  }
+
   function measurements(ids: number[]) {
     return ids.flatMap((id) => {
       const fields = s.dashboards.states[id] ? ["last"] as const : ["min", "max", "last"] as const;
@@ -78,8 +88,7 @@
         value(day: Day) {
           const sample = day.readings?.[id];
           if (!sample) return "\u2014";
-          const [value, unit] = convert(sample[field], sample.unit, units);
-          return (readingText(id, value, s.dashboards.states) + " " + unit).trim();
+          return display(id, sample[field], sample.unit);
         },
       }));
     });
@@ -99,12 +108,10 @@
   }
 </script>
 
-<nav class="tabs" aria-label={s.screens.logs}>
-  <button aria-current={!choosing} disabled={$operating} onclick={() => choosing = false}>{labels.trips}</button>
-  <button aria-current={choosing} disabled={!connected || $operating} onclick={() => choosing = true}>{labels.values}</button>
-</nav>
 <section class="panel">
   <div class="toolbar">
+    <h2>{labels.trips}</h2>
+    <span class="grow"></span>
     <button class:primary={!trip} class:danger={!!trip} disabled={!connected || $operating}
       onclick={() => operations.run(toggleRecording).catch(report)}>
       {starting ? labels.starting : trip ? labels.stop : labels.start}
@@ -115,48 +122,116 @@
       <span>{trip.demo ? labels.demo : trip.vin ?? labels.unknown}</span>
     {/if}
   </div>
-  {#if choosing && connected}
-    <Dashboards {read} {units} mode="logValues" locked={!!trip} />
+  {#if connected}
+    <Dashboards {read} {units} {onselection} logTable={table} />
   {:else}
-    <p class="muted small">{labels.basis}</p>
-    {#if failed}
-      <p class="problem">{labels.loadFailed}</p>
-    {:else if days}
-      {#each byCar(days) as [source, rows] (source)}
-        {@const car = carName(source)}
-        {@const extra = measurements(recordedIds(rows))}
-        <div class="toolbar">
-          <h2>{car}</h2>
-          <span class="grow"></span>
-          <button onclick={() => save(source)}>{labels.export}</button>
-        </div>
-        <div class="table-wrap">
-          <table class="days" aria-label={car}>
-            <thead>
-              <tr>
-                <th scope="col">{labels.date}</th>
-                {#each columns as name}<th scope="col">{name}</th>{/each}
-                {#each extra as metric}<th scope="col">{metric.title}</th>{/each}
-                <th></th>
-              </tr>
-            </thead>
-            <tbody>
-              {#each rows as row (row.key)}
-                <tr>
-                  <th scope="row">
-                    {date(row.date)}
-                  </th>
-                  {#each stats(row) as value}<td>{value}</td>{/each}
-                  {#each extra as metric}<td>{metric.value(row.day)}</td>{/each}
-                  <td><button class="danger" onclick={() => remove(row, car)}>{labels.remove}</button></td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
-        </div>
-      {:else}
-        <p>{labels.none}</p>
-      {/each}
-    {/if}
+    {@render table([], [], {}, () => {})}
   {/if}
 </section>
+
+{#snippet table(selected: ObdPid[], samples: Sample[], current: Record<number, number>, toggle: (id: number) => void)}
+  {@const ids = tableIds(selected, groups)}
+  {#if failed}<p class="problem">{labels.loadFailed}</p>{/if}
+  {#if connected || groups.size}
+    <div class="table-wrap">
+      <table class="days" aria-label={labels.trips}>
+        <thead>
+          <tr>
+            <th scope="col">{labels.date}</th>
+            {#each ids as id (id)}
+              {@const name = s.dashboards.pids[id]}
+              <th scope="col">
+                {name}
+                {#if selected.some((pid) => pid.id === id)}
+                  <button class="icon" disabled={$operating} aria-label={s.dashboards.remove(name)}
+                    title={s.dashboards.remove(name)} onclick={() => toggle(id)}><Icon name="close" /></button>
+                {/if}
+              </th>
+            {/each}
+            {#each columns as name}<th scope="col">{name}</th>{/each}
+            <th></th>
+          </tr>
+        </thead>
+        {#if connected}
+          <tbody class="now">
+            <tr>
+              <th scope="row">{labels.now}</th>
+              {#each ids as id (id)}
+                {@const pid = selected.find((p) => p.id === id)}
+                <td>
+                  {#if pid}
+                    <button class="reading" title={labels.graph(s.dashboards.pids[id])}
+                      onclick={() => graph = { id, unit: pid.unit, title: labels.preview }}>
+                      {display(id, current[id], pid.unit)}
+                    </button>
+                  {:else}
+                    {figure(null)}
+                  {/if}
+                </td>
+              {/each}
+              <td colspan={columns.length + 1}>{#if !selected.length}<span class="muted small">{labels.addHint}</span>{/if}</td>
+            </tr>
+          </tbody>
+        {/if}
+        {#each groups as [source, rows] (source)}
+          {@const car = carName(source)}
+          <tbody>
+            <tr>
+              <th scope="rowgroup" colspan={columns.length + ids.length + 2}>
+                <div class="car">
+                  {car}
+                  <button onclick={() => save(source)}>{labels.export}</button>
+                </div>
+              </th>
+            </tr>
+            {#each rows as row (row.key)}
+              <tr>
+                <th scope="row">{date(row.date)}</th>
+                {#each ids as id (id)}
+                  {@const reading = row.day.readings?.[id]}
+                  <td>
+                    {#if reading}
+                      <button class="reading" title={labels.graph(s.dashboards.pids[id])}
+                        onclick={() => graph = { id, unit: reading.unit, dayKey: row.key, title: car + " \u00b7 " + date(row.date) }}>
+                        {display(id, reading.last, reading.unit)}
+                      </button>
+                    {:else}
+                      {figure(null)}
+                    {/if}
+                  </td>
+                {/each}
+                {#each stats(row) as value}<td>{value}</td>{/each}
+                <td><button class="danger" onclick={() => remove(row, car)}>{labels.remove}</button></td>
+              </tr>
+            {/each}
+          </tbody>
+        {/each}
+      </table>
+    </div>
+    <p class="muted small">{ids.length ? labels.notice : ""} {labels.basis}</p>
+  {/if}
+  {#if days && !groups.size}<p class="muted">{labels.none}</p>{/if}
+  {#if graph}
+    <TripGraph {...graph} {samples} {units} recording={!!trip} onclose={() => (graph = undefined)} />
+  {/if}
+{/snippet}
+
+<style>
+  .days .now td:last-child { white-space: normal; text-align: left; }
+  .now { background: var(--selected); }
+  .car { display: flex; gap: 1rem; align-items: center; padding-top: 0.5rem; }
+  .days .icon { vertical-align: middle; }
+  .days .reading {
+    color: var(--accent);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    background: transparent;
+    border-color: transparent;
+    text-decoration: underline;
+    text-decoration-style: dotted;
+    text-underline-offset: 4px;
+  }
+  .days .reading:hover { background: var(--selected); }
+  .days thead th:not(:first-child) { white-space: normal; min-width: 7rem; }
+  .days thead th:last-child { min-width: 0; }
+</style>

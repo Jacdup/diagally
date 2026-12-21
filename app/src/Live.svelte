@@ -4,6 +4,7 @@
   import { report, say } from "./notice.svelte";
   import { explain, meanings } from "./glossary";
   import { s } from "./strings";
+  import SearchDropdown from "./SearchDropdown.svelte";
   import ScreenView from "./ScreenView.svelte";
 
   let { ecu, expert }: { ecu: EcuView; expert: boolean } = $props();
@@ -28,8 +29,6 @@
       })
       .filter(([, screens]) => screens.length),
   );
-  /** In a narrow window, which shows the list or the screen: the list. */
-  let browsing = $state(false);
   let values = $state<Record<string, RequestValues>>({});
   /** The open screen's recording to a CSV file, and its readings so far. */
   let recording = $state<{ path: string; readings: number } | null>(null);
@@ -103,7 +102,6 @@
 
   function show(screen: string) {
     current = screen;
-    browsing = false;
     document.querySelector("main")?.scrollTo(0, 0);
   }
 
@@ -127,21 +125,23 @@
 {#if !ecu.layout || categories.length === 0}
   <p class="muted">{s.live.noScreens}</p>
 {:else}
-  <div class="live" class:browsing>
-    <button class="browse" onclick={() => (browsing = true)}>{s.live.screens}</button>
-    <nav class="screens" aria-label={s.live.screens}>
-      <input type="search" bind:value={search} placeholder={s.live.search} aria-label={s.live.search} />
-      {#each listed as [category, screens] (category)}
-        <details open>
-          <summary>{category}{@render caption(category)}</summary>
-          {#each screens as name, i (i)}
-            <button aria-current={name === current} onclick={() => show(name)}>{name}{@render caption(name)}</button>
+  <div class="live">
+    <SearchDropdown label={s.live.screens} placeholder={s.live.search} bind:search>
+      {#snippet children(close)}
+        <nav class="screens" aria-label={s.live.screens}>
+          {#each listed as [category, screens] (category)}
+            <details open>
+              <summary>{category}{@render caption(category)}</summary>
+              {#each screens as name, i (i)}
+                <button aria-current={name === current} onclick={() => { close(); show(name); }}>{name}{@render caption(name)}</button>
+              {/each}
+            </details>
+          {:else}
+            <p class="muted small" role="status">{s.live.noneFound}</p>
           {/each}
-        </details>
-      {:else}
-        <p class="muted small" role="status">{s.live.noneFound}</p>
-      {/each}
-    </nav>
+        </nav>
+      {/snippet}
+    </SearchDropdown>
     {#if ecu.layout.screens[current]}
       {#key current}
       <ScreenView

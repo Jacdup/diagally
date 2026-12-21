@@ -172,6 +172,7 @@ export type Manufacturer = "Suzuki";
 export type ManufacturerSelection = { manufacturer: Manufacturer; generation: number };
 
 export type ObdPid = { id: number; unit: string; min: number; max: number };
+export type TripPoint = [time: number, value: number, start: boolean];
 export type Trip = { pids?: number[]; generation: number; vin: string | null; demo?: boolean; start?: boolean };
 /** Values by PID and any problem saving a trip sample. */
 export type ObdReading = { missing: number[]; demo: boolean; generation: number; values: Record<number, number>; problem: string | null };
@@ -337,6 +338,7 @@ export const api = {
     invoke<{ generation: number; pids: ObdPid[]; manufacturers: Manufacturer[] }>("obd_pids", { selection }),
   /** Only an active trip adds readings to the history. */
   obdRead: (pids: number[], trip?: Trip) => invoke<ObdReading>("obd_read", { pids, day: today(), trip }),
+  tripSamples: (key: string, id: number) => invoke<TripPoint[]>("trip_samples", { key, id }),
   flushTrips: () => invoke<void>("flush_trips"),
   deleteDay: (key: string) => invoke<void>("delete_day", { key }),
   saveTrips: (csv: string) => invoke<boolean>("save_trips", { csv }),

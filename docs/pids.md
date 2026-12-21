@@ -38,8 +38,19 @@ Discovery checks records with optional fields for presence flags and lengths.
 A failed optional probe leaves the fields available for a later read.
 Transient unavailable flags and sentinel values suppress individual samples.
 Only the selected readings and active trip counters are polled after discovery.
-A trip saves daily low, high and latest values in metric units. The table and
-CSV show the latest state for categorical values. Raw samples are not stored.
+The connected Trip Stats table shows current readings and keeps up to five
+minutes of preview samples while open. During recording, the app saves selected
+values at each successful read, typically once per second in the background
+and more frequently with gauges open. Recorded days show the latest reading.
+CSV exports include daily numeric lows, highs and latest values.
+
+Each car and local day has a separate file in `vehicle-trips.samples` next to
+`vehicle-trips.json`. Each line holds a timestamp in Unix milliseconds, a
+recording start flag and a map of selected values in their original units.
+The summary file records how many bytes were committed. Graphs leave breaks
+between recordings, across missing readings and after gaps of five seconds.
+Deleting a day removes its samples. Older summaries remain readable without
+a graph until new samples are recorded. Demo data stays in memory.
 
 ## Data and attribution
 

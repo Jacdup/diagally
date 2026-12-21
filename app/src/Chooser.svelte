@@ -1,5 +1,6 @@
 <script lang="ts">
   import { api, type Card, type Definition } from "./api";
+  import SearchDropdown from "./SearchDropdown.svelte";
   import Dialog from "./Dialog.svelte";
   import { explain } from "./glossary";
   import { report } from "./notice.svelte";
@@ -53,33 +54,36 @@
   {#if card && identity(card.ident)}
     <p class="small">{s.chooser.reports(identity(card.ident))}</p>
   {/if}
-  <input type="search" bind:value={search} placeholder={s.chooser.search} aria-label={s.chooser.search} />
   {#if !card}
     <label class="check small">
       <input type="checkbox" bind:checked={every} />
       {s.chooser.every}
     </label>
   {/if}
-  <div class="choices">
-    {#if definitions === null}
-      <p class="muted">{s.chooser.loading}</p>
-    {:else if !matching.length}
-      <p class="muted">{s.chooser.none}</p>
-    {/if}
-    {#each matching.slice(0, SHOWN) as definition (definition.href)}
-      {@const meaning = explain(`${definition.group} ${definition.name}`)}
-      <button class="choice" onclick={() => onchoose(definition)}>
-        <span class="title">{definition.name}</span>
-        {#if meaning}<span class="small">{meaning}</span>{/if}
-        <span class="muted small">
-          {definition.group} · {definition.address}{definition.bus === "CAN" ? "" : ` · ${s.vehicle.buses[definition.bus]}`}
-          {#if definition.ident && identity(definition.ident)}· {identity(definition.ident)}{/if}
-        </span>
-        {#if (card || every) && definition.fitted}<span class="tag exact">{s.chooser.fitted}</span>{/if}
-      </button>
-    {/each}
-    {#if matching.length > SHOWN}
-      <p class="muted small">{s.chooser.more(matching.length - SHOWN)}</p>
-    {/if}
-  </div>
+  <SearchDropdown label={s.chooser.title} placeholder={s.chooser.search} bind:search>
+    {#snippet children(close)}
+      <div class="choices">
+        {#if definitions === null}
+          <p class="muted">{s.chooser.loading}</p>
+        {:else if !matching.length}
+          <p class="muted">{s.chooser.none}</p>
+        {/if}
+        {#each matching.slice(0, SHOWN) as definition (definition.href)}
+          {@const meaning = explain(`${definition.group} ${definition.name}`)}
+          <button class="choice" onclick={() => { close(); onchoose(definition); }}>
+            <span class="title">{definition.name}</span>
+            {#if meaning}<span class="small">{meaning}</span>{/if}
+            <span class="muted small">
+              {definition.group} · {definition.address}{definition.bus === "CAN" ? "" : ` · ${s.vehicle.buses[definition.bus]}`}
+              {#if definition.ident && identity(definition.ident)}· {identity(definition.ident)}{/if}
+            </span>
+            {#if (card || every) && definition.fitted}<span class="tag exact">{s.chooser.fitted}</span>{/if}
+          </button>
+        {/each}
+        {#if matching.length > SHOWN}
+          <p class="muted small">{s.chooser.more(matching.length - SHOWN)}</p>
+        {/if}
+      </div>
+    {/snippet}
+  </SearchDropdown>
 </Dialog>
