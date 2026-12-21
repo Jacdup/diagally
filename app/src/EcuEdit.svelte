@@ -15,6 +15,7 @@
     searched = $bindable(),
     ecu = $bindable(),
     expert,
+    scanOnly = false,
   }: {
     /** The open database's path; empty until one is. */
     database: string;
@@ -25,10 +26,12 @@
     searched: boolean;
     ecu: EcuView | null;
     expert: boolean;
+    scanOnly?: boolean;
   } = $props();
 
   /** Another database: the last scan's ECUs were the previous one's. */
   function opened(found: Vehicles) {
+    ecu = null;
     vehicles = found.vehicles;
     vehicle = found.vehicle;
     cards = [];
@@ -44,7 +47,7 @@
   }
 </script>
 
-{#if ecu}
+{#if ecu && !scanOnly}
   <Back title={ecu.card.name} onback={() => (ecu = null)} />
   <Ecu {ecu} {expert} />
 {:else}
@@ -53,7 +56,8 @@
     <Vehicle
       {vehicles}
       bind:vehicle
-      bind:cards
+      {scanOnly}
+      bind:cards={() => cards, (next) => { ecu = null; cards = next; }}
       bind:searched
       onopen={open}
       onopened={(chosen) => (ecu = chosen)}

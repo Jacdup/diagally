@@ -13,6 +13,7 @@
     vehicle = $bindable(),
     cards = $bindable(),
     searched = $bindable(),
+    scanOnly,
     onopen,
     onopened,
   }: {
@@ -21,6 +22,7 @@
     cards: Card[];
     /** Closest matches were searched for since the last scan. */
     searched: boolean;
+    scanOnly: boolean;
     onopen: (card: Card) => Promise<void>;
     /** An ECU opened from a chosen definition. */
     onopened: (ecu: EcuView) => void;
@@ -76,7 +78,7 @@
         api.onScanProgress,
         ({ ecu, ...update }) => {
           progress = update;
-          if (ecu) cards = [...cards, ecu];
+          if (ecu && !scanOnly) cards = [...cards, ecu];
         },
         command,
       );
@@ -166,7 +168,9 @@
     {#if !busy && !$operating && unidentified && !searched}
       <button onclick={findClosest}>{s.vehicle.findClosest}</button>
     {/if}
-    <button onclick={() => (choosing = null)} disabled={!!busy || $operating}>{s.vehicle.choose}</button>
+    {#if !scanOnly}
+      <button onclick={() => (choosing = null)} disabled={!!busy || $operating}>{s.vehicle.choose}</button>
+    {/if}
     {#if !busy && !$operating && cards.length}
       {#if naming === null}
         <button onclick={() => (naming = vehicles.find(([code]) => code === vehicle)?.[1] ?? "")}>
@@ -218,23 +222,25 @@
     <p class="muted">{scanned ? s.vehicle.none : s.vehicle.intro}</p>
   {/if}
 
-  <div class="cards">
-    {#each cards as card (`${card.bus} ${card.address}`)}
-      {@const meaning = explain(`${card.group} ${card.name}`)}
-      <button
-        class="card"
-        onclick={() => (card.matched === "unknown" ? (choosing = card) : open(card))}
-        disabled={!!busy || $operating}
-      >
-        <span class="title">{card.name}</span>
-        {#if meaning}<span class="small">{meaning}</span>{/if}
-        <span class="muted">
-          {card.group} · {card.address}{card.bus === "CAN" ? "" : ` · ${s.vehicle.buses[card.bus]}`}
-        </span>
-        <span class="tag {card.matched}">{matchText(card)}</span>
-      </button>
-    {/each}
-  </div>
+  {#if !scanOnly}
+    <div class="cards">
+      {#each cards as card (`${card.bus} ${card.address}`)}
+        {@const meaning = explain(`${card.group} ${card.name}`)}
+        <button
+          class="card"
+          onclick={() => (card.matched === "unknown" ? (choosing = card) : open(card))}
+          disabled={!!busy || $operating}
+        >
+          <span class="title">{card.name}</span>
+          {#if meaning}<span class="small">{meaning}</span>{/if}
+          <span class="muted">
+            {card.group} · {card.address}{card.bus === "CAN" ? "" : ` · ${s.vehicle.buses[card.bus]}`}
+          </span>
+          <span class="tag {card.matched}">{matchText(card)}</span>
+        </button>
+      {/each}
+    </div>
+  {/if}
 </section>
 
 {#if choosing !== false}

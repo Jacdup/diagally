@@ -70,6 +70,7 @@ export type EcuView = {
 /** Values of one request's outputs by data name, or why there are none. */
 export type RequestValues = { values: Record<string, string | null>; problem: string | null };
 export type Fault = Record<string, string>;
+export type EcuReading = { faults: Fault[]; confirmation: string | null };
 export type Progress = {
   done: number;
   total: number;
@@ -171,22 +172,16 @@ export type Manufacturer = "Suzuki";
 export type ManufacturerSelection = { manufacturer: Manufacturer; generation: number };
 
 export type ObdPid = { id: number; unit: string; min: number; max: number };
-/** Values by PID, and why the reading couldn't be added to the day's history, if so. */
+export type Trip = { generation: number; vin: string | null; demo?: boolean; start?: boolean };
+/** Values by PID and any problem saving a trip sample. */
 export type ObdReading = { missing: number[]; demo: boolean; generation: number; values: Record<number, number>; problem: string | null };
-/** A day's driving, in metric units. `fuel_l` is null where fuel use couldn't be told. */
+/** Changes in the vehicle's counters across recordings on one day. */
 export type Day = {
-  sampled_s: number;
-  speed_s: number;
-  fuel_s: number;
-  estimated_s: number;
-  distance_km: number;
-  fuel_l: number | null;
-  driving_s: number;
-  engine_s: number;
-  max_speed_kmh: number;
+  distance_tenths_km: number | null;
+  engine_s: number | null;
 };
 
-/** A fault code an emissions ECU reports, as written, e.g. "P0420", and how. */
+/** A fault code an emissions ECU reports, as written, e.g. "P0420". */
 export type ObdCode = {
   uds_status: number | null;
   code: string;
@@ -339,16 +334,21 @@ export const api = {
   /** The OBD values the car supports, finding where its engine answers the first time. */
   obdPids: (selection?: ManufacturerSelection) =>
     invoke<{ generation: number; pids: ObdPid[]; manufacturers: Manufacturer[] }>("obd_pids", { selection }),
-  /** Reads `pids`, adding the reading to today's history. */
-  obdRead: (pids: number[]) => invoke<ObdReading>("obd_read", { pids, day: today() }),
-  /** The days recorded, by date (YYYY-MM-DD). */
+  /** Only an active trip adds readings to the history. */
+  obdRead: (pids: number[], trip?: Trip) => invoke<ObdReading>("obd_read", { pids, day: today(), trip }),
+  flushTrips: () => invoke<void>("flush_trips"),
+  deleteDay: (key: string) => invoke<void>("delete_day", { key }),
+  saveTrips: (csv: string) => invoke<boolean>("save_trips", { csv }),
+  /** Local date and car, separated by a pipe. */
   history: () => invoke<Record<string, Day>>("history"),
   saveDiagnostics: (html: string) => invoke<boolean>("save_diagnostics", { html }),
   vehicleInformation: () => invoke<VehicleInformation>("vehicle_information"),
   obdReadiness: () => invoke<Readiness[]>("obd_readiness"),
   obdFaults: () => invoke<ObdFaults>("obd_faults"),
-  /** The faults of an ECU the last scan found, as its definition decodes them. */
-  readEcuFaults: (address: string, bus: Card["bus"]) => invoke<Fault[]>("read_ecu_faults", { address, bus }),
+  /** Only a live, exact match with a fresh confirmation can be cleared. */
+  clearEcuFaults: ({ address, bus }: Card, confirmation: string) =>
+    invoke<void>("clear_ecu_faults", { address, bus, confirmation }),
+  readEcuFaults: ({ address, bus }: Card) => invoke<EcuReading>("read_ecu_faults", { address, bus }),
   /** Expert mode only. */
   clearObdFaults: (confirmation: string) => invoke<ClearResult[]>("clear_obd_faults", { confirmation }),
 };

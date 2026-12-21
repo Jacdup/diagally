@@ -1,5 +1,5 @@
 //! The Logs screen's history: what each day's driving added up to, from the
-//! OBD values Dashboards read while open. One JSON file with a row per day and connection.
+//! recorded readings. A day belongs to one VIN, or one unidentified connection.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -9,80 +9,56 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use diag::obd;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
 use crate::{Result, text};
 
-/// The PIDs the history adds up, read with whatever Dashboards shows.
-pub const NEEDS: [u8; 5] = [0x0C, 0x0D, 0x10, obd::FUEL_TYPE, 0x5E];
-
-/// Petrol's fuel type code (ISO 15031-5), mass of air burnt per mass of fuel,
-/// and density in g/L: they turn air flow into fuel used where the engine
-/// doesn't report its fuel rate. A diesel's air-fuel ratio varies, so it can't.
-const PETROL: f64 = 1.0;
-const PETROL_AIR_FUEL_RATIO: f64 = 14.7;
-const PETROL_DENSITY: f64 = 745.0;
-
-/// A day's driving, in metric units. Days written before a field was added
-/// read it as zero.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Day {
-    pub sampled_s: f64,
-    pub speed_s: f64,
-    pub fuel_s: f64,
-    pub fuel_distance_km: f64,
-    pub estimated_s: f64,
-    pub distance_km: f64,
-    /// `None` while fuel use couldn't be told, as on diesels that don't report
-    /// their fuel rate.
-    pub fuel_l: Option<f64>,
-    /// Time moving.
-    pub driving_s: f64,
-    /// Time with the engine running.
-    pub engine_s: f64,
-    pub max_speed_kmh: f64,
+/// Vehicle counters. Keep the odometer in integer tenths of a kilometre
+/// so intermediate checkpoints cannot change a trip through rounding.
+#[derive(Debug, Clone, Copy, Default)]
+struct Counters {
+    odometer: Option<u64>,
+    since_clear: Option<u64>,
+    runtime: Option<u64>,
 }
 
-impl Day {
-    /// Adds `seconds` spent at `values`, by PID.
-    pub fn add(&mut self, seconds: f64, values: &BTreeMap<u8, f64>) {
-        self.sampled_s += seconds;
-        if let Some(&speed) = values.get(&0x0D) {
-            self.speed_s += seconds;
-            self.distance_km += speed * seconds / 3600.0;
-            if speed > 0.0 {
-                self.driving_s += seconds;
-            }
-            self.max_speed_kmh = self.max_speed_kmh.max(speed);
+impl Counters {
+    fn read(values: &BTreeMap<u8, f64>) -> Self {
+        let word = |id| values.get(&id).filter(|&&v| v < 65535.).map(|&v| v as u64);
+        Self {
+            odometer: values
+                .get(&0xA6)
+                .filter(|&&v| v < 429496729.5)
+                .map(|v| (v * 10.).round() as u64),
+            since_clear: word(0x31),
+            runtime: word(0x1F),
         }
-        if values.get(&0x0C).is_some_and(|&rpm| rpm > 0.0) {
-            self.engine_s += seconds;
-        }
+    }
 
-        if let Some(rate) = fuel_rate(values) {
-            self.fuel_s += seconds;
-            if let Some(speed) = values.get(&13) {
-                self.fuel_distance_km += speed * seconds / 3600.0;
-            }
-            if !values.contains_key(&0x5e) {
-                self.estimated_s += seconds;
-            }
-            *self.fuel_l.get_or_insert(0.0) += rate * seconds / 3600.0;
+    fn change(self, end: Self) -> Day {
+        let distance = match self.odometer {
+            Some(start) => end.odometer.and_then(|v| v.checked_sub(start)),
+            None => self
+                .since_clear
+                .zip(end.since_clear)
+                .and_then(|(start, v)| v.checked_sub(start))
+                .map(|km| km * 10),
+        };
+        Day {
+            distance_tenths_km: distance,
+            engine_s: self
+                .runtime
+                .zip(end.runtime)
+                .and_then(|(start, v)| v.checked_sub(start)),
         }
     }
 }
 
-/// Fuel used, in L/h: as the engine reports it, else from its air flow (g/s)
-/// if it runs on petrol.
-fn fuel_rate(values: &BTreeMap<u8, f64>) -> Option<f64> {
-    values.get(&0x5E).copied().or_else(|| {
-        let air = values.get(&0x10)?;
-        let petrol = values.get(&obd::FUEL_TYPE) == Some(&PETROL);
-        petrol.then(|| air / PETROL_AIR_FUEL_RATIO / PETROL_DENSITY * 3600.0)
-    })
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Day {
+    distance_tenths_km: Option<u64>,
+    engine_s: Option<u64>,
 }
 
 pub fn path(app: &AppHandle) -> Result<PathBuf> {
@@ -90,7 +66,7 @@ pub fn path(app: &AppHandle) -> Result<PathBuf> {
         .path()
         .app_data_dir()
         .map_err(text)?
-        .join("history.json"))
+        .join("vehicle-trips.json"))
 }
 
 /// The days recorded, by local date (YYYY-MM-DD). Nothing recorded yet is no error.
@@ -105,25 +81,36 @@ fn load(path: &Path) -> Result<BTreeMap<String, Day>> {
 
 type Days = BTreeMap<String, Day>;
 
-impl Day {
-    fn merge(&mut self, d: &Self) {
-        self.distance_km += d.distance_km;
-        self.driving_s += d.driving_s;
-        self.engine_s += d.engine_s;
-        self.max_speed_kmh = self.max_speed_kmh.max(d.max_speed_kmh);
-        if let Some(fuel) = d.fuel_l {
-            *self.fuel_l.get_or_insert(0.) += fuel;
-        }
-        self.sampled_s += d.sampled_s;
-        self.speed_s += d.speed_s;
-        self.fuel_s += d.fuel_s;
-        self.fuel_distance_km += d.fuel_distance_km;
-        self.estimated_s += d.estimated_s;
-    }
+// Missing or reset counters invalidate that total for the day. Never divide
+// distance by runtime covering only part of the same day.
+fn merge(days: &mut Days, key: String, delta: Day) {
+    days.entry(key)
+        .and_modify(|day| {
+            day.distance_tenths_km = day
+                .distance_tenths_km
+                .zip(delta.distance_tenths_km)
+                .map(|(a, b)| a + b);
+            day.engine_s = day.engine_s.zip(delta.engine_s).map(|(a, b)| a + b);
+        })
+        .or_insert(delta);
+}
+
+#[derive(Clone, Copy)]
+enum DistanceSource {
+    Odometer,
+    SinceClear,
+}
+
+struct Baseline {
+    generation: u64,
+    key: String,
+    source: DistanceSource,
+    counters: Counters,
 }
 
 #[derive(Default)]
 struct Buffer {
+    previous: Option<Baseline>,
     pending: Days,
     demo: Days,
     last: Option<Instant>,
@@ -137,35 +124,77 @@ pub struct Store {
 }
 
 impl Store {
-    fn add(
-        &self,
-        generation: u64,
-        demo: bool,
-        day: &str,
-        seconds: f64,
-        values: &BTreeMap<u8, f64>,
-    ) -> bool {
+    fn add(&self, trip: &Trip, demo: bool, day: &str, values: &BTreeMap<u8, f64>) -> bool {
         let mut buffer = self.buffer.lock().unwrap();
+        let source = if demo {
+            "demo".to_owned()
+        } else if let Some(vin) = &trip.vin {
+            format!("vin:{vin}")
+        } else {
+            let epoch = self.epoch.get_or_init(|| {
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos()
+            });
+            format!("{epoch:x}-{}-{}", std::process::id(), trip.generation)
+        };
+        let key = format!("{day}|{source}");
+        let mut counters = Counters::read(values);
+        // A new recording, connection or deletion establishes a fresh baseline.
+        // The interval that crosses midnight belongs to the day it ends on.
+        let previous = buffer.previous.take().filter(|last| {
+            !trip.start
+                && last.generation == trip.generation
+                && last.key.split_once('|').is_some_and(|(_, id)| id == source)
+        });
+        let distance = match &previous {
+            Some(last) => last.source,
+            None if counters.odometer.is_some() => DistanceSource::Odometer,
+            None => DistanceSource::SinceClear,
+        };
+        match distance {
+            DistanceSource::Odometer => counters.since_clear = None,
+            DistanceSource::SinceClear => counters.odometer = None,
+        }
+        buffer.previous = Some(Baseline {
+            generation: trip.generation,
+            key: key.clone(),
+            source: distance,
+            counters,
+        });
+        let Some(last) = previous else { return false };
+        let change = last.counters.change(counters);
         if demo {
-            buffer
-                .demo
-                .entry(format!("{day}|demo"))
-                .or_default()
-                .add(seconds, values);
+            merge(&mut buffer.demo, key, change);
             return false;
         }
-        let epoch = self.epoch.get_or_init(|| {
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        });
-        let key = format!("{day}|{epoch:x}-{}-{generation}", std::process::id());
-        buffer.pending.entry(key).or_default().add(seconds, values);
+        merge(&mut buffer.pending, key, change);
         buffer
             .last
             .is_none_or(|t| t.elapsed() >= Duration::from_secs(5))
     }
+    fn delete(&self, path: &Path, key: &str) -> Result<()> {
+        let _writer = self.writer.lock().map_err(text)?;
+        let mut buffer = self.buffer.lock().map_err(text)?;
+        if key.ends_with("|demo") {
+            buffer.demo.remove(key);
+        } else {
+            update(path, |days| {
+                days.remove(key);
+            })?;
+            buffer.pending.remove(key);
+        }
+        if buffer
+            .previous
+            .as_ref()
+            .is_some_and(|previous| previous.key == key)
+        {
+            buffer.previous = None;
+        }
+        Ok(())
+    }
+
     fn flush(&self, path: &Path) -> Result<()> {
         let _writer = self.writer.lock().map_err(text)?;
         let delta = std::mem::take(&mut self.buffer.lock().unwrap().pending);
@@ -176,7 +205,7 @@ impl Store {
         let mut buffer = self.buffer.lock().unwrap();
         if result.is_err() {
             for (key, d) in delta {
-                buffer.pending.entry(key).or_default().merge(&d)
+                merge(&mut buffer.pending, key, d);
             }
         } else {
             buffer.last = Some(Instant::now())
@@ -185,16 +214,35 @@ impl Store {
     }
 }
 
-pub fn sample(
+#[derive(Deserialize)]
+pub struct Trip {
+    pub generation: u64,
+    #[serde(default)]
+    start: bool,
+    pub vin: Option<String>,
+}
+
+impl Trip {
+    pub fn matches(&self, generation: u64) -> bool {
+        self.generation == generation
+            && self.vin.as_ref().is_none_or(|vin| {
+                vin.len() == 17
+                    && vin
+                        .bytes()
+                        .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+            })
+    }
+}
+
+pub fn record(
     app: &AppHandle,
-    generation: u64,
+    trip: &Trip,
     demo: bool,
     day: &str,
-    seconds: f64,
+
     values: &BTreeMap<u8, f64>,
 ) -> bool {
-    app.state::<Store>()
-        .add(generation, demo, day, seconds, values)
+    app.state::<Store>().add(trip, demo, day, values)
 }
 
 pub fn flush(app: &AppHandle) -> Result<()> {
@@ -202,6 +250,14 @@ pub fn flush(app: &AppHandle) -> Result<()> {
 }
 
 fn append(path: &Path, delta: &Days) -> Result<()> {
+    update(path, |days| {
+        for (key, d) in delta {
+            merge(days, key.clone(), d.clone());
+        }
+    })
+}
+
+fn update(path: &Path, change: impl FnOnce(&mut Days)) -> Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(text)?;
     }
@@ -214,9 +270,7 @@ fn append(path: &Path, delta: &Days) -> Result<()> {
         .map_err(text)?;
     lock.lock().map_err(text)?;
     let mut days = load(path)?;
-    for (key, d) in delta {
-        days.entry(key.clone()).or_default().merge(d)
-    }
+    change(&mut days);
     let partial = path.with_extension(format!(
         "{}.{}.partial",
         std::process::id(),
@@ -240,11 +294,39 @@ fn append(path: &Path, delta: &Days) -> Result<()> {
 }
 
 #[tauri::command]
+pub async fn flush_trips(app: AppHandle) -> Result<()> {
+    tauri::async_runtime::spawn_blocking(move || flush(&app))
+        .await
+        .map_err(text)?
+}
+
+#[tauri::command]
 pub fn history(app: AppHandle) -> Result<Days> {
     flush(&app)?;
     let mut days = load(&path(&app)?)?;
     days.extend(app.state::<Store>().buffer.lock().unwrap().demo.clone());
     Ok(days)
+}
+
+#[tauri::command]
+pub fn delete_day(app: AppHandle, key: String) -> Result<()> {
+    app.state::<Store>().delete(&path(&app)?, &key)
+}
+
+#[tauri::command]
+pub async fn save_trips(app: AppHandle, csv: String) -> Result<bool> {
+    use tauri_plugin_dialog::DialogExt;
+    let Some(file) = app
+        .dialog()
+        .file()
+        .add_filter("CSV", &["csv"])
+        .set_file_name("trips.csv")
+        .blocking_save_file()
+    else {
+        return Ok(false);
+    };
+    fs::write(file.into_path().map_err(text)?, csv).map_err(text)?;
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -256,69 +338,41 @@ mod tests {
     }
 
     #[test]
-    fn adds_up_an_hour_at_steady_speed() {
-        let mut day = Day::default();
-        day.add(
-            3600.0,
-            &values(&[(0x0D, 60.0), (0x0C, 2000.0), (0x5E, 6.0)]),
-        );
+    fn uses_only_vehicle_counters_regardless_of_poll_frequency_or_speed() {
+        let counters = |km, seconds, speed| {
+            Counters::read(&values(&[(0xa6, km), (0x1f, seconds), (13, speed)]))
+        };
+        let a = counters(1000.1, 10., 90.);
+        let b = counters(1001.5, 100., 0.);
+        let c = counters(1010.2, 610., 150.);
+        let mut days = Days::new();
+        merge(&mut days, "day".into(), a.change(b));
+        merge(&mut days, "day".into(), b.change(c));
+        assert_eq!(days["day"], a.change(c));
+        assert_eq!(days["day"].distance_tenths_km, Some(101));
+        assert_eq!(days["day"].engine_s, Some(600));
+    }
+
+    #[test]
+    fn never_infers_missing_or_reset_counters_from_speed_or_fuel_rate() {
+        let a = Counters::read(&values(&[(0x31, 30.), (0x1f, 500.)]));
+        let b = Counters::read(&values(&[(0x31, 35.), (0x1f, 2.)]));
         assert_eq!(
-            day,
+            a.change(b),
             Day {
-                sampled_s: 3600.,
-                speed_s: 3600.,
-                fuel_s: 3600.,
-                fuel_distance_km: 60.,
-                estimated_s: 0.,
-                distance_km: 60.0,
-                fuel_l: Some(6.0),
-                driving_s: 3600.0,
-                engine_s: 3600.0,
-                max_speed_kmh: 60.0,
+                distance_tenths_km: Some(50),
+                engine_s: None
             }
         );
-    }
-
-    #[test]
-    fn counts_idling_as_engine_time_only() {
-        let mut day = Day::default();
-        day.add(60.0, &values(&[(0x0D, 0.0), (0x0C, 800.0)]));
+        assert_eq!(b.change(a).distance_tenths_km, None);
+        let rates = Counters::read(&values(&[(13, 100.), (94, 8.)]));
         assert_eq!(
-            (day.driving_s, day.engine_s, day.distance_km),
-            (0.0, 60.0, 0.0)
+            a.change(rates),
+            Day {
+                distance_tenths_km: None,
+                engine_s: None
+            }
         );
-    }
-
-    #[test]
-    fn estimates_petrol_from_air_flow() {
-        let mut day = Day::default();
-        let litre_an_hour = PETROL_AIR_FUEL_RATIO * PETROL_DENSITY / 3600.0;
-        day.add(
-            3600.0,
-            &values(&[(0x10, litre_an_hour), (obd::FUEL_TYPE, PETROL)]),
-        );
-        assert!((day.fuel_l.unwrap() - 1.0).abs() < 1e-9, "{day:?}");
-    }
-
-    #[test]
-    fn leaves_fuel_unknown_without_a_rate_or_petrol() {
-        let mut day = Day::default();
-        let diesel = 4.0;
-        day.add(
-            60.0,
-            &values(&[(0x0D, 50.0), (0x10, 20.0), (obd::FUEL_TYPE, diesel)]),
-        );
-        day.add(60.0, &values(&[(0x0D, 50.0), (0x10, 20.0)]));
-        assert_eq!(day.fuel_l, None);
-    }
-
-    #[test]
-    fn keeps_the_top_speed() {
-        let mut day = Day::default();
-        for speed in [60.0, 90.0, 30.0] {
-            day.add(1.0, &values(&[(0x0D, speed)]));
-        }
-        assert_eq!(day.max_speed_kmh, 90.0);
     }
 
     /// A folder of its own for each test, gone afterwards.
@@ -339,12 +393,73 @@ mod tests {
     }
 
     #[test]
+    fn keeps_one_distance_source_across_midnight_and_excludes_stopped_time() {
+        let store = Store::default();
+        let add = |day, start, values: &[(u8, f64)]| {
+            let trip = Trip {
+                generation: 1,
+                vin: None,
+                start,
+            };
+            store.add(&trip, true, day, &values.iter().copied().collect());
+        };
+        add("2026-01-01", true, &[(0x31, 20.), (0x1f, 50.)]);
+        add(
+            "2026-01-02",
+            false,
+            &[(0x31, 21.), (0xa6, 500.5), (0x1f, 60.)],
+        );
+        add(
+            "2026-01-02",
+            false,
+            &[(0x31, 21.), (0xa6, 500.9), (0x1f, 70.)],
+        );
+        add("2026-01-02", true, &[(0xa6, 506.), (0x1f, 500.)]);
+        add("2026-01-02", false, &[(0xa6, 506.5), (0x1f, 550.)]);
+        let buffer = store.buffer.lock().unwrap();
+        assert_eq!(buffer.demo.len(), 1);
+        assert_eq!(
+            buffer.demo["2026-01-02|demo"],
+            Day {
+                distance_tenths_km: Some(15),
+                engine_s: Some(70)
+            }
+        );
+    }
+
+    #[test]
+    fn recovers_the_same_odometer_after_a_gap_even_when_the_other_counter_keeps_reporting() {
+        let store = Store::default();
+        let trip = Trip {
+            generation: 1,
+            vin: None,
+            start: false,
+        };
+        let add = |day, pairs: &[(u8, f64)]| {
+            store.add(&trip, true, day, &values(pairs));
+        };
+        add("day1", &[(0xa6, 500.), (0x31, 1.)]);
+        add("day1", &[(0x31, 2.)]);
+        add("day1", &[(0xa6, 502.), (0x31, 3.)]);
+        add("day2", &[(0xa6, 502.5), (0x31, 4.)]);
+        let buffer = store.buffer.lock().unwrap();
+        assert_eq!(buffer.demo["day1|demo"].distance_tenths_km, None);
+        assert_eq!(buffer.demo["day2|demo"].distance_tenths_km, Some(5));
+    }
+
+    #[test]
     fn separates_demo_and_connections_and_retains_failed_flushes() {
         let folder = Folder::new("sources");
         let path = folder.0.join("history.json");
         let store = Store::default();
-        for (id, demo) in [(1, false), (2, true), (3, false)] {
-            store.add(id, demo, "2026-01-01", 60., &values(&[(13, 60.)]));
+        for (generation, demo) in [(1, false), (2, true), (3, false)] {
+            let trip = Trip {
+                generation,
+                vin: None,
+                start: false,
+            };
+            store.add(&trip, demo, "2026-01-01", &values(&[(0x31, 10.)]));
+            store.add(&trip, demo, "2026-01-01", &values(&[(0x31, 11.)]));
         }
         fs::create_dir_all(&folder.0).unwrap();
         fs::write(&path, "bad").unwrap();
@@ -353,48 +468,68 @@ mod tests {
         store.flush(&path).unwrap();
         let days = load(&path).unwrap();
         assert_eq!(days.len(), 2);
-        assert!(days.values().all(|day| day.distance_km == 1.));
+        assert!(days.values().all(|day| day.distance_tenths_km == Some(10)));
         assert_eq!(store.buffer.lock().unwrap().demo.len(), 1);
     }
     #[test]
-    fn tracks_partial_coverage() {
-        let mut d = Day::default();
-        d.add(60., &values(&[(13, 60.), (94, 5.)]));
-        d.add(60., &values(&[(13, 60.)]));
-        d.add(60., &values(&[(94, 5.)]));
+    fn merges_connections_by_vin_and_deletes_saved_and_buffered_samples_for_only_one_car() {
+        let folder = Folder::new("by-vin");
+        let path = folder.0.join("history.json");
+        let store = Store::default();
+        let add = |generation, vin: &str| {
+            let trip = Trip {
+                generation,
+                vin: Some(vin.into()),
+                start: true,
+            };
+            assert!(trip.matches(generation));
+            assert!(!trip.matches(generation + 1));
+            store.add(&trip, false, "2026-01-01", &values(&[(0x31, 0.)]));
+            store.add(
+                &Trip {
+                    start: false,
+                    ..trip
+                },
+                false,
+                "2026-01-01",
+                &values(&[(0x31, 1.)]),
+            );
+        };
+        add(1, "ZZZTEST0000000001");
+        add(2, "ZZZTEST0000000002");
+        store.flush(&path).unwrap();
+        add(3, "ZZZTEST0000000001");
+        store.flush(&path).unwrap();
+        let key = "2026-01-01|vin:ZZZTEST0000000001";
+        assert_eq!(load(&path).unwrap()[key].distance_tenths_km, Some(20));
+        add(3, "ZZZTEST0000000001");
+        store.delete(&path, key).unwrap();
+        store.flush(&path).unwrap();
+        let days = load(&path).unwrap();
+        assert_eq!(days.len(), 1);
         assert_eq!(
-            (d.sampled_s, d.speed_s, d.fuel_s, d.fuel_distance_km),
-            (180., 120., 120., 1.)
+            days["2026-01-01|vin:ZZZTEST0000000002"].distance_tenths_km,
+            Some(10)
         );
     }
+
     #[test]
     fn serializes_concurrent_writers() {
         let folder = Folder::new("concurrent");
         let path = folder.0.join("history.json");
         std::thread::scope(|scope| {
             for _ in 0..4 {
-                scope.spawn(|| record(&path, "day", 1., &values(&[(13, 20.)])).unwrap());
+                scope.spawn(|| record(&path, "day", 1).unwrap());
             }
         });
-        assert_eq!(load(&path).unwrap()["day"].speed_s, 4.);
+        assert_eq!(load(&path).unwrap()["day"].engine_s, Some(4));
     }
-    fn record(path: &Path, day: &str, seconds: f64, values: &BTreeMap<u8, f64>) -> Result<()> {
-        let mut d = Day::default();
-        d.add(seconds, values);
+    fn record(path: &Path, day: &str, seconds: u64) -> Result<()> {
+        let d = Day {
+            distance_tenths_km: None,
+            engine_s: Some(seconds),
+        };
         append(path, &Days::from([(day.into(), d)]))
-    }
-    #[test]
-    fn records_each_day_apart() {
-        let folder = Folder::new("history-days");
-        let path = folder.0.join("history.json");
-        let driving = values(&[(0x0D, 36.0)]);
-        record(&path, "2026-12-13", 100.0, &driving).unwrap();
-        record(&path, "2026-12-13", 100.0, &driving).unwrap();
-        record(&path, "2026-12-14", 50.0, &driving).unwrap();
-        let days = load(&path).unwrap();
-        assert_eq!(days["2026-12-13"].distance_km, 2.0);
-        assert_eq!(days["2026-12-14"].distance_km, 0.5);
-        assert!(!path.with_extension("json.partial").exists());
     }
 
     #[test]
@@ -403,15 +538,7 @@ mod tests {
         let path = folder.0.join("history.json");
         fs::create_dir_all(&folder.0).unwrap();
         fs::write(&path, "{ not json").unwrap();
-        assert!(record(&path, "2026-12-13", 1.0, &values(&[(0x0D, 50.0)])).is_err());
+        assert!(record(&path, "2026-12-13", 1).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), "{ not json");
-    }
-
-    #[test]
-    fn reads_days_written_before_a_field_was_added() {
-        let days: BTreeMap<String, Day> =
-            serde_json::from_str(r#"{"2026-12-13": {"distance_km": 12.5}}"#).unwrap();
-        assert_eq!(days["2026-12-13"].distance_km, 12.5);
-        assert_eq!(days["2026-12-13"].fuel_l, None);
     }
 }

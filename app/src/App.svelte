@@ -1,14 +1,17 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { FaultScans } from "./faults";
+  import { onMount, setContext } from "svelte";
   import { operations, operating } from "./operations";
-  import { api, type Card, type EcuView } from "./api";
+  import { TripSampler } from "./trips";
+  import { reportVin } from "./diagnosticReport";
+  import { api, type Card, type EcuView, type Trip } from "./api";
   import { report } from "./notice.svelte";
   import { screens, type ScreenId } from "./screens";
   import { s } from "./strings";
   import type { Units } from "./units";
   import Connect from "./Connect.svelte";
   import Dashboards from "./Dashboards.svelte";
-  import Diagnostics from "./Diagnostics.svelte";
+  import Diagnostics, { type DiagnosticTab } from "./Diagnostics.svelte";
   import EcuEdit from "./EcuEdit.svelte";
   import Icon from "./Icon.svelte";
   import Logs from "./Logs.svelte";
@@ -19,10 +22,12 @@
 
   // What the screens share: the connection, the database, the last scan, the ECU
   // open, and settings.
-  let active = $state<ScreenId>("ecu");
+  const scans = setContext(FaultScans, new FaultScans());
+  let diagnosticTab = $state<DiagnosticTab>("obd");
+  let active = $state<ScreenId>(screens[0].id);
   /** The adapter's identity; empty while not connected. */
   let adapter = $state("");
-  /** The open database's path; empty until ECU Edit opens one. */
+  /** The open database's path; empty until one is opened. */
   let database = $state("");
   let vehicles = $state<[string, string][]>([]);
   let vehicle = $state("");
@@ -41,6 +46,80 @@
   const screen = $derived(screens.find((screen) => screen.id === active) ?? screens[0]);
   const connected = $derived(adapter !== "");
 
+  // The recorder lives above the rail. Dashboard reads double as trip samples.
+  let trip = $state.raw<Trip>();
+  let starting = $state(false);
+  const sampler = new TripSampler();
+
+  async function read(pids: number[]) {
+    const current = trip;
+    const reading = await sampler.read(api.obdRead, pids, current);
+    if (current && current === trip) {
+      if (reading.generation !== current.generation || reading.problem) {
+        trip = undefined;
+        report(reading.problem ? s.logs.saveFailed : s.logs.interrupted);
+      }
+    }
+    return reading;
+  }
+
+  async function toggleRecording() {
+    if (trip) {
+      try {
+        await sampler.stop(async () => {
+          try {
+            if (trip) await read([]);
+          } catch {
+            report(s.logs.interrupted);
+          }
+        }, api.flushTrips);
+      } catch {
+        report(s.logs.saveFailed);
+      } finally {
+        trip = undefined;
+      }
+      return;
+    }
+    starting = true;
+    try {
+      await sampler.finish();
+      const { generation } = await api.obdPids();
+      const { value: vin } = reportVin(await api.vehicleInformation());
+      const next = { generation, vin };
+      const first = await sampler.read(api.obdRead, [], { ...next, start: true });
+      if (first.generation !== generation) {
+        report(s.logs.unavailable);
+        return;
+      }
+      if (!Object.keys(first.values).length) {
+        report(s.logs.unsupported);
+        return;
+      }
+      trip = { ...next, demo: first.demo };
+    } catch {
+      report(s.logs.unavailable);
+    } finally {
+      starting = false;
+    }
+  }
+
+  $effect(() => {
+    const current = trip;
+    if (!current) return;
+    const timer = setInterval(async () => {
+      if (current !== trip || $operating || !sampler.due(performance.now())) return;
+      try {
+        await read([]);
+      } catch {
+        if (trip === current) {
+          trip = undefined;
+          report(s.logs.interrupted);
+        }
+      }
+    }, 1000);
+    return () => clearInterval(timer);
+  });
+
   // Each screen, and each ECU opened, starts at its top.
   $effect(() => {
     void [active, ecu];
@@ -50,6 +129,7 @@
   onMount(() => {
     const listener = api.onInventoryInvalidated(() => {
       ecu = null;
+      scans.reset();
       inventory++;
       cards = [];
       searched = false;
@@ -58,6 +138,8 @@
   });
 
   function onconnected(identity: string) {
+    scans.reset();
+    diagnosticTab = "obd";
     adapter = identity;
     database = "";
     vehicles = [];
@@ -69,6 +151,7 @@
   let inventory = $state(0);
   let disconnecting = $state(false);
   function disconnect() {
+    trip = undefined;
     disconnecting = true;
     adapter = "";
     database = "";
@@ -96,6 +179,7 @@
     </button>
   </nav>
   <span class="grow"></span>
+  {#if trip}<span class="tag fail" role="status">&#9679; {s.logs.active}</span>{/if}
   {#if expert}
     <span class="tag warn">{s.settingsPanel.expert}</span>
   {/if}
@@ -122,11 +206,13 @@
     {:else if active === "ecu"}
       <EcuEdit bind:database bind:vehicles bind:vehicle bind:cards bind:searched bind:ecu {expert} />
     {:else if active === "diagnostics"}
-      <Diagnostics {cards} {expert} {inventory} />
+      <Diagnostics bind:tab={diagnosticTab} {cards} {expert} {inventory}>
+        <EcuEdit scanOnly bind:database bind:vehicles bind:vehicle bind:cards bind:searched bind:ecu {expert} />
+      </Diagnostics>
     {:else if active === "dashboards"}
-      <Dashboards {units} />
+      <Dashboards {units} {read} />
     {:else if active === "logs"}
-      <Logs {units} />
+      <Logs {units} {connected} {trip} {starting} {toggleRecording} />
     {/if}
   </main>
 </div>

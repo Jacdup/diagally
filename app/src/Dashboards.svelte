@@ -9,7 +9,7 @@
   import Gauge from "./Gauge.svelte";
   import Icon from "./Icon.svelte";
 
-  let { units }: { units: Units } = $props();
+  let { units, read }: { units: Units; read: typeof api.obdRead } = $props();
 
   /** The values the engine supports; null until it has said. */
   let pids = $state.raw<ObdPid[] | null>(null);
@@ -81,7 +81,7 @@
     }
     while (shown && hasPids) {
       try {
-        const reading = await api.obdRead(gauges.map((pid) => pid.id));
+        const reading = await read(gauges.map((pid) => pid.id));
         if (!shown) break;
         if (generation !== reading.generation) {
           samples = [];
@@ -167,9 +167,6 @@
       <button class="primary" onclick={add} disabled={!addable.length}>{s.dashboards.add}</button>
       {#if visible.reading}
         {@const reading = visible.reading}
-        <span class={reading.problem ? "problem small" : "muted small"}>
-          {reading.problem ? s.dashboards.notRecorded(reading.problem) : reading.demo ? s.logs.demo : s.dashboards.recording}
-        </span>
         {#if reading.missing.length}
           <span class="problem small">{s.dashboards.missing(reading.missing.map(name).join(", "))}</span>
         {/if}

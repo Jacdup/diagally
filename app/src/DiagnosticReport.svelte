@@ -1,8 +1,8 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { getContext, onMount } from "svelte";
   import { api, type Card, type VehicleInformation } from "./api";
   import { collect, documentHtml, identifyForReport, reportUnits, reportVin, type Diagnostics } from "./diagnosticReport";
-  import { title } from "./faults";
+  import { FaultScans, title } from "./faults";
   import { report, say } from "./notice.svelte";
   import { meanings, type CodeInfo } from "./obdCodes";
   import { operations, operating } from "./operations";
@@ -13,6 +13,7 @@
   let { cards, inventory, onclose }: {
     cards: Card[]; inventory: number; onclose: () => void;
   } = $props();
+  const scans = getContext<FaultScans>(FaultScans);
   const labels = s.diagnosticReport;
   const stamp = new Date().toLocaleString();
   const kinds = ["stored", "pending", "permanent"] as const;
@@ -29,7 +30,11 @@
   onMount(() => {
     operations.run(async () => {
       sourceInventory = inventory;
-      const result = await collect(api, cards, (card) => status = s.diagnostics.reading(card.name));
+      const result = await collect({
+        ...api,
+        obdFaults: () => scans.obd(api.obdFaults, true),
+        readEcuFaults: (card) => scans.ecu(card, () => api.readEcuFaults(card), true),
+      }, cards, (card) => status = s.diagnostics.reading(card.name));
       if (stale) return;
       status = labels.readingIdentification;
       identification = await identifyForReport(api.vehicleInformation) ?? noIdentification;

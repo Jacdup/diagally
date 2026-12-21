@@ -113,7 +113,7 @@ const fn pid(
 }
 
 /// The values diagally reads, with ISO 15031-5's formulas. Another is one more row.
-pub const PIDS: [Pid; 18] = [
+pub const PIDS: [Pid; 21] = [
     // Calculated engine load.
     pid(0x04, "%", 1, 100.0 / 255.0, 0.0, (0.0, 100.0)),
     // Coolant temperature.
@@ -135,8 +135,12 @@ pub const PIDS: [Pid; 18] = [
     pid(0x10, "g/s", 2, 0.01, 0.0, (0.0, 200.0)),
     // Throttle position.
     pid(0x11, "%", 1, 100.0 / 255.0, 0.0, (0.0, 100.0)),
+    // Engine run time since start, in seconds.
+    pid(0x1F, "s", 2, 1.0, 0.0, (0.0, 65535.0)),
     // Fuel level.
     pid(0x2F, "%", 1, 100.0 / 255.0, 0.0, (0.0, 100.0)),
+    // Distance since fault codes were cleared.
+    pid(0x31, "km", 2, 1.0, 0.0, (0.0, 65535.0)),
     // Barometric pressure.
     pid(0x33, "kPa", 1, 1.0, 0.0, (70.0, 110.0)),
     // Control module voltage: the battery's, as the engine ECU sees it.
@@ -148,6 +152,8 @@ pub const PIDS: [Pid; 18] = [
     pid(0x5C, "°C", 1, 1.0, -40.0, (-40.0, 150.0)),
     // Engine fuel rate.
     pid(0x5E, "L/h", 2, 0.05, 0.0, (0.0, 30.0)),
+    // Odometer.
+    pid(0xA6, "km", 4, 0.1, 0.0, (0.0, 429496729.5)),
 ];
 
 impl Pid {
@@ -166,8 +172,10 @@ impl Pid {
     }
 }
 
+pub const TRIP_COUNTERS: [u8; 3] = [0x1F, 0x31, 0xA6];
+
 fn is_dashboard_pid(id: u8) -> bool {
-    id != FUEL_TYPE && find(id).is_some()
+    !TRIP_COUNTERS.contains(&id) && id != FUEL_TYPE && find(id).is_some()
 }
 
 pub fn find(id: u8) -> Option<&'static Pid> {
@@ -588,6 +596,7 @@ const SUZUKI_EXTRA_SIGNALS: [(Pid, usize); 4] = [
 /// Gauge definitions for standard and manufacturer-specific reads.
 pub fn dashboard_pids() -> impl Iterator<Item = &'static Pid> {
     PIDS.iter()
+        .filter(|pid| !TRIP_COUNTERS.contains(&pid.id))
         .chain(SUZUKI_EXTRA_SIGNALS.iter().map(|(pid, _)| pid))
 }
 
@@ -1482,6 +1491,9 @@ mod tests {
         assert_eq!(value(0x05, &[0x7B]), 83.0);
         assert_eq!(value(0x42, &[0x37, 0x6E]), 14.19);
         assert_eq!(value(0x06, &[0x80]), 0.0);
+        assert_eq!(value(0x1F, &[0x0E, 0x10]), 3600.0);
+        assert_eq!(value(0x31, &[0x01, 0x2C]), 300.0);
+        assert_eq!(value(0xA6, &[0, 1, 0x86, 0xA5]), 10000.5);
         assert_eq!(value(0x5E, &[0x00, 0x50]), 4.0);
     }
 

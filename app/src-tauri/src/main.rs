@@ -107,6 +107,7 @@ struct State {
     adapter: String,
     can_rate: Option<elm::CanBitRate>,
     session: Option<DiagSession>,
+    fault_clears: diagnostics::FaultClears,
     db: Option<Database>,
     layout: Option<Layout>,
     /// The Live screen being recorded to a CSV file.
@@ -590,6 +591,7 @@ async fn scan(app: AppHandle, vehicle: String, request: u32) -> Result<Vec<Card>
             return Err("Not connected".into());
         };
         let project = (!vehicle.is_empty()).then_some(vehicle.as_str());
+        state.fault_clears = Default::default();
         let scanned = session.scan(db, project, |done, total, ecu| {
             let ecu = ecu.map(|ecu| card(db, ecu));
             let unit = "addresses";
@@ -603,7 +605,10 @@ async fn scan(app: AppHandle, vehicle: String, request: u32) -> Result<Vec<Card>
             let _ = app.emit("scan-progress", progress);
         });
         match scanned {
-            Ok(scanned) => Ok(scanned.iter().map(|ecu| card(db, ecu)).collect()),
+            Ok(scanned) => {
+                state.fault_clears.live_scan = true;
+                Ok(scanned.iter().map(|ecu| card(db, ecu)).collect())
+            }
             Err(e) => Err(recover(state, app, e)),
         }
     })
@@ -702,6 +707,7 @@ async fn load_car(app: AppHandle, name: String) -> Result<Loaded> {
         let db = state.db.as_ref().ok_or(NO_DATABASE)?;
         let cards = car.ecus.iter().map(|ecu| card(db, ecu)).collect();
         *session(state)?.discovered_mut() = car.ecus;
+        state.fault_clears = Default::default();
         // A closest-match search goes by the car's vehicle, as after its scan.
         let mut settings = load_settings(app);
         settings.vehicle = car.vehicle.clone();
@@ -1088,9 +1094,13 @@ fn main() {
             diagnostics::obd_readiness,
             diagnostics::clear_obd_faults,
             diagnostics::read_ecu_faults,
+            diagnostics::clear_ecu_faults,
             dashboards::obd_pids,
             dashboards::obd_read,
             history::history,
+            history::flush_trips,
+            history::delete_day,
+            history::save_trips,
         ])
         .build(tauri::generate_context!())
         .expect("the window opens")
@@ -1111,6 +1121,7 @@ fn invalidate_vehicle(state: &mut State, app: &AppHandle) {
     state.layout = None;
     state.recording = None;
     state.log_reading = None;
+    state.fault_clears = Default::default();
     state.plugins.clear();
     let _ = app.emit("inventory-invalidated", ());
 }

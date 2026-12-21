@@ -1,9 +1,12 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { FaultScans } from "./faults";
+  import { getContext, onMount } from "svelte";
   import { api, type Fault } from "./api";
   import { title } from "./faults";
   import { confirm, report } from "./notice.svelte";
   import { s } from "./strings";
+
+  const scans = getContext<FaultScans>(FaultScans);
 
   /** Null when they couldn't be read, which mustn't pass for no faults. */
   let faults = $state<Fault[] | null>(null);
@@ -25,6 +28,7 @@
     if (!(await confirm(s.faults.confirmClear, s.faults.clear))) return;
     busy = true;
     try {
+      scans.reset();
       await api.clearFaults();
     } catch (error) {
       report(error);

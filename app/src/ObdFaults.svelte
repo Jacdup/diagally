@@ -1,10 +1,13 @@
 <script lang="ts">
   import { operations } from "./operations";
-  import { onMount } from "svelte";
+  import { FaultScans } from "./faults";
+  import { getContext, onMount } from "svelte";
   import { api, type ClearResult, type ObdFaults } from "./api";
   import { confirm, report } from "./notice.svelte";
   import { meanings, type CodeInfo } from "./obdCodes";
   import { s } from "./strings";
+
+  const scans = getContext<FaultScans>(FaultScans);
 
   let { expert }: { expert: boolean } = $props();
 
@@ -21,10 +24,10 @@
   const hex = (n: number) => n.toString(16).toUpperCase().padStart(2, "0");
   const kinds = ["stored", "pending", "permanent"] as const;
 
-  async function read() {
+  async function read(refresh = false) {
     busy = true;
     try {
-      faults = await api.obdFaults();
+      faults = await scans.obd(api.obdFaults, refresh);
       if (faults.codes.some((c) => c.uds_status === null)) meanings().then((all) => (meaning = all), report);
       failed = "";
     } catch (error) {
@@ -40,9 +43,10 @@
     const preview = faults;
     busy = true;
     try {
-      if (!(await confirm([s.obd.confirmClear, preview.targets.join(", ")].join(" "), s.obd.clear))) return;
+      if (!(await confirm([s.obd.confirmClear, preview.targets.join(", ")].join(" "), s.faults.clear))) return;
       results = [];
       faults = null;
+      scans.reset();
       results = await api.clearObdFaults(preview.confirmation);
       await read();
     } catch (error) {
@@ -52,7 +56,7 @@
     }
   }
 
-  onMount(read);
+  onMount(() => { void read(); });
 </script>
 
 <section class="panel">
@@ -63,14 +67,14 @@
       </span>
     {/each}
     <span class="grow"></span>
-    <button onclick={read} disabled={busy}>{s.obd.refresh}</button>
+    <button onclick={() => read(true)} disabled={busy}>{s.obd.refresh}</button>
     <button
       class="danger"
       onclick={() => operations.run(clear).catch(report)}
       disabled={busy || !expert || !faults?.targets.length}
       title={expert ? undefined : s.obd.expertToClear}
     >
-      {s.obd.clear}
+      {s.faults.clear}
     </button>
   </div>
   {#if results.length}
@@ -82,15 +86,6 @@
     {/each}
   {/if}
   {#if faults}
-    <p class="muted small">{s.obd.scope}</p>
-    <details open>
-      <summary>{s.obd.coverage}</summary>
-      {#each faults.services as item}
-        <div class="small" class:problem={item.status !== "Available"}>
-          {s.obd.ecu(item.ecu)} / {hex(item.service)} {s.obd.availability[item.status]}
-        </div>
-      {/each}
-    </details>
     {#each faults.services.filter((item) => item.service === 0x18 && item.status === "Available") as service (service.ecu)}
       {@const codes = faults.kwp_codes.filter((code) => code.ecu === service.ecu)}
       <h3>{s.obd.ecu(service.ecu)} {s.obd.kwp}</h3>
@@ -105,13 +100,12 @@
     {/each}
     {#if faults.services.some((item) => item.service === 25 && item.status === "Available")}
       <h3>{s.obd.enhanced}</h3>
-      <p>{s.obd.enhancedScope}</p>
+      <p>{enhanced.length ? s.obd.enhancedScope : s.obd.kwpNone}</p>
       {#each enhanced as code}
         <p>{s.obd.ecu(code.ecu)} <strong>{code.code}</strong> {s.obd.status} {hex(code.uds_status!)}</p>
       {/each}
     {/if}
     {#if conventional.length}
-      <h3>{s.obd.emissions}</h3>
       <ul class="fault-rows">
         {#each conventional as code (`${code.ecu} ${code.code}`)}
           {@const info = meaning[code.code]}
@@ -154,9 +148,41 @@
     {:else if faults.services.some((item) => [0x03, 0x07, 0x0a].includes(item.service) && item.status === "Available")}
       <p>{s.obd.none}</p>
     {/if}
+    {#if !faults.services.some((item) => item.status === "Available")}
+      <p class="problem">{s.obd.noReply}</p>
+    {/if}
+    {#if faults.services.length}
+      <details class="coverage">
+        <summary>{s.obd.coverage}</summary>
+        {#each faults.services as item}
+          <div class="check small">
+            <span class="muted">{s.obd.ecu(item.ecu)}</span>
+            <span>{s.obd.services[item.service] ?? hex(item.service)}</span>
+            <span class:problem={item.status === "Failed" || item.status === "Malformed"}>
+              {s.obd.availability[item.status]}
+            </span>
+          </div>
+        {/each}
+      </details>
+    {/if}
   {:else if busy}
     <p class="muted" role="status">{s.obd.reading}</p>
   {:else}
     <p class="problem">{failed}</p>
   {/if}
 </section>
+
+<style>
+  .coverage {
+    margin-top: 1rem;
+  }
+  summary {
+    cursor: pointer;
+  }
+  .check {
+    display: grid;
+    grid-template-columns: 1fr 2fr 1fr;
+    gap: 0.75rem;
+    padding: 0.4rem 0;
+  }
+</style>

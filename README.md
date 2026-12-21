@@ -32,15 +32,17 @@ cargo test --workspace
 
 Discovery checks physical CAN addresses 7E0 through 7E7 or 18DA10F1 and 18DA18F1. Other ECUs can be missed. Where conventional fault services are unavailable, a separate read-only UDS list shows raw three-byte codes and status. These faults can include non-emissions systems. Their SAE format and permanent status are unknown.
 
-Choose **Export** in **Diagnostics** to preview a dated report with fresh fault and readiness results, the VIN, and available ECU identification. Scan the car in ECU Edit first to include additional ECUs and their decoded faults. Choose **Save HTML** for a standalone file or **Print / Save as PDF** and select a PDF printer.
+Choose **Export** in **Diagnostics** to preview a dated report with fresh fault and readiness results, the VIN, and available ECU identification. Scan the car in ECU faults or ECU Edit first to include additional ECUs and their decoded faults. Choose **Save HTML** for a standalone file or **Print / Save as PDF** and select a PDF printer.
 
-Once ECU Edit has scanned the car, Diagnostics also reads every ECU's own faults, as its definition describes them, and checks a whole system, such as air conditioning, across the car's ECUs, naming the first step that fails. Systems are JSON files, so adding one needs no code: see [docs/systems.md](docs/systems.md).
+**ECU faults** shares the database, vehicle and scan with **ECU Edit**. Scan from either screen to read faults for each matched ECU. In Expert mode, **Clear faults** is available for exact matches from a live scan. Each confirmation is valid once for five minutes after reading that ECU. Choose **Read again** to renew it. Both fault tabs keep successful readings across screen changes during the connection. Choose **Read again** for current results.
+
+**System checks** checks a whole system, such as air conditioning, across the car's ECUs, naming the first step that fails. Systems are JSON files, so adding one needs no code: see [docs/systems.md](docs/systems.md).
 
 ## Dashboards and Logs
 
 **Dashboards** shows gauges of what the engine reports over OBD-II, such as speed, engine speed, temperatures and fuel level. Add a gauge from the values the car supports, or remove one. ECU Edit, Diagnostics and Dashboards share the confirmed CAN speed. Generic OBD requires CAN. K-line and DoIP are unsupported for these OBD requests.
 
-**Logs** groups readings by local day and connection while Dashboards is open. Demo stays in memory. Real drives are buffered and saved to `history.json` in the app data folder (`%APPDATA%\app.diagally` on Windows). Older totals are unassigned. Missing speed or fuel data limits the figures shown. Fuel estimates based on petrol air flow assume a fixed mixture and can overstate consumption during fuel cut.
+In **Logs > Trip Stats**, choose **Start Recording** to collect readings across screens. The top bar shows when recording is active. Choose **Stop Recording** to finish. Trips are grouped by VIN and local day. Missing or conflicting VINs keep each connection separate. Use **Export CSV** for one car or **Delete** to remove a day. Demo stays in memory. Real drives are saved in `vehicle-trips.json` in the app data folder. Older estimates remain in `history.json` and are excluded from the table and CSV. Distance comes from changes in the odometer or the distance since fault codes were cleared. Average speed divides that distance by the change in engine runtime, including idle time. Short trips are limited by the car's counter resolution. Missing or reset counters leave the affected totals unavailable.
 
 ## Translations
 
@@ -48,7 +50,7 @@ diagally follows the system's language where it has a translation, and English o
 
 ## ECU database
 
-No ECU definitions ship with diagally. ECU Edit and system checks need them; OBD-II (Diagnostics' fault codes, Dashboards and Logs) doesn't. Choose them in ECU Edit: ddt4all's `ecu.zip`, or DDT2000's data (its folder, or a zip of it), whose `ecus` folder of XML files diagally reads as ddt4all converts it. To choose the folder, pick `ecus/eculist.xml` in it.
+No ECU definitions ship with diagally. ECU Edit and system checks need them; OBD-II (Diagnostics' fault codes, Dashboards and Logs) doesn't. Choose them in ECU Edit or ECU faults: ddt4all's `ecu.zip`, or DDT2000's data (its folder, or a zip of it), whose `ecus` folder of XML files diagally reads as ddt4all converts it. To choose the folder, pick `ecus/eculist.xml` in it.
 
 ## Licence
 

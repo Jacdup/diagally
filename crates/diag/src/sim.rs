@@ -258,6 +258,12 @@ fn driving(pid: u8, at: Duration) -> Option<f64> {
         0x0F => 24.0,
         0x10 => 2.0 + speed / 8.0,
         0x11 => 12.0 + speed / 5.0,
+        0x1F => at.as_secs() as f64,
+        0xA6 => {
+            let omega = std::f64::consts::TAU / 120.0;
+            let t = at.as_secs_f64();
+            10000.0 + (50.0 * t + 30.0 * (1.0 - (omega * t).cos()) / omega) / 3600.0
+        }
         0x2F => 62.0,
         0x33 => 101.0,
         0x42 => 14.1,
