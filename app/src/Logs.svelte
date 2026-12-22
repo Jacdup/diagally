@@ -222,10 +222,16 @@
   .car { display: flex; gap: 1rem; align-items: center; padding-top: 0.5rem; }
   .days .icon { vertical-align: middle; }
   .days .reading {
-    width: 100%;
-    min-width: 6rem;
+    color: var(--accent);
+    font-weight: 600;
     font-variant-numeric: tabular-nums;
+    background: transparent;
+    border-color: transparent;
+    text-decoration: underline;
+    text-decoration-style: dotted;
+    text-underline-offset: 4px;
   }
+  .days .reading:hover { background: var(--selected); }
   .days thead th:not(:first-child) { white-space: normal; min-width: 7rem; }
   .days thead th:last-child { min-width: 0; }
 </style>
