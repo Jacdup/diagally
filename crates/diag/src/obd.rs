@@ -693,7 +693,13 @@ fn records<A: Adapter + ?Sized>(
         if wanted.is_empty() {
             continue;
         }
-        reach(adapter, link.rate, ecu)?;
+        if let Err(error) = reach(adapter, link.rate, ecu) {
+            if error.requires_reconnect() {
+                return Err(error);
+            }
+            // The adapter may still be addressing the previous responder.
+            continue;
+        }
         let profile = link
             .profiles
             .get_mut(ecu.request_id)
@@ -1399,6 +1405,7 @@ mod tests {
         rate: CanBitRate,
         ecus: BTreeMap<&'static str, Replies>,
         on: Option<(CanBitRate, String)>,
+        route_failure: Option<(&'static str, elm::Error)>,
         log: Vec<String>,
     }
 
@@ -1409,6 +1416,7 @@ mod tests {
                 rate: bus.0,
                 ecus: BTreeMap::from([(bus.1, replies.iter().copied().collect())]),
                 on: None,
+                route_failure: None,
                 log: Vec::new(),
             }
         }
@@ -1432,6 +1440,9 @@ mod tests {
             rate: Option<CanBitRate>,
         ) -> Result<(), elm::Error> {
             self.log.push(format!("can {request_id} {rate:?}"));
+            if let Some((_, error)) = self.route_failure.take_if(|(id, _)| *id == request_id) {
+                return Err(error);
+            }
             self.on = rate.map(|rate| (rate, request_id.to_owned()));
             Ok(())
         }
@@ -1612,6 +1623,31 @@ mod tests {
             read(&mut car, &mut link, &[12, 13]).unwrap(),
             BTreeMap::from([(12, 1024.), (13, 35.)])
         );
+    }
+
+    #[test]
+    fn keeps_engine_readings_when_routing_to_the_second_responder_fails() {
+        let mut car = Car::on(ENGINE, &[("0100", "410000100000"), ("010C", "410C1000")]).with(
+            "7E1",
+            &[("22F400", "62F40000080000"), ("22F40D", "62F40D23")],
+        );
+        let mut link = connect(&mut car, None).unwrap();
+        car.log.clear();
+        car.route_failure = Some(("7E1", elm::Error::Adapter("CAN ERROR".into())));
+        assert_eq!(
+            read(&mut car, &mut link, &[12, 13]).unwrap(),
+            BTreeMap::from([(12, 1024.)])
+        );
+        assert_eq!(
+            car.log,
+            ["can 7E0 Some(Kbps500)", "010C", "can 7E1 Some(Kbps500)"]
+        );
+
+        car.route_failure = Some(("7E1", elm::Error::Desynchronized));
+        assert!(matches!(
+            read(&mut car, &mut link, &[12, 13]),
+            Err(elm::Error::Desynchronized)
+        ));
     }
 
     #[test]
