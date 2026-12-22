@@ -129,6 +129,15 @@ fn load(path: &Path) -> Result<BTreeMap<String, Day>> {
 }
 
 type Days = BTreeMap<String, Day>;
+type WriteFailures = BTreeMap<String, String>;
+
+/// A failed append is temporary state, never part of the saved totals.
+#[derive(Serialize)]
+pub struct HistoryRow {
+    #[serde(flatten)]
+    day: Day,
+    unsaved: bool,
+}
 
 // Missing or reset counters invalidate that total for the day. Never divide
 // distance by runtime covering only part of the same day.
@@ -270,10 +279,7 @@ impl Store {
         if key.ends_with("|demo") {
             buffer.demo.remove(key);
         } else {
-            let _lock = update(path, |days| {
-                days.remove(key);
-                Ok(())
-            })?;
+            let _lock = update(path, |days| days.remove(key).is_some())?;
             buffer.pending.remove(key);
             if let Err(error) = fs::remove_file(series::path(path, key))
                 && error.kind() != ErrorKind::NotFound
@@ -292,23 +298,58 @@ impl Store {
     }
 
     fn flush(&self, path: &Path) -> Result<()> {
+        let mut failures = self.flush_pending(path)?;
+        // Only a failure on the current recording should stop the sampler.
+        if let Some(current) = &self.buffer.lock().map_err(text)?.previous
+            && let Some(error) = failures.remove(&current.key)
+        {
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn flush_pending(&self, path: &Path) -> Result<WriteFailures> {
         let _writer = self.writer.lock().map_err(text)?;
-        let delta = std::mem::take(&mut self.buffer.lock().unwrap().pending);
+        let mut delta = std::mem::take(&mut self.buffer.lock().unwrap().pending);
         if delta.is_empty() {
-            return Ok(());
+            return Ok(WriteFailures::new());
         }
         let result = append(path, &delta);
         let mut buffer = self.buffer.lock().unwrap();
-        if result.is_err() {
+        // If the summary itself failed, no new offsets were committed.
+        if let Ok(failures) = &result {
+            delta.retain(|key, _| failures.contains_key(key));
+            // A table or graph refresh can flush before the sampler. Let its
+            // next read report a failure on the active day immediately.
+            buffer.last = buffer
+                .previous
+                .as_ref()
+                .is_none_or(|current| !failures.contains_key(&current.key))
+                .then(Instant::now);
+        }
+        if !delta.is_empty() {
             // Samples received during the failed write are newer.
             let newer = std::mem::replace(&mut buffer.pending, delta);
             for (key, d) in newer {
                 merge(&mut buffer.pending, key, d);
             }
-        } else {
-            buffer.last = Some(Instant::now())
         }
         result
+    }
+
+    fn history(&self, path: &Path) -> Result<BTreeMap<String, HistoryRow>> {
+        let failures = self.flush_pending(path)?;
+        let mut days = load(path)?;
+        for (key, day) in &self.buffer.lock().map_err(text)?.demo {
+            days.insert(key.clone(), day.summary());
+        }
+        Ok(days
+            .into_iter()
+            .map(|(key, day)| {
+                let unsaved = failures.contains_key(&key);
+                (key, HistoryRow { day, unsaved })
+            })
+            .collect())
     }
 }
 
@@ -348,21 +389,29 @@ pub fn flush(app: &AppHandle) -> Result<()> {
     app.state::<Store>().flush(&path(app)?)
 }
 
-fn append(path: &Path, delta: &Days) -> Result<()> {
+fn append(path: &Path, delta: &Days) -> Result<WriteFailures> {
+    let mut failures = WriteFailures::new();
     update(path, |days| {
         for (key, d) in delta {
             let bytes = days.get(key).map_or(0, |day| day.sample_bytes);
-            let end = series::append(path, key, bytes, &d.samples)?;
+            let end = match series::append(path, key, bytes, &d.samples) {
+                Ok(end) => end,
+                Err(error) => {
+                    failures.insert(key.clone(), error);
+                    continue;
+                }
+            };
             merge(days, key.clone(), d.summary());
             days.get_mut(key).unwrap().sample_bytes = end;
         }
-        Ok(())
-    })
-    .map(drop)
+        failures.len() < delta.len()
+    })?;
+    Ok(failures)
 }
 
-// The caller can keep the lock until associated sample files are removed.
-fn update(path: &Path, change: impl FnOnce(&mut Days) -> Result<()>) -> Result<fs::File> {
+// Only publish a new summary if the callback changed it. The caller can
+// keep the lock until associated sample files are removed.
+fn update(path: &Path, change: impl FnOnce(&mut Days) -> bool) -> Result<fs::File> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(text)?;
     }
@@ -375,7 +424,9 @@ fn update(path: &Path, change: impl FnOnce(&mut Days) -> Result<()>) -> Result<f
         .map_err(text)?;
     lock.lock().map_err(text)?;
     let mut days = load(path)?;
-    change(&mut days)?;
+    if !change(&mut days) {
+        return Ok(lock);
+    }
     let partial = path.with_extension(format!(
         "{}.{}.partial",
         std::process::id(),
@@ -406,14 +457,8 @@ pub async fn flush_trips(app: AppHandle) -> Result<()> {
 }
 
 #[tauri::command]
-pub fn history(app: AppHandle) -> Result<Days> {
-    flush(&app)?;
-    let mut days = load(&path(&app)?)?;
-    let store = app.state::<Store>();
-    for (key, day) in &store.buffer.lock().map_err(text)?.demo {
-        days.insert(key.clone(), day.summary());
-    }
-    Ok(days)
+pub fn history(app: AppHandle) -> Result<BTreeMap<String, HistoryRow>> {
+    app.state::<Store>().history(&path(&app)?)
 }
 
 #[tauri::command]
@@ -535,6 +580,75 @@ mod tests {
         reopened.delete(&path, key).unwrap();
         assert!(!file.exists());
         assert!(reopened.points(&path, key, 94).unwrap().is_empty());
+    }
+
+    #[test]
+    fn isolates_missing_and_truncated_recordings_and_retries_only_the_failed_day() {
+        for missing in [true, false] {
+            let folder = Folder::new("damaged-recording");
+            let path = folder.0.join("history.json");
+            let store = Store::default();
+            let trip = Trip {
+                generation: 1,
+                vin: Some("ZZZTEST0000000001".into()),
+                start: true,
+                pids: vec![94],
+            };
+            let add = |day, time, value| {
+                store.add_at(&trip, false, day, &values(&[(94, value)]), time);
+            };
+            let damaged = "first|vin:ZZZTEST0000000001";
+            let healthy = "second|vin:ZZZTEST0000000001";
+            add("first", 1000, 1.);
+            store.flush(&path).unwrap();
+            let file = series::path(&path, damaged);
+            let original = fs::read(&file).unwrap();
+            if missing {
+                fs::remove_file(&file).unwrap();
+            } else {
+                fs::write(&file, &original[..3]).unwrap();
+            }
+            add("first", 2000, 2.);
+            assert!(store.flush(&path).is_err());
+            let rows = store.history(&path).unwrap();
+            assert!(rows[damaged].unsaved);
+            assert_eq!(rows[damaged].day.readings[&94].last, 1.);
+            add("second", 3000, 3.);
+            store.flush(&path).unwrap();
+            let rows = store.history(&path).unwrap();
+            assert!(rows[damaged].unsaved);
+            assert!(!rows[healthy].unsaved);
+            let days = load(&path).unwrap();
+            assert_eq!(days[damaged].readings[&94].last, 1.);
+            assert_eq!(days[healthy].readings[&94].last, 3.);
+            assert!(store.points(&path, damaged, 94).is_err());
+            assert_eq!(
+                store.points(&path, healthy, 94).unwrap(),
+                [(3000, 3., true)]
+            );
+
+            if missing {
+                fs::write(&file, original).unwrap();
+                store.flush(&path).unwrap();
+                assert_eq!(
+                    store.points(&path, damaged, 94).unwrap(),
+                    [(1000, 1., true), (2000, 2., true)]
+                );
+            } else {
+                store.delete(&path, damaged).unwrap();
+                add("first", 4000, 4.);
+                store.flush(&path).unwrap();
+                assert_eq!(
+                    store.points(&path, damaged, 94).unwrap(),
+                    [(4000, 4., true)]
+                );
+            }
+            assert!(!store.history(&path).unwrap()[damaged].unsaved);
+            assert_eq!(
+                store.points(&path, healthy, 94).unwrap(),
+                [(3000, 3., true)]
+            );
+        }
     }
 
     #[test]
@@ -805,7 +919,7 @@ mod tests {
             distance_tenths_km: None,
             engine_s: Some(seconds),
         };
-        append(path, &Days::from([(day.into(), d)]))
+        append(path, &Days::from([(day.into(), d)])).map(drop)
     }
 
     #[test]

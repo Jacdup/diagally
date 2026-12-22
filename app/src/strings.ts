@@ -1161,6 +1161,7 @@ const en = {
     unavailable: "Couldn't start recording. Check the connection and try again.",
     interrupted: "Recording stopped. Check the connection and start again.",
     saveFailed: "Trip data couldn't be saved.",
+    unsaved: "New readings couldn't be saved. Restore the recording or delete this day to start over.",
     loadFailed: "Trip data couldn't be loaded.",
     remove: "Delete",
     confirmDelete: (day: string, car: string) => `Delete the trip stats and recorded readings for ${car} on ${day}?`,

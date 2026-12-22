@@ -178,6 +178,7 @@ export type Trip = { pids?: number[]; generation: number; vin: string | null; de
 export type ObdReading = { missing: number[]; demo: boolean; generation: number; values: Record<number, number>; problem: string | null };
 /** Changes in the vehicle's counters across recordings on one day. */
 export type Day = {
+  unsaved?: boolean;
   readings?: Record<number, { unit: string; min: number; max: number; last: number }>;
   distance_tenths_km: number | null;
   engine_s: number | null;

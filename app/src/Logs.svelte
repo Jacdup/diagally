@@ -186,7 +186,10 @@
             </tr>
             {#each rows as row (row.key)}
               <tr>
-                <th scope="row">{date(row.date)}</th>
+                <th scope="row">
+                  {date(row.date)}
+                  {#if row.day.unsaved}<div class="problem small">{labels.unsaved}</div>{/if}
+                </th>
                 {#each ids as id (id)}
                   {@const reading = row.day.readings?.[id]}
                   <td>
@@ -221,6 +224,7 @@
   .now { background: var(--selected); }
   .car { display: flex; gap: 1rem; align-items: center; padding-top: 0.5rem; }
   .days .icon { vertical-align: middle; }
+  .days th .problem { white-space: normal; max-width: 18rem; }
   .days .reading {
     color: var(--accent);
     font-weight: 600;

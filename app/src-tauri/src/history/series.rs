@@ -66,7 +66,9 @@ impl Store {
                 day.samples.iter().for_each(collect);
             }
         } else {
-            self.flush(history)?;
+            if let Some(error) = self.flush_pending(history)?.remove(key) {
+                return Err(error);
+            }
             let bytes = load(history)?.get(key).map_or(0, |day| day.sample_bytes);
             if bytes > 0 {
                 let file = fs::File::open(path(history, key)).map_err(text)?;
