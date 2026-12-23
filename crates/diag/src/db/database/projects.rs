@@ -5,7 +5,8 @@ use crate::db::Addressing;
 #[derive(Debug, Default, Deserialize, Serialize)]
 pub struct Project {
     pub name: String,
-    pub routes: BTreeMap<String, (String, String)>,
+    /// A missing key uses the built-in project table. A null entry forbids a route.
+    pub routes: BTreeMap<String, Option<(String, String)>>,
     pub ethernet: BTreeMap<String, u16>,
 }
 
@@ -85,7 +86,7 @@ pub(super) fn load<R: Read + Seek>(
                     .into(),
                 ..Default::default()
             };
-            let mut routes = generic.clone();
+            let mut overrides = Routes::new();
             if let Some(path) = car
                 .children()
                 .find(|n| n.has_tag_name("addressing"))
@@ -96,7 +97,7 @@ pub(super) fn load<R: Read + Seek>(
                     if !cache.contains_key(&file) {
                         cache.insert(file.clone(), addresses(files, &file)?);
                     }
-                    routes.extend(cache[&file].clone());
+                    overrides.clone_from(&cache[&file]);
                 }
             }
             let mut present = BTreeMap::new();
@@ -118,26 +119,40 @@ pub(super) fn load<R: Read + Seek>(
                             }
                             continue;
                         }
-                        let mut flags = f
-                            .children()
-                            .filter(|n| {
-                                n.has_tag_name("Address") && n.attribute("Present") == Some("1")
-                            })
-                            .peekable();
-                        if flags.peek().is_some() {
-                            present.insert(
-                                format!("{id:02X}"),
-                                flags.all(|n| n.attribute("Extended") == Some("1")),
-                            );
+                        let mut widths = [false; 2];
+                        let mut known = false;
+                        for node in f.children().filter(|n| n.has_tag_name("Address")) {
+                            match node.attribute("Present") {
+                                Some("1") => {
+                                    known = true;
+                                    widths[usize::from(node.attribute("Extended") == Some("1"))] =
+                                        true;
+                                }
+                                Some("0") => known = true,
+                                _ => {}
+                            }
+                        }
+                        if known {
+                            present.insert(format!("{id:02X}"), widths);
                         }
                     }
                 }
             }
-            for ((addr, ext), pair) in routes {
-                if !ext || present.get(&addr) == Some(&true) || !project.routes.contains_key(&addr)
-                {
-                    project.routes.insert(addr, pair);
-                }
+            // Address tables supply candidate IDs, not evidence of presence.
+            // Leave unknown functions to the built-in project profile.
+            for (addr, widths) in present {
+                let route = [false, true]
+                    .into_iter()
+                    .filter(|&extended| widths[usize::from(extended)])
+                    .find_map(|extended| {
+                        let key = (addr.clone(), extended);
+                        overrides.get(&key).or_else(|| generic.get(&key)).cloned()
+                    })
+                    .or_else(|| {
+                        let (tx, rx) = Addressing::builtin().scan_ids(Some(code), &addr)?;
+                        widths[usize::from(tx.len() == 8)].then(|| (tx.into(), rx.into()))
+                    });
+                project.routes.insert(addr, route);
             }
             out.insert(code.to_uppercase(), project);
         }
@@ -147,11 +162,11 @@ pub(super) fn load<R: Read + Seek>(
 
 impl<R> Database<R> {
     pub fn scan_ids(&self, project: Option<&str>, address: &str) -> Option<(&str, &str)> {
-        if let Some((tx, rx)) = project
+        if let Some(route) = project
             .and_then(|p| self.projects.get(&p.to_ascii_uppercase()))
             .and_then(|p| p.routes.get(&address.to_ascii_uppercase()))
         {
-            return Some((tx, rx));
+            return route.as_ref().map(|(tx, rx)| (tx.as_str(), rx.as_str()));
         }
         Addressing::builtin().scan_ids(project, address)
     }
@@ -174,19 +189,60 @@ impl<R> Database<R> {
                 Addressing::builtin()
                     .can_ids(addr, id.len() == 8)
                     .is_some_and(matches)
-                    || self
-                        .projects
-                        .values()
-                        .any(|p| p.routes.get(addr).is_some_and(|(tx, rx)| matches((tx, rx))))
+                    || self.projects.values().any(|p| {
+                        p.routes
+                            .get(addr)
+                            .and_then(Option::as_ref)
+                            .is_some_and(|(tx, rx)| matches((tx, rx)))
+                    })
             })
             .collect()
     }
 }
 
 #[test]
+fn project_exclusions_survive_import_and_archive_round_trip() {
+    let generic = r#"<Root>
+        <Function Address="213"><Address Xid="701" Rid="711" Extended="0"/></Function>
+        <Function Address="45"><Address Xid="702" Rid="712" Extended="0"/></Function>
+        <Function Address="38"><Address Xid="703" Rid="713" Extended="0"/></Function>
+    </Root>"#;
+    let vehicles = r#"<Vehicles><Manufacturer>
+        <project code="X84"><addressing>GenericAddressing.xml</addressing><Protocol Name="DiagOnCAN">
+            <Fct Value="26"><Address Present="0" Extended="0"/></Fct>
+            <Fct Value="2D"><Address Extended="0"/></Fct>
+        </Protocol></project>
+        <project code="T2"><Protocol Name="DiagOnCAN">
+            <Fct Value="D5"><Address Present="0" Extended="0"/></Fct>
+            <Fct Value="26"><Address Present="1" Extended="0"/><Address Present="0" Extended="1"/></Fct>
+        </Protocol></project>
+    </Manufacturer></Vehicles>"#;
+    let mut db = Database::from_reader(super::tests::zip(&[
+        ("db.json", "{}"),
+        ("vehicles/GenericAddressing.xml", generic),
+        ("vehicles/projects.xml", vehicles),
+    ]))
+    .unwrap();
+    for _ in 0..2 {
+        assert_eq!(db.scan_ids(Some("X84"), "26"), None);
+        assert_eq!(db.scan_ids(Some("X84"), "D5"), None);
+        assert_eq!(db.scan_ids(Some("X84"), "2D"), Some(("740", "760")));
+        assert_eq!(db.scan_ids(Some("T2"), "D5"), None);
+        assert_eq!(db.scan_ids(Some("T2"), "26"), Some(("703", "713")));
+        assert!(
+            !db.addresses_for_id(Some("X84"), "703")
+                .iter()
+                .any(|a| a == "26")
+        );
+        let archive = db.archive(std::io::Cursor::new(Vec::new())).unwrap();
+        db = Database::from_reader(archive).unwrap();
+    }
+}
+
+#[test]
 fn selects_vehicle_routes_and_preserves_ambiguous_reverse_matches() {
     let mut files=Files::<std::io::Cursor<Vec<u8>>>::Zip(ZipArchive::new(super::tests::zip(&[
-        ("vehicles/projects.xml",r#"<Vehicles><Manufacturer><name>Test</name><project code="t1" name="Small"><addressing>can/map.xml</addressing><ProtocolList><Protocol Name="DiagOnCAN"><Fct Value="26"><Address Extended="1" Present="1"/></Fct></Protocol></ProtocolList></project></Manufacturer></Vehicles>"#),
+        ("vehicles/projects.xml",r#"<Vehicles><Manufacturer><name>Test</name><project code="t1" name="Small"><addressing>can/map.xml</addressing><ProtocolList><Protocol Name="DiagOnCAN"><Fct Value="26"><Address Extended="1" Present="1"/></Fct><Fct Value="27"><Address Extended="1" Present="1"/></Fct></Protocol></ProtocolList></project></Manufacturer></Vehicles>"#),
         ("vehicles/can/map.xml",r#"<Root><Function Address="38"><Address Xid="709" Rid="719" Extended="0"/><Address Xid="18DA01F1" Rid="18DAF101" Extended="1"/></Function><Function Address="39"><Address Xid="18DA01F1" Rid="18DAF101" Extended="1"/></Function></Root>"#),
     ])).unwrap());
     let mut db = Database::empty();
