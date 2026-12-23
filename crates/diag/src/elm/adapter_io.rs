@@ -62,7 +62,7 @@ impl<T: Transport> Elm<T> {
 
     pub(super) fn raw(&mut self, command: &str) -> Result<String, Error> {
         self.ensure_sync()?;
-        let reply = self.raw_within(command, PROMPT_TIMEOUT)?;
+        let reply = self.raw_within(command, self.prompt_timeout)?;
         if !reply.trim_end().ends_with('>') {
             self.lose_sync()
         }

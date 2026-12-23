@@ -27,6 +27,7 @@ const POLL: Duration = Duration::from_millis(20);
 /// A `Transport` over a byte stream whose reads time out after `POLL`.
 pub struct Link<S> {
     stream: S,
+    before_write: fn(&mut S) -> io::Result<()>,
     /// Received but not yet returned.
     pending: Vec<u8>,
 }
@@ -45,6 +46,7 @@ impl<S: Read + Write> Link<S> {
     pub fn new(stream: S) -> Self {
         Self {
             stream,
+            before_write: |_| Ok(()),
             pending: Vec::new(),
         }
     }
@@ -54,6 +56,7 @@ impl<S: Read + Write> Transport for Link<S> {
     fn write(&mut self, data: &[u8]) -> io::Result<()> {
         // Late output from an earlier command must not pass for this one's reply.
         self.pending.clear();
+        (self.before_write)(&mut self.stream)?;
         self.stream.write_all(data)?;
         self.stream.flush()
     }
@@ -87,13 +90,14 @@ impl<S: Read + Write> Transport for Link<S> {
 
 /// Opens a serial port: a USB adapter, or a paired Bluetooth adapter's serial port.
 pub fn open_serial(path: &str, baud_rate: u32) -> io::Result<Link<Box<dyn SerialPort>>> {
-    open_serial_with_flow(path, baud_rate, false)
+    open_serial_with_flow(path, baud_rate, false, false)
 }
 
 pub fn open_serial_with_flow(
     path: &str,
     baud_rate: u32,
     rts_cts: bool,
+    dsr_dtr: bool,
 ) -> io::Result<Link<Box<dyn SerialPort>>> {
     let port = serialport::new(path, baud_rate)
         .flow_control(if rts_cts {
@@ -112,7 +116,21 @@ pub fn open_serial_with_flow(
             }
             io::Error::from(e)
         })?;
-    Ok(Link::new(port))
+    let mut link = Link::new(port);
+    if dsr_dtr {
+        link.stream.write_data_terminal_ready(true)?;
+        link.before_write = |port| {
+            let start = Instant::now();
+            while !port.read_data_set_ready()? {
+                if start.elapsed() >= Duration::from_secs(2) {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                std::thread::sleep(POLL);
+            }
+            Ok(())
+        };
+    }
+    Ok(link)
 }
 
 /// Serial ports to pick from, with whether each is USB or Bluetooth when the

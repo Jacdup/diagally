@@ -2,6 +2,30 @@
 use super::*;
 
 impl<T: Transport> Elm<T> {
+    pub fn set_adapter_options(
+        &mut self,
+        prompt_ms: u16,
+        els27_v5: bool,
+        host_frames: bool,
+    ) -> Result<(), Error> {
+        if (host_frames && self.stn_kind() != Some(Kind::IsoTp)) || (els27_v5 && self.is_renolink())
+        {
+            return Err(Error::Invalid("Unsupported adapter profile".into()));
+        }
+        self.prompt_timeout = match prompt_ms {
+            0 => PROMPT_TIMEOUT,
+            1500..=30000 if !self.is_renolink() => Duration::from_millis(prompt_ms.into()),
+            _ => return Err(Error::Invalid("Unsupported adapter timeout".into())),
+        };
+        if els27_v5 {
+            self.configure("ATSP6")?;
+            self.configure("ATSH81")?;
+        }
+        self.host_frames = host_frames;
+        self.invalidate();
+        Ok(())
+    }
+
     pub fn set_can_options(&mut self, timeout_ms: u16, second: bool) -> Result<(), Error> {
         if timeout_ms > 1020 || (second && (self.stn.is_none() || self.is_renolink())) {
             return Err(Error::Invalid("Unsupported adapter settings".into()));
@@ -107,10 +131,11 @@ impl Elm<Link<Box<dyn SerialPort>>> {
         first: u32,
         speed: u32,
         rts_cts: bool,
+        dsr_dtr: bool,
         log: Option<SessionLog>,
     ) -> Result<Self, Error> {
         let mut elm = Self::probe_serial(first, log, |rate| {
-            transport::open_serial_with_flow(path, rate, rts_cts)
+            transport::open_serial_with_flow(path, rate, rts_cts, dsr_dtr)
         })?;
         elm.change_speed(speed, |link, baud| {
             link.get_mut().set_baud_rate(baud).map_err(io::Error::from)
@@ -147,6 +172,18 @@ mod tests {
                 elm.transport.assert_finished();
             }
         }
+    }
+
+    #[test]
+    fn configures_an_explicit_els_profile_and_rejects_stpx_on_plain_adapters() {
+        let mut elm = Elm::new(ScriptedTransport::new(&[
+            ("ATSP6\r", "OK\r>"),
+            ("ATSH81\r", "OK\r>"),
+        ]));
+        elm.set_adapter_options(4000, true, false).unwrap();
+        assert_eq!(elm.prompt_timeout, Duration::from_secs(4));
+        assert!(elm.set_adapter_options(0, false, true).is_err());
+        elm.transport.assert_finished();
     }
 
     #[test]

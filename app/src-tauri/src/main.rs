@@ -67,7 +67,12 @@ struct Settings {
 #[serde(default)]
 struct Profile {
     ethernet: bool,
+    manual: bool,
     tls: bool,
+    kind: String,
+    prompt_ms: u16,
+    host_frames: bool,
+    dsr_dtr: bool,
     timeout_ms: u16,
     second: bool,
     speed: u32,
@@ -314,6 +319,8 @@ fn open_adapter(
     }
     if adapter.contains(':') {
         let mut elm = Elm::open_tcp(adapter, session_log(app)).map_err(text)?;
+        elm.set_adapter_options(profile.prompt_ms, false, profile.host_frames)
+            .map_err(text)?;
         elm.set_can_options(profile.timeout_ms, profile.second)
             .map_err(text)?;
         elm.set_can_rate(can_rate);
@@ -321,17 +328,26 @@ fn open_adapter(
         Ok((Box::new(elm), identity))
     } else {
         let mut settings = load_settings(app);
-        let first = settings
-            .baud_rates
-            .get(adapter)
-            .copied()
-            .unwrap_or(BAUD_RATE);
+        let first = settings.baud_rates.get(adapter).copied().unwrap_or(
+            if matches!(profile.kind.as_str(), "obdlink" | "vgate") {
+                115200
+            } else {
+                BAUD_RATE
+            },
+        );
         let mut elm = Elm::open_configured(
             adapter,
             first,
             profile.speed,
             profile.rts_cts,
+            profile.dsr_dtr,
             session_log(app),
+        )
+        .map_err(text)?;
+        elm.set_adapter_options(
+            profile.prompt_ms,
+            profile.kind == "els27",
+            profile.host_frames,
         )
         .map_err(text)?;
         elm.set_can_options(profile.timeout_ms, profile.second)

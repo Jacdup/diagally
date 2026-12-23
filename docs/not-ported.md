@@ -13,16 +13,12 @@ opened (`elm/stn.rs`):
 - **Detection:** `STI` gives the chip and firmware (`STN1110 v4.2.0`), and `STDI` the
   device (`OBDLink SX r4.2`), which the app shows. ddt4all asks `STI` only of adapter
   types the user says can be STN, because some PIC clones misbehave on unknown
-  commands. diagally asks every adapter it opens, since it has no adapter types; a
-  plain ELM327 answers `?`.
+  commands. diagally checks the actual adapter regardless of the selected preset to avoid sending a length byte to a Renolink cable.
 - **Chip-side ISO-TP** (ddt4all's `opt_caf`), from firmware 4.2 as ddt4all's STPX:
   `AT CAF1`, `STCSEGR 1` and `STCSEGT 1` at CAN init, `STCFCPA <tx>, <rx>` after
   addressing, and one `STPX D:<payload>,R:1` per request, or `STPX L:<length>,R:1`
   then the data when the command exceeds the chip's UART buffer (STN1xxx 0x1FF,
-  STN2xxx 0x3FF). ddt4all uses this only on request; its default STN path frames
-  requests itself and paces them with STPX (`send_can_cfc`), which diagally doesn't
-  port. If the chip refuses any of these commands, diagally goes back to plain
-  ELM327 handling for good.
+  STN2xxx 0x3FF). This is the default for supported STNs. An explicit host framing option uses `AT CAF0` and sends individual frames with STPX. It waits for flow control before the next block and honours separation times. A failed host-framed request is never replayed with plain framing.
 - **Full fault lists:** with STPX, `19 02 <mask>` goes out unchanged, as in ddt4all.
 
 Differences from ddt4all:
@@ -58,14 +54,14 @@ the cable, and can't reach an ECU through it:
 
 ### Connection options
 
-- The connection panel saves the serial speed, RTS/CTS, CAN timeout and second-line selection per port. The defaults preserve automatic speed detection, no flow control and the full CAN timeout. A successful speed change requires a new identity response. The ELM327 handshake also checks the banner and final acknowledgement. The Renolink cable keeps its verified speed and timing.
+- The connection panel saves the serial speed, RTS/CTS, DSR/DTR, prompt timeout, CAN timeout and second-line selection per port. Presets cover standard ELM327, OBDLink, VLinker, VGate, ELS27 V5 and Derlek serial settings. Only ELS27 V5 requests `ATSP6` and `ATSH81` at startup. Defaults preserve automatic speed detection, no flow control and the full CAN timeout. A successful speed change requires a new identity response. The ELM327 handshake also checks the banner and final acknowledgement. The Renolink cable keeps its verified speed and timing.
 - An explicitly selected second CAN line requires an identified STN and successful `STP 53`. CAN setup uses `STP 53` or `54` and `STPBR` for the selected speed. A failed setup stops the operation. There is no automatic fallback to a different physical bus. These options have scripted tests only.
 - Ethernet accepts a gateway address and optional port in addition to discovery. The timeout covers connection, activation and ordinary replies. The gateway check asks for entity status and diagnostic power over UDP.
 - The Command tab shows the last 100 adapter exchanges and error counters. CAN scan markers and named ECU opens are recorded in the session log. Expert mode allows individual adapter status queries. Free-form changes to framing and raw bus traffic remain excluded from this input.
 
 ## Adapter omissions
 
-- DSR/DTR handshaking, adapter-specific presets including ELS27 V5, the custom USB-CAN and J2534 backends.
+- The custom USB-CAN device and J2534 backends. The Derlek preset configures a serial connection only.
 - The per-screen CAN switch. Select the line before connecting so a saved session cannot continue on another bus.
 
 ## Session omissions (scanning, screens, faults)

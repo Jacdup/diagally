@@ -3,7 +3,12 @@ import { operations } from "./operations";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
-export type Profile = { ethernet: boolean; tls?: boolean; speed: number; rts_cts: boolean; second: boolean; timeout_ms: number };
+export type Profile = {
+  kind: keyof typeof import("./connection").presets;
+  ethernet: boolean; tls: boolean; manual: boolean;
+  speed: number; rts_cts: boolean; dsr_dtr: boolean;
+  second: boolean; timeout_ms: number; prompt_ms: number; host_frames: boolean;
+};
 export type GatewayStatus = { node: number | null; sockets: [number, number] | null; power: number | null; max_bytes: number | null };
 export type Activity = { exchanges: [string, string][] } & Record<"frames" | "buffer_full" | "unknown" | "no_data" | "timeouts" | "receive" | "can", number>;
 export type Settings = { adapter: string; database: string; vehicle: string; profiles: Record<string, Profile> };

@@ -194,6 +194,8 @@ pub struct Elm<T> {
     pub(crate) macro_log: Option<std::fs::File>,
     can_timeout: String,
     second_line: bool,
+    host_frames: bool,
+    prompt_timeout: Duration,
     // Only opening a fresh transport can restore synchronization.
     synchronized: bool,
     identity: String,
@@ -374,6 +376,8 @@ impl<T: Transport> Elm<T> {
             macro_log: None,
             can_timeout: command::NORMAL_REPLY_TIMEOUT.into(),
             second_line: false,
+            host_frames: false,
+            prompt_timeout: PROMPT_TIMEOUT,
             synchronized: true,
             identity: String::new(),
             bus: Bus::None,
@@ -979,6 +983,9 @@ impl<T: Transport> Elm<T> {
     }
 
     fn can_request(&mut self, payload: &[u8]) -> Result<Vec<u8>, Error> {
+        if self.host_frames {
+            return self.send_paced(payload, false)?.reassemble(payload);
+        }
         if self.stn_isotp() {
             match self.stn_request(payload) {
                 Err(Error::StpxUnsupported) if COUNTED.contains(&payload[0]) => {
@@ -1139,7 +1146,11 @@ impl<T: Transport> Elm<T> {
         let mut heard = if self.is_renolink() {
             self.renolink_exchange(&[0x3E, 0x80])?
         } else {
-            self.exchange(LISTEN)?
+            self.exchange(if self.host_frames {
+                "STPX D:023E80"
+            } else {
+                LISTEN
+            })?
         };
         heard.frames.retain(|frame| !answers_tester_present(frame));
         if heard.frames.is_empty() {
@@ -2367,6 +2378,25 @@ mod tests {
             "AT CRA 765",
             "STCFCPA 745, 765",
         ])
+    }
+
+    #[test]
+    fn host_framed_stpx_waits_for_clearance_and_preserves_the_reply() {
+        let mut script = can_setup("AT SP 6");
+        script.extend([
+            says("STPX D:022101", &["03610142"]),
+            says("STPX D:10082E1234010203,R:1", &["300100"]),
+            says("STPX D:210405", &["036E1234"]),
+        ]);
+        let mut elm = obdlink(script, Bus::None);
+        elm.set_adapter_options(0, false, true).unwrap();
+        elm.connect_can("745", "765", None).unwrap();
+        assert_eq!(elm.request(&[0x21, 1]).unwrap(), [0x61, 1, 0x42]);
+        assert_eq!(
+            elm.request(&[0x2e, 0x12, 0x34, 1, 2, 3, 4, 5]).unwrap(),
+            [0x6e, 0x12, 0x34]
+        );
+        elm.transport.assert_finished();
     }
 
     #[test]
