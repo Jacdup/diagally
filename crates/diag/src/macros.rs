@@ -71,6 +71,12 @@ pub struct Definitions {
 }
 
 impl Definitions {
+    /// A selected macro behaves like a command file containing just its name.
+    /// Reject arbitrary commands before passing the selection to the dispatcher.
+    pub fn invocation(&self, name: String) -> Option<Vec<String>> {
+        self.macros.contains_key(&name).then(|| vec![name])
+    }
+
     /// Adds the macros and variables of the `.txt` file `name` holding `text`
     /// (ddt4all `parse_text`).
     pub fn add(&mut self, text: &str, name: &str) -> Result<(), Error> {

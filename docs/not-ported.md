@@ -145,7 +145,7 @@ Live uses the supplied layout colours automatically. Settings stores the refresh
   - `init_can` and `init_iso` do nothing: `can500`, `slow` and the like set the adapter up as diagally connects to an ECU.
   - Adapter lines (`at …`, `_…`) go to the adapter as typed, after which it is set up again on the next connection.
   - The open ECU is connected again when a macro ends.
-  - Open a folder to select a command file or run one named macro. Optional ELM traffic logging appends to `macros.txt` in the log folder.
+  - Open a folder to select a command file or run one named macro. Selecting a macro works like calling it by name in a `.cmd` file, including recursion checks and the handling of jumps. Optional ELM traffic logging appends to `macros.txt` in the log folder.
 - **CAN sniffer** (*Utilities*, ddt4all's `ui/sniffer`, `init_can_sniffer`, `monitor_can_bus`): listens for one frame of a message list and shows its values.
   - 29-bit IDs are listened for as such (`AT SP 7`/`9`, the whole ID in `AT CRA`). ddt4all keeps their last 3 digits as an 11-bit ID.
   - Lists without frames, which only name a bus speed, are left out, and the vehicle's lists come first.

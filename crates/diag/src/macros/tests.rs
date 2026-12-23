@@ -152,6 +152,33 @@ fn substitutes_variables_and_plays_macros() {
 }
 
 #[test]
+fn selecting_a_macro_matches_calling_it_from_a_command_file() {
+    let mut definitions = Definitions::default();
+    definitions
+        .add(
+            "sample {\n_ati\ngoto done\n_atrv\n:done\nsample\n}",
+            "sample.txt",
+        )
+        .unwrap();
+    let mut from_file = Fake::default();
+    let expected = play(&mut from_file, &definitions, "sample\n");
+    let mut direct = Fake::default();
+    let mut screen = Screen::default();
+    let call = definitions.invocation("sample".into()).unwrap();
+    run(&mut direct, &definitions, &call, &mut screen).unwrap();
+    assert_eq!(direct.log, ["command ati", "command atrv"]);
+    assert_eq!(direct.log, from_file.log);
+    assert_eq!(screen.lines, expected.lines);
+    assert!(
+        screen
+            .lines
+            .iter()
+            .any(|s| s.contains("recursion prohibited"))
+    );
+    assert!(definitions.invocation("_ati".into()).is_none());
+}
+
+#[test]
 fn refuses_recursion_and_unknown_variables() {
     let mut definitions = Definitions::default();
     definitions.add("loop {\n loop\n}\n", "x.txt").unwrap();

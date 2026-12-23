@@ -142,11 +142,7 @@ pub async fn run_macro(
         };
         let definitions = library(folder)?;
         let lines = if let Some(name) = name {
-            definitions
-                .macros
-                .get(&name)
-                .ok_or("Missing macro")?
-                .clone()
+            definitions.invocation(name).ok_or("Missing macro")?
         } else {
             let contents = read(&file).ok_or_else(|| format!("Cannot read {path}"))?;
             let mut include = |name: &str| {
