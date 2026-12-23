@@ -127,7 +127,7 @@ Live uses the supplied layout colours automatically. Settings stores the refresh
 - **ECU files with address 00:** these are CAN message lists, not ECUs, and are refused as ECUs; the CAN sniffer reads them. ddt4all also shows their screens without connecting.
 
 **App**
-- **Utilities:** ddt4all's plugins are in the *Utilities* menu (the wrench in the top bar), in sections, each opening in its own window, as ddt4all's do. Closing a macro's window stops it.
+- **Utilities:** ddt4all's plugins are in sections on the *Utilities* tab of *ECU Edit*, each opening in its own window, as ddt4all's do. Closing a macro's window stops it.
 - **ECU plugins** (`crates/plugins`, one module each: UCH, airbag and EPS resets, Megane/Scenic II card programming, ZOE water pump counters):
   - They need a connection, and writes need Expert mode, as everywhere in diagally. ddt4all's plugins write without it.
   - Each loads its ECU definition by name from the database, `.json` or DDT2000 `.xml`. The Clio IV EPS definition isn't in DDT2000 data.

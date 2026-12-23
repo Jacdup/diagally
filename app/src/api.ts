@@ -143,7 +143,7 @@ export type MessageList = { href: string; name: string };
 /** A frame of a message list: its CAN ID, and the values it carries. */
 export type MessageFrame = { name: string; id: string; values: { name: string; unit: string }[] };
 
-/** A plugin as the Utilities menu lists it. */
+/** A plugin as the Utilities tab lists it. */
 export type Plugin = { id: string; name: string; group: string };
 export type PluginAction = {
   id: string;

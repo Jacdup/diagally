@@ -54,7 +54,7 @@ const en = {
     connecting: "Connecting…",
   },
   editor: {
-    vehicle: "Vehicle and ECUs",
+    vehicle: "Vehicle Config",
     title: "Definition editor", folder: "Open folder", create: "New ECU", load: "Edit definition", search: "Find a definition",
     export: "Export JSON", build: "Build ecu.zip", done: "Saved.", failed: "Couldn’t save. Check the definition and choose a new filename.",
     invalid: "Check the fields and the definition. Use unique names and a valid read request.",

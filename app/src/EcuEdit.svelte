@@ -1,6 +1,8 @@
 <script lang="ts">
   import { api, type Card, type EcuView, type Vehicles } from "./api";
   import { report } from "./notice.svelte";
+  import Connect from "./Connect.svelte";
+  import Utilities from "./Utilities.svelte";
   import Back from "./Back.svelte";
   import Database from "./Database.svelte";
   import DefinitionEditor from "./DefinitionEditor.svelte";
@@ -18,6 +20,7 @@
     searched = $bindable(),
     ecu = $bindable(),
     expert,
+    connect,
     scanOnly = false,
   }: {
     /** The open database's path; empty until one is. */
@@ -29,10 +32,11 @@
     searched: boolean;
     ecu: EcuView | null;
     expert: boolean;
+    connect?: (identity: string) => void;
     scanOnly?: boolean;
   } = $props();
 
-  let editing = $state(false);
+  let tab = $state<"vehicle" | "utilities" | "editor">("vehicle");
   let visited = $state(false);
 
   /** Another database: the last scan's ECUs were the previous one's. */
@@ -55,20 +59,25 @@
 
 {#if !scanOnly}
   <nav class="tabs" aria-label={s.screens.ecu}>
-    <button aria-current={!editing} disabled={$operating} onclick={() => editing = false}>{s.editor.vehicle}</button>
-    <button aria-current={editing} disabled={$operating} onclick={() => { visited = true; editing = true; }}>{s.editor.title}</button>
+    <button aria-current={tab === "vehicle"} disabled={$operating} onclick={() => tab = "vehicle"}>{s.editor.vehicle}</button>
+    <button aria-current={tab === "utilities"} disabled={$operating} onclick={() => tab = "utilities"}>{s.utilities.title}</button>
+    <button aria-current={tab === "editor"} disabled={$operating} onclick={() => { visited = true; tab = "editor"; }}>{s.editor.title}</button>
   </nav>
   {#if visited}
-    <div hidden={!editing}>
+    <div hidden={tab !== "editor"}>
       {#key database}<DefinitionEditor loaded={!!database} />{/key}
     </div>
   {/if}
 {/if}
 
-{#if !editing && ecu && !scanOnly}
+{#if tab === "utilities"}
+  <Utilities />
+{:else if tab === "vehicle" && connect}
+  <Connect onconnected={connect} />
+{:else if tab === "vehicle" && ecu && !scanOnly}
   <Back title={ecu.card.name} onback={() => (ecu = null)} />
   <Ecu {ecu} {expert} />
-{:else if !editing}
+{:else if tab === "vehicle"}
   <Database bind:path={database} onopened={opened} />
   {#if database}
     <Vehicle
@@ -82,3 +91,7 @@
     />
   {/if}
 {/if}
+
+<style>
+  .tabs { flex-wrap: wrap; }
+</style>

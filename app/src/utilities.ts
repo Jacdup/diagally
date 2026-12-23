@@ -8,11 +8,11 @@ import { report } from "./notice.svelte";
 import PluginPanel from "./PluginPanel.svelte";
 import { s } from "./strings";
 
-/** A tool in the Utilities menu, opening in its own window. */
+/** A tool in the Utilities tab, opening in its own window. */
 export type Utility = {
   id: string;
   name: string;
-  /** The menu's section; none for the general tools at its top. */
+  /** The tab's section; none for the general tools at its top. */
   group?: string;
   component: Component<any>;
   props?: Record<string, unknown>;
@@ -21,7 +21,7 @@ export type Utility = {
 };
 
 /**
- * The general tools, in menu order. A new one is one more entry here;
+ * The general tools, in display order. A new one is one more entry here;
  * a new ECU plugin is one in crates/plugins.
  */
 export const utilities: Utility[] = [

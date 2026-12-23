@@ -16,10 +16,8 @@
   import EcuEdit from "./EcuEdit.svelte";
   import Icon from "./Icon.svelte";
   import Logs from "./Logs.svelte";
-  import Menu from "./Menu.svelte";
   import Settings from "./Settings.svelte";
   import Toast from "./Toast.svelte";
-  import { allUtilities, bySection, openUtility, utilities } from "./utilities";
 
   // What the screens share: the connection, the database, the last scan, the ECU
   // open, and settings.
@@ -39,8 +37,6 @@
   let units = $state<Units>(localStorage.getItem("units") === "imperial" ? "imperial" : "metric");
   let showSettings = $state(false);
   let main: HTMLElement;
-  let menu = $state.raw(utilities);
-  allUtilities().then((all) => (menu = all), report);
 
   $effect(() => localStorage.setItem("units", units));
 
@@ -170,17 +166,6 @@
 
 <header class="bar">
   <nav class="menus">
-    <Menu disabled={$operating}>
-      {#snippet label()}<Icon name="tools" />{s.utilities.title}{/snippet}
-      {#each bySection(menu) as [group, items] (group)}
-        <div role="group" aria-label={group || undefined}>
-          {#if group}<span class="menu-group" aria-hidden="true">{group}</span>{/if}
-          {#each items as utility (utility.id)}
-            <button disabled={$operating} onclick={() => openUtility(utility).catch(report)}>{utility.name}</button>
-          {/each}
-        </div>
-      {/each}
-    </Menu>
     <button disabled={$operating} onclick={() => (showSettings = true)}>
       <Icon name="settings" />{s.settings}
     </button>
@@ -211,7 +196,7 @@
     {:else if screen.needs && !connected}
       <Connect {onconnected} />
     {:else if active === "ecu"}
-      <EcuEdit bind:database bind:vehicles bind:vehicle bind:cards bind:searched bind:ecu {expert} />
+      <EcuEdit connect={connected ? undefined : onconnected} bind:database bind:vehicles bind:vehicle bind:cards bind:searched bind:ecu {expert} />
     {:else if active === "diagnostics"}
       <Diagnostics bind:tab={diagnosticTab} {cards} {expert} {inventory}>
         <EcuEdit scanOnly bind:database bind:vehicles bind:vehicle bind:cards bind:searched bind:ecu {expert} />
