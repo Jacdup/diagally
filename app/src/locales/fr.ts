@@ -23,7 +23,7 @@ export default {
   ecu: { live: "Mesures", faults: "Défauts", info: "Informations", command: "Commande" },
   live: { screens: "Écrans", search: "Rechercher un écran ou une valeur", record: "Enregistrer", view: "Vue",
     layout: "Disposition", list: "Liste", noScreens: "Ce calculateur ne propose aucun écran.",
-    refresh: "Actualisation", colors: "Couleurs d’origine" },
+    refresh: "Délai d’actualisation" },
   logs: { trips: "Trajets", now: "Maintenant", start: "Démarrer l’enregistrement", stop: "Arrêter l’enregistrement",
     date: "Date", distance: "Distance", runtime: "Durée moteur", average: "Vitesse moyenne", export: "Exporter en CSV",
     remove: "Supprimer", none: "Aucun trajet enregistré.", min: "Minimum", max: "Maximum", last: "Dernière valeur" },

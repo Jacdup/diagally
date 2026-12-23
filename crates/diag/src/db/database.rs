@@ -219,6 +219,13 @@ impl Database {
             .is_some_and(|name| name.eq_ignore_ascii_case(DDT2000_LIST));
         let folder = match path.parent().and_then(Path::parent) {
             Some(data) if is_list => data,
+            _ if path
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().ends_with(".json.targets"))
+                && path.is_file() =>
+            {
+                path.parent().ok_or(DbError::Unrecognised)?
+            }
             _ => path,
         };
         if folder.is_dir() {

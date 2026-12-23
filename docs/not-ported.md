@@ -74,7 +74,7 @@ the cable, and can't reach an ECU through it:
 
 ## App omissions
 
-The fixed layout offers the original screen, label and field colours. Live refresh delay is selectable from 100 to 2000 ms. Both preferences persist locally. The main controls have partial translations in 15 languages. Untranslated text, including most readings, uses English (see [translating.md](translating.md)).
+Live uses the supplied layout colours automatically. Settings stores the refresh delay from 100 to 2000 ms. The main controls have partial translations in 15 languages. Untranslated text, including most readings, uses English (see [translating.md](translating.md)).
 
 ## Deliberate differences from ddt4all
 
@@ -119,6 +119,7 @@ The fixed layout offers the original screen, label and field colours. Live refre
 - **CAN scan routes** Diagally keeps the CAN IDs that reached each ECU, including vehicle project overrides, when opening its definition or reconnecting to it. Saved scans include the route when known.
 - **CAN speed** Auto starts at 500 kbit/s. Two CAN transmission errors trigger a 250 kbit/s probe. Silence at that point allows another provisional attempt. A matching reply confirms the speed for the connection. Other probe failures discard the provisional speed. Fixed 250 and 500 kbit/s overrides take priority over ECU file metadata, including the 10400 placeholder.
 - **Tester present:** if an ECU refuses its definition's tester present as an unsupported sub-function (3E 01 to a UDS ECU), diagally sends the standard 3E 00 from then on. ddt4all keeps sending the refused one, and the ECU's session can lapse.
+- **Changing screens** Live waits for the last read before opening another screen. A mismatched single-identifier read (21 or 22) is retried once, with full reply validation. A failed opening sequence requires an explicit retry. Demo checks sample replies against the requested identifier.
 - **Opening screens:** a screen's opening requests ("presend") go out once, when the screen opens. ddt4all sends them on every manual refresh and never in continuous refresh.
 - **Buttons:** a button's requests stop at the first one the ECU refuses. ddt4all carries on.
 - **Faults refused in the session:** an ECU that refuses a fault read or clear because of its session (codes 7E, 7F) gets it again in the default session (`10 01`). Some UDS ECUs ignore the after-sales session (`10 C0`) and keep their faults to the default one. ddt4all shows the refusal.
@@ -180,7 +181,7 @@ The fixed layout offers the original screen, label and field colours. Live refre
 
 - Open a directory containing `json/*.json.targets` or the JSON files directly. Each target list refers to its sibling definition and optional layout. The legacy `diagnotic_version` spelling is accepted. Multiple addresses or protocols in one list produce separate entries sharing a layout. Extra CAN addresses require a scanned route or their own edited IDs.
 - DDT2000 import converts vehicle names, CAN addressing overrides, 29-bit preferences and Ethernet identifiers from `vehicles/projects.xml`. The selected project's routes take precedence during CAN scans. Reverse lookup lists every matching address for a request or reply ID.
-- The definition editor creates and edits copies, adds identities and read fields, arranges labels, displays, inputs and buttons by dragging or keyboard, and exposes the complete JSON for advanced changes. Export creates new sibling files. Build ecu.zip converts the loaded database, including layouts and nested GIF graphics. A source file is never replaced. See [database tools](database-tools.md).
+- The definition editor creates and edits copies, adds identities and read fields, arranges labels, displays, inputs and buttons by dragging or keyboard, and exposes the complete JSON for advanced changes. Export creates new sibling files. Archive conversion with nested GIF graphics is available in the core library. The app uses one picker for archives, DDT2000 lists and user target lists. A source file is never replaced. See [database tools](database-tools.md).
 - The data editor exposes request `minbytes` and `deny_sds`, item `ref`, ECU `kw1`/`kw2`, device `dtctype`/`devicedata`, and data `byte`/`binary`/`description`. Live checks minimum reply lengths and searches and displays field descriptions. The editor retains the other flags as metadata. They do not override diagnostic sessions, adapter initialization or display formats.
 - Count-based fault reads with a `MoreDTC` input fetch missing records using a byte set to FF. Missing or repeated pages and incomplete results after 50 continuations fail explicitly. No pagination is inferred for UDS service 19.
 

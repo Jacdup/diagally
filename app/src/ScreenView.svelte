@@ -4,11 +4,7 @@
   import { confirm, report } from "./notice.svelte";
   import Segmented from "./Segmented.svelte";
   import { s } from "./strings";
-  import { layoutColor } from "./presentation";
-
-  let original = $state(localStorage.getItem("layout-colors") === "true");
-  $effect(() => localStorage.setItem("layout-colors", String(original)));
-  const paint = (color: string) => original ? layoutColor(color) : undefined;
+  import { layoutColor as paint } from "./presentation";
 
   let {
     name,
@@ -169,9 +165,6 @@
           {recording === null ? s.live.record : s.live.stopRecording(recording)}
         </button>
       {/if}
-      {#if mode === "layout" && screen.width}
-        <label class="row small"><input type="checkbox" bind:checked={original} />{s.live.colors}</label>
-      {/if}
       <Segmented label={s.live.view} options={{ list: s.live.list, layout: s.live.layout }} bind:value={mode} />
     </div>
   </div>
@@ -182,7 +175,9 @@
   {#if mode === "list" || !screen.width}
     <div class="rows">
       {#each list.rows as row (row.data)}
-        <span class="name" title={descriptions[row.data]}>{row.data}</span>
+        {@const field = row.read ?? row.write}
+        <span class="name" title={descriptions[row.data]} style:background-color={paint(field?.color ?? "")}
+          style:color={paint(field?.font_color ?? "")}>{row.data}</span>
         {#if row.read}
           <span class="read" class:missing={value(row.read) === null} title={problem(row.read)}>{shown(row.read)}</span>
         {/if}

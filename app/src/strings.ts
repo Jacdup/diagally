@@ -54,6 +54,7 @@ const en = {
     connecting: "Connecting…",
   },
   editor: {
+    vehicle: "Vehicle and ECUs",
     title: "Definition editor", folder: "Open folder", create: "New ECU", load: "Edit definition", search: "Find a definition",
     export: "Export JSON", build: "Build ecu.zip", done: "Saved.", failed: "Couldn’t save. Check the definition and choose a new filename.",
     invalid: "Check the fields and the definition. Use unique names and a valid read request.",
@@ -66,6 +67,7 @@ const en = {
     move: "Drag an item or use the arrow keys. Sizes and positions are in pixels.",
     objects: { labels: "Label", displays: "Reading", buttons: "Button", inputs: "Input" },
     item: "Selected item", width: "Width", height: "Height",
+    discardButton: "Discard edits",
     dataEditor: "Data editor", select: "Choose an item", find: "Find a reading, request or component",
     kinds: { data: "Reading", requests: "Request", devices: "Component" },
     description: "Description", comment: "Note", format: "Format", step: "Step", offset: "Offset", divideby: "Divisor",
@@ -79,6 +81,7 @@ const en = {
   },
   database: {
     label: "ECU database",
+    targets: "User definitions (*.json.targets)",
     hint: "ecu.zip or DDT2000 data",
     need: "Choose one to scan the car's ECUs.",
     opening: "Opening…",
@@ -138,11 +141,12 @@ const en = {
   },
   live: {
     refresh: "Refresh delay",
+    reopen: "Open screen again",
     primary: "Use first CAN line", secondary: "Use second CAN line",
     switchLine: "Switch lines? This closes the ECU, stops trip recording and clears the scan. Scan again on the new line.",
     switched: "Line changed. Scan again to find the control units.",
     failedLine: "Couldn’t change lines. Check the adapter and reconnect.",
-    colors: "Original colours",
+
     screens: "Screens",
     search: "Search screens and values",
     noneFound: "Nothing found.",

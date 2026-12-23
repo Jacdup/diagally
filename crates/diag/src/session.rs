@@ -1061,13 +1061,26 @@ impl<A: Adapter> Session<A> {
         }
     }
 
+    // A late reply to the previous screen can arrive first. Retry only a single
+    // identifier read, never the opening sequence or a mutating request.
+    fn screen_request(&mut self, request: &[u8]) -> Result<Vec<u8>, Error> {
+        match self.send(request) {
+            Err(Error::Adapter(elm::Error::Mismatch))
+                if matches!(request, [0x21, _] | [0x22, _, _]) =>
+            {
+                self.send(request)
+            }
+            reply => reply,
+        }
+    }
+
     /// Sends a screen's opening requests, each after its delay.
     pub fn open_screen(&mut self, screen: &Screen) -> Result<(), Error> {
         self.enter_session(None)?;
         for send in &screen.presend {
             let request = self.request_bytes(&send.request, &BTreeMap::new())?;
             thread::sleep(delay(&send.delay));
-            self.send(&request)?;
+            self.screen_request(&request)?;
         }
         Ok(())
     }
@@ -1100,7 +1113,7 @@ impl<A: Adapter> Session<A> {
             let bytes = file.build_request(request, &[]);
             let reply = bytes
                 .map_err(Error::from)
-                .and_then(|bytes| self.send(&bytes));
+                .and_then(|bytes| self.screen_request(&bytes));
             read.insert(name.to_owned(), self.decode(name, reply)?);
         }
         Ok(read)

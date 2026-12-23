@@ -63,9 +63,22 @@ export function blank(): Document {
 export function parseDocument(text: string): Document {
   const doc: Document = JSON.parse(text);
   const { ecuname, obd, data, requests } = doc.definition;
-  if (!obd || !data || !Array.isArray(requests) || !Array.isArray(doc.definition.devices) ||
-      !Array.isArray(doc.entry.autoidents) ||
-      !Array.isArray(doc.entry.projects) || (doc.layout && (!doc.layout.screens || !doc.layout.categories))) throw Error();
+  const record = (value: unknown) => !!value && typeof value === "object" && !Array.isArray(value);
+  if (!record(obd) || !record(data) || !Object.values(data).every(record) ||
+      !Array.isArray(requests) || !Array.isArray(doc.definition.devices) ||
+      ![...requests, ...doc.definition.devices].every(item => typeof item?.name === "string") ||
+      !Array.isArray(doc.entry.autoidents) || !Array.isArray(doc.entry.projects)) throw Error();
+  if (doc.layout != null) {
+    if (!record(doc.layout.screens) || !record(doc.layout.categories) ||
+        !Object.values(doc.layout.categories).every(Array.isArray)) throw Error();
+    for (const screen of Object.values(doc.layout.screens)) {
+      if (!record(screen)) throw Error();
+      for (const kind of ["displays", "inputs", "buttons", "labels"] as const) {
+        const items = screen[kind] ?? [];
+        if (!Array.isArray(items) || !items.every(record)) throw Error();
+      }
+    }
+  }
   Object.assign(doc.entry, { ecuname, group: obd.funcname ?? "", address: obd.funcaddr, protocol: obd.protocol });
   return doc;
 }
@@ -89,8 +102,8 @@ export function addReading(doc: Document, label: string, request: string, first:
     layout.categories.Custom.push(screen);
   }
   const target = layout.screens[screen];
-  target.width = Math.max(target.width, (x + 300) * 8);
-  target.height = Math.max(target.height, (y + 30) * 8);
+  target.width = Math.max(target.width ?? 0, (x + 300) * 8);
+  target.height = Math.max(target.height ?? 0, (y + 30) * 8);
   const field = { text: label, request: label, width: 1400, font: {size: 9},
     rect: { top: y * 8, left: x * 8, width: 2400, height: 240 } };
   target.displays ??= [];

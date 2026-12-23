@@ -1,13 +1,13 @@
 <script lang="ts">
   import { api, type Definition, type Ident } from "./api";
   import { blank, parseDocument, addReading } from "./authoring";
-  import Dialog from "./Dialog.svelte";
   import LayoutDesigner from "./LayoutDesigner.svelte";
   import DataEditor from "./DataEditor.svelte";
+  import { confirm } from "./notice.svelte";
   import SearchDropdown from "./SearchDropdown.svelte";
   import { s } from "./strings";
 
-  let { loaded, onclose }: { loaded: boolean; onclose: () => void } = $props();
+  let { loaded }: { loaded: boolean } = $props();
   const t = s.editor;
   let doc = $state(blank());
   let raw = $state<string>();
@@ -33,16 +33,20 @@
   const json = () => JSON.stringify(doc, null, 2);
   let original = json();
 
+  async function canclose() {
+    return !busy && (original === (raw ?? json()) || await confirm(t.discard, t.discardButton));
+  }
+
   async function load(href?: string) {
-    if (original !== (raw ?? json()) && !window.confirm(t.discard)) return;
+    if (!await canclose()) return;
     busy = true;
     try {
-      doc = href ? await api.document(href) : blank();
+      doc = href ? parseDocument(JSON.stringify(await api.document(href))) : blank();
       original = json();
       raw = undefined;
       screen = Object.keys(doc.layout?.screens ?? {})[0] ?? "";
       project = doc.entry.projects[0] ?? "";
-      ident = { ...doc.entry.autoidents[0] ?? { diagnostic_version: "", supplier_code: "", soft_version: "", version: "" } };
+      ident = { diagnostic_version: "", supplier_code: "", soft_version: "", version: "", ...doc.entry.autoidents.at(0) };
       message = "";
     } catch { message = t.invalid; }
     finally { busy = false; }
@@ -90,7 +94,7 @@
   }
 </script>
 
-<Dialog title={t.title} wide {onclose}>
+<section class="panel editor">
   <p class="muted small">{t.help}</p>
   <div class="row">
     <button disabled={busy} onclick={() => load()}>{t.create}</button>
@@ -170,9 +174,11 @@
     <button onclick={apply}>{t.update}</button>
     <button onclick={() => raw = undefined}>{s.cancel}</button>
   {/if}
-</Dialog>
+</section>
 
 <style>
+  .editor { max-width: 68rem; }
+  .editor :global(.row) { flex-wrap: wrap; }
   fieldset { padding: 0; border: 0; margin: 1rem 0; }
   .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 0.65rem; margin: 0.65rem 0; }
   label { display: grid; gap: 0.25rem; font-size: 0.9rem; }

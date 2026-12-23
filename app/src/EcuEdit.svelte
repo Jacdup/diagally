@@ -3,6 +3,9 @@
   import { report } from "./notice.svelte";
   import Back from "./Back.svelte";
   import Database from "./Database.svelte";
+  import DefinitionEditor from "./DefinitionEditor.svelte";
+  import { operating } from "./operations";
+  import { s } from "./strings";
   import Ecu from "./Ecu.svelte";
   import Vehicle from "./Vehicle.svelte";
 
@@ -29,6 +32,9 @@
     scanOnly?: boolean;
   } = $props();
 
+  let editing = $state(false);
+  let visited = $state(false);
+
   /** Another database: the last scan's ECUs were the previous one's. */
   function opened(found: Vehicles) {
     ecu = null;
@@ -47,10 +53,22 @@
   }
 </script>
 
-{#if ecu && !scanOnly}
+{#if !scanOnly}
+  <nav class="tabs" aria-label={s.screens.ecu}>
+    <button aria-current={!editing} disabled={$operating} onclick={() => editing = false}>{s.editor.vehicle}</button>
+    <button aria-current={editing} disabled={$operating} onclick={() => { visited = true; editing = true; }}>{s.editor.title}</button>
+  </nav>
+  {#if visited}
+    <div hidden={!editing}>
+      {#key database}<DefinitionEditor loaded={!!database} />{/key}
+    </div>
+  {/if}
+{/if}
+
+{#if !editing && ecu && !scanOnly}
   <Back title={ecu.card.name} onback={() => (ecu = null)} />
   <Ecu {ecu} {expert} />
-{:else}
+{:else if !editing}
   <Database bind:path={database} onopened={opened} />
   {#if database}
     <Vehicle

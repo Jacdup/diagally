@@ -2,6 +2,16 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { blank, addReading, parseDocument, objects, position } from "./authoring.ts";
 
+test("bad raw edits are rejected before replacing the visible draft", () => {
+  const doc = blank();
+  const source = JSON.stringify(doc);
+  for (const broken of [source.replace('"data":{}', '"data":[]'),
+    source.replace('"requests":[]', '"requests":[{}]'),
+    source.replace('"layout":null', '"layout":{"screens":{"A":{"inputs":[null]}},"categories":{}}')]) {
+    assert.throws(() => parseDocument(broken));
+  }
+});
+
 test("layout changes move the original rectangles and stay inside the screen", () => {
   const box = { top: 0, left: 0, width: 240, height: 40 };
   const layout = { width: 800, height: 480, labels: [{ text: "Caption", bbox: { ...box } }],

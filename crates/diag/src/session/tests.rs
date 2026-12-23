@@ -13,6 +13,7 @@ use crate::elm::log::tests::Captured;
 #[derive(Default)]
 struct Fake {
     fail_setup: bool,
+    stale: Option<Vec<u8>>,
     replies: BTreeMap<(String, String), String>,
     target: String,
     session: String,
@@ -75,6 +76,9 @@ impl Adapter for Fake {
     fn request(&mut self, payload: &[u8]) -> Result<Vec<u8>, elm::Error> {
         let request = hex::upper(payload);
         self.log.push(request.clone());
+        if let Some(stale) = self.stale.take() {
+            return Ok(stale);
+        }
         let in_session = format!("{}:{request}", self.session);
         let reply = [in_session, request.clone()]
             .into_iter()
@@ -715,6 +719,27 @@ fn opens_in_the_extended_session_at_the_scans_speed() {
             "After sales [10C0]",
         ]
     );
+}
+
+#[test]
+fn screen_switch_discards_a_stale_echo_and_only_retries_reads() {
+    let mut session = opened();
+    session.adapter.stale = Some(vec![0x61, 1, 42]);
+    session.open_screen(&screen()).unwrap();
+    assert_eq!(session.adapter.log[2..], ["2102", "2102"]);
+    session.expert = true;
+    session.adapter.stale = Some(vec![0x61, 2, 42]);
+    assert!(matches!(
+        session.screen_request(&[0x2e, 1, 0, 0x82]),
+        Err(Error::Adapter(elm::Error::Mismatch))
+    ));
+    assert_eq!(session.adapter.log[4..], ["2E010082"]);
+    session
+        .adapter
+        .replies
+        .insert(("745".into(), "2102".into()), "610144".into());
+    assert!(session.open_screen(&screen()).is_err());
+    assert_eq!(session.adapter.log[5..], ["2102", "2102"]);
 }
 
 #[test]

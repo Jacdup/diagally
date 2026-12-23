@@ -6,10 +6,7 @@
   import { s } from "./strings";
   import SearchDropdown from "./SearchDropdown.svelte";
   import ScreenView from "./ScreenView.svelte";
-  import { delays, refreshDelay } from "./presentation";
-
-  let delay = $state(refreshDelay(localStorage.getItem("screen-delay")));
-  $effect(() => localStorage.setItem("screen-delay", String(delay)));
+  import { screenDelay } from "./screenDelay";
 
   let { ecu, expert }: { ecu: EcuView; expert: boolean } = $props();
 
@@ -45,10 +42,15 @@
 
   const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-  // Reads the open screen over and over while it is shown. After an error,
-  // such as the adapter unplugged, it says so once and keeps trying.
+  // Let an in-flight read settle before opening the next screen. Never repeat
+  // a screen's startup actions automatically, since they can include writes.
+  let pending = Promise.resolve(false);
+  let retry = $state(0);
+  let failed = $state(false);
   $effect(() => {
     const screen = current;
+    void retry;
+    failed = false;
     if (!screen) return;
     let shown = true;
     values = {};
@@ -66,17 +68,25 @@
           return false;
         }
       };
-      while (shown && !(await attempt(() => api.openScreen(screen)))) {}
+      await pending;
+      if (!shown) return;
+      pending = attempt(() => api.openScreen(screen));
+      if (!await pending) {
+        if (shown) failed = true;
+        return;
+      }
       while (shown) {
-        await attempt(async () => {
+        pending = attempt(async () => {
           // A screen with nothing to read would let the ECU's session, and any control held, lapse.
           if (!ecu.layout?.screens[screen].displays.length) await api.testerPresent();
+          if (!shown) return;
           const read = await api.readScreen(screen);
           if (!shown) return;
           values = read;
           if (recording) recording.readings++;
         });
-        await pause(delay);
+        await pending;
+        await pause($screenDelay);
       }
     })();
     return () => {
@@ -164,18 +174,14 @@
         </nav>
       {/snippet}
     </SearchDropdown>
-    <label class="row small">
-      {s.live.refresh}
-      <select bind:value={delay}>
-        {#each delays as ms}<option value={ms}>{ms} ms</option>{/each}
-      </select>
-    </label>
     {#if ecu.protocol === "CAN" && ecu.second_line != null}
       <button disabled={switching || !!recording} onclick={switchLine}>
         {ecu.second_line ? s.live.primary : s.live.secondary}
       </button>
     {/if}
-    {#if ecu.layout.screens[current]}
+    {#if failed}
+      <button onclick={() => retry++}>{s.live.reopen}</button>
+    {:else if ecu.layout.screens[current]}
       {#key current}
       <ScreenView
         name={current}

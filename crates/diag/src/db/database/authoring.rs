@@ -370,6 +370,8 @@ mod tests {
             definition: definition.clone(),
         };
         doc.export(&path).unwrap();
+        let direct = Database::open(path.with_extension("json.targets")).unwrap();
+        assert!(direct.ecus.contains_key("sample.json"));
         assert!(doc.export(&path).is_err());
         fs::create_dir_all(folder.join("graphics/test")).unwrap();
         fs::write(folder.join("graphics/test/sample.gif"), b"GIF89a").unwrap();

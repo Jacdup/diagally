@@ -119,7 +119,8 @@ impl<R: Read + Seek> Simulator<R> {
         let ident = self.db.ecus[&href].autoidents.first();
         Some(match payload {
             [0x10, session, ..] => vec![0x50, *session],
-            [0x3E, rest @ ..] => [&[0x7E], rest].concat(),
+            [0x3E, kind, ..] => vec![0x7E, kind & 0x7f],
+            [0x3E] => vec![0x7E],
             [0x14, ..] => {
                 self.cleared.insert(target.clone());
                 vec![0x54]
@@ -419,12 +420,15 @@ fn find_request<'a>(file: &'a EcuFile, payload: &[u8]) -> Option<&'a Request> {
 /// refresh.
 fn live_reply(file: &EcuFile, request: &Request, payload: &[u8]) -> Vec<u8> {
     let mut reply = hex::parse(&request.reply_bytes)
-        .filter(|sample| !sample.is_empty())
+        .filter(|sample| elm::answers(payload, sample))
         .unwrap_or_else(|| {
-            let echo = payload.iter().skip(1).take(2).copied();
-            std::iter::once(payload[0].wrapping_add(0x40))
-                .chain(echo)
-                .collect()
+            let mut answer =
+                payload[..payload.len().min(if payload[0] == 0x31 { 4 } else { 3 })].to_vec();
+            answer[0] = payload[0].wrapping_add(0x40);
+            if answer.len() > 1 && matches!(payload[0], 0x11 | 0x19 | 0x27 | 0x28 | 0x31 | 0x85) {
+                answer[1] &= 0x7f;
+            }
+            answer
         });
     let needed = file.response_len(request);
     while reply.len() < needed {
@@ -690,6 +694,20 @@ mod tests {
         simulator.connect_can("04", "", "", None).unwrap();
         simulator.request(&[0x10, 0x03]).unwrap();
         assert_eq!(simulator.hrefs[&(Protocol::Can, "04".into())], "A_EPS.json");
+    }
+
+    #[test]
+    fn screen_replies_match_the_active_request_even_with_stale_samples() {
+        let mut file = EcuFile::from_json(UCH.as_bytes()).unwrap();
+        file.requests[0].reply_bytes = "6102".into();
+        for payload in [&[0x21, 1][..], &[0x31, 1, 2, 3]] {
+            assert!(elm::answers(
+                payload,
+                &live_reply(&file, &file.requests[0], payload)
+            ));
+        }
+        let mut session = opened();
+        assert_eq!(session.send_command(&[0x3e, 0x80]).unwrap(), [0x7e, 0]);
     }
 
     #[test]
