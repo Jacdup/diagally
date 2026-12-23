@@ -1,5 +1,6 @@
 import type { Card } from "./api";
-import { merge, pick, type Translation } from "./i18n";
+import type { Translation } from "./i18n";
+import { createLanguage } from "./language.svelte";
 
 /** A count with thousands separators: searches run to tens of thousands. */
 const count = (n: number) => n.toLocaleString();
@@ -8,6 +9,8 @@ const count = (n: number) => n.toLocaleString();
 const en = {
   back: "Back",
   settings: "Settings",
+  language: "Language",
+  systemLanguage: "System default",
   dismiss: "Dismiss",
   cancel: "Cancel",
   proceed: "Continue",
@@ -1275,11 +1278,8 @@ const translations = Object.fromEntries(
   ),
 );
 
-/** The user's language, as the system ranks them, if there is a translation; else English. */
-export const language = pick(navigator.languages, ["en", ...Object.keys(translations)]) ?? "en";
-
-/** Every piece of UI text, in `language`: English where its translation has none. */
-export const s = merge(en, translations[language]);
+export const locale = createLanguage<typeof en>(en, translations);
+export const s = locale.strings;
 
 /** How a card's definition was found, as its tag and Info show it. */
 export const matchText = (card: Card) =>

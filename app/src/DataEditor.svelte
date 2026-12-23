@@ -4,8 +4,8 @@
   import { s } from "./strings";
 
   let { definition = $bindable() }: { definition: Document["definition"] } = $props();
-  const t = s.editor;
-  const sessions = Object.keys(t.sessions) as (keyof typeof t.sessions)[];
+  const t = $derived(s.editor);
+  const sessions = $derived(Object.keys(t.sessions) as (keyof typeof t.sessions)[]);
   const texts = ["unit", "description", "comment"] as const;
   const flags = ["scaled", "signed", "byte", "binary", "bytesascii"] as const;
   const groups = ["sendbyte_dataitems", "receivebyte_dataitems"] as const;

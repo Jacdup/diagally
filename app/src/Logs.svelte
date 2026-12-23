@@ -21,8 +21,8 @@
   } = $props();
 
   let graph = $state<{ id: number; unit: string; dayKey?: string; title: string }>();
-  const labels = s.logs;
-  const columns = [labels.distance, labels.runtime, labels.average];
+  const labels = $derived(s.logs);
+  const columns = $derived([labels.distance, labels.runtime, labels.average]);
   let days = $state.raw<Record<string, Day>>();
   const groups = $derived(byCar(days ?? {}));
   let failed = $state(false);

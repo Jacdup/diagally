@@ -1,7 +1,6 @@
 <script lang="ts">
   import { api, type Card, type EcuView, type Vehicles } from "./api";
   import { report } from "./notice.svelte";
-  import Connect from "./Connect.svelte";
   import Utilities from "./Utilities.svelte";
   import Back from "./Back.svelte";
   import Database from "./Database.svelte";
@@ -20,7 +19,6 @@
     searched = $bindable(),
     ecu = $bindable(),
     expert,
-    connect,
     scanOnly = false,
   }: {
     /** The open database's path; empty until one is. */
@@ -32,7 +30,6 @@
     searched: boolean;
     ecu: EcuView | null;
     expert: boolean;
-    connect?: (identity: string) => void;
     scanOnly?: boolean;
   } = $props();
 
@@ -72,8 +69,6 @@
 
 {#if tab === "utilities"}
   <Utilities />
-{:else if tab === "vehicle" && connect}
-  <Connect onconnected={connect} />
 {:else if tab === "vehicle" && ecu && !scanOnly}
   <Back title={ecu.card.name} onback={() => (ecu = null)} />
   <Ecu {ecu} {expert} />

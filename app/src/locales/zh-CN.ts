@@ -1,6 +1,7 @@
 import type { Strings } from "../strings";
 
 export default {
+  language: "语言", systemLanguage: "系统默认",
   back: "返回", settings: "设置", cancel: "取消", close: "关闭", disconnect: "断开连接",
   screens: { ecu: "控制单元", diagnostics: "诊断", dashboards: "仪表盘", logs: "日志" },
   connect: { title: "连接适配器", connect: "连接", connection: "连接方式", address: "地址", port: "端口", refresh: "重新搜索", car: "车辆" },

@@ -1,6 +1,7 @@
 import type { Strings } from "../strings";
 
 export default {
+  language: "Limbă", systemLanguage: "Limba sistemului",
   back: "Înapoi", settings: "Setări", cancel: "Anulează", close: "Închide", disconnect: "Deconectează",
   screens: { ecu: "Unități de control", diagnostics: "Diagnosticare", dashboards: "Tablouri de bord", logs: "Jurnale" },
   connect: { title: "Conectează adaptorul", connect: "Conectează", connection: "Conexiune", address: "Adresă", port: "Port", refresh: "Caută din nou", car: "Vehicul" },

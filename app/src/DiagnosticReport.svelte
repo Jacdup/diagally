@@ -6,7 +6,7 @@
   import { report, say } from "./notice.svelte";
   import { meanings, type CodeInfo } from "./obdCodes";
   import { operations, operating } from "./operations";
-  import { s, language } from "./strings";
+  import { s } from "./strings";
   import "./report.css";
   import css from "./report.css?inline";
 
@@ -14,7 +14,7 @@
     cards: Card[]; inventory: number; onclose: () => void;
   } = $props();
   const scans = getContext<FaultScans>(FaultScans);
-  const labels = s.diagnosticReport;
+  const labels = $derived(s.diagnosticReport);
   const stamp = new Date().toLocaleString();
   const kinds = ["stored", "pending", "permanent"] as const;
   let article = $state<HTMLElement>();
@@ -51,7 +51,7 @@
 
   async function save() {
     if (!article) return;
-    const html = documentHtml(labels.title, language, css, article.outerHTML);
+    const html = documentHtml(labels.title, document.documentElement.lang, css, article.outerHTML);
     if (await api.saveDiagnostics(html)) say(labels.saved);
   }
 </script>

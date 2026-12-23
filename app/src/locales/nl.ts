@@ -1,6 +1,7 @@
 import type { Strings } from "../strings";
 
 export default {
+  language: "Taal", systemLanguage: "Systeemtaal",
   back: "Terug", settings: "Instellingen", cancel: "Annuleren", close: "Sluiten", disconnect: "Verbinding verbreken",
   screens: { ecu: "Regeleenheden", diagnostics: "Diagnose", dashboards: "Dashboards", logs: "Logboeken" },
   connect: { title: "Adapter aansluiten", connect: "Verbinden", connection: "Verbinding", address: "Adres", port: "Poort", refresh: "Opnieuw zoeken", car: "Voertuig" },

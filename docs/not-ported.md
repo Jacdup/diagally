@@ -74,7 +74,7 @@ the cable, and can't reach an ECU through it:
 
 ## App omissions
 
-Live uses the supplied layout colours automatically. Settings stores the refresh delay from 100 to 2000 ms. The main controls have partial translations in 15 languages. Untranslated text, including most readings, uses English (see [translating.md](translating.md)).
+Live uses the supplied layout colours automatically. Settings stores the refresh delay from 100 to 2000 ms. Pick a language in the top right before connecting or in Settings after connecting. The main controls have partial translations in 15 languages. Untranslated text, including most readings, uses English (see [translating.md](translating.md)).
 
 ## Deliberate differences from ddt4all
 

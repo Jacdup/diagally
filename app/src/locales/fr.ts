@@ -1,6 +1,7 @@
 import type { Strings } from "../strings";
 
 export default {
+  language: "Langue", systemLanguage: "Langue du système",
   back: "Retour", settings: "Réglages", dismiss: "Fermer", cancel: "Annuler", proceed: "Continuer",
   close: "Fermer", disconnect: "Déconnecter", connectedTo: (name) => "Connecté à " + name,
   screens: { label: "Écrans", ecu: "Calculateurs", diagnostics: "Diagnostic", dashboards: "Tableaux de bord", logs: "Journal" },

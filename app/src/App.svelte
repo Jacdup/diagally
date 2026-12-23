@@ -11,6 +11,7 @@
   import { s } from "./strings";
   import type { Units } from "./units";
   import Connect from "./Connect.svelte";
+  import LanguageSelector from "./LanguageSelector.svelte";
   import Dashboards from "./Dashboards.svelte";
   import Diagnostics, { type DiagnosticTab } from "./Diagnostics.svelte";
   import EcuEdit from "./EcuEdit.svelte";
@@ -178,6 +179,8 @@
   {#if connected}
     <span class="connection" title={adapter}>{s.connectedTo(adapter)}</span>
     <button disabled={$operating} onclick={disconnect}>{s.disconnect}</button>
+  {:else}
+    <LanguageSelector compact />
   {/if}
 </header>
 
@@ -196,7 +199,7 @@
     {:else if screen.needs && !connected}
       <Connect {onconnected} />
     {:else if active === "ecu"}
-      <EcuEdit connect={connected ? undefined : onconnected} bind:database bind:vehicles bind:vehicle bind:cards bind:searched bind:ecu {expert} />
+      <EcuEdit bind:database bind:vehicles bind:vehicle bind:cards bind:searched bind:ecu {expert} />
     {:else if active === "diagnostics"}
       <Diagnostics bind:tab={diagnosticTab} {cards} {expert} {inventory}>
         <EcuEdit scanOnly bind:database bind:vehicles bind:vehicle bind:cards bind:searched bind:ecu {expert} />
@@ -213,5 +216,5 @@
 <Toast />
 
 {#if showSettings}
-  <Settings bind:expert bind:units onclose={() => (showSettings = false)} />
+  <Settings {connected} bind:expert bind:units onclose={() => (showSettings = false)} />
 {/if}

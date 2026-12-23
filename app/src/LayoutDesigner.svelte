@@ -3,7 +3,7 @@
   import { s } from "./strings";
 
   let { layout }: { layout: Design } = $props();
-  const t = s.editor;
+  const t = $derived(s.editor);
   const items = $derived(objects(layout));
   const coordinates = ["left", "top", "width", "height"] as const;
   let selected = $state(0);

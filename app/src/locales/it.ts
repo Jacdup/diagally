@@ -1,6 +1,7 @@
 import type { Strings } from "../strings";
 
 export default {
+  language: "Lingua", systemLanguage: "Lingua del sistema",
   back: "Indietro", settings: "Impostazioni", cancel: "Annulla", close: "Chiudi", disconnect: "Disconnetti",
   screens: { ecu: "Centraline", diagnostics: "Diagnostica", dashboards: "Cruscotti", logs: "Registri" },
   connect: { title: "Collega l’adattatore", connect: "Connetti", connection: "Connessione", address: "Indirizzo", port: "Porta", refresh: "Cerca di nuovo", car: "Veicolo" },

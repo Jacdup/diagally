@@ -1,6 +1,7 @@
 import type { Strings } from "../strings";
 
 export default {
+  language: "Jazyk", systemLanguage: "Podle systému",
   back: "Zpět", settings: "Nastavení", cancel: "Zrušit", close: "Zavřít", disconnect: "Odpojit",
   screens: { ecu: "Řídicí jednotky", diagnostics: "Diagnostika", dashboards: "Přístroje", logs: "Záznamy" },
   connect: { title: "Připojte adaptér", connect: "Připojit", connection: "Připojení", address: "Adresa", port: "Port", refresh: "Hledat znovu", car: "Vozidlo" },

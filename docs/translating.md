@@ -1,5 +1,7 @@
 # Translating diagally
 
+Choose a language in the top right before connecting or in **Settings** after connecting. The selection is stored on this device and applies immediately. Choose **System default** to follow the system language again.
+
 The app's text is in English in [`app/src/strings.ts`](../app/src/strings.ts). A translation is one file per language in `app/src/locales`, named for its language tag: `fr.ts`, `de.ts`, `pt-BR.ts`.
 
 ```ts

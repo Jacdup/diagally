@@ -8,7 +8,7 @@
   import { s } from "./strings";
 
   let { loaded }: { loaded: boolean } = $props();
-  const t = s.editor;
+  const t = $derived(s.editor);
   let doc = $state(blank());
   let raw = $state<string>();
   let message = $state("");
@@ -25,7 +25,7 @@
   let canId = $state("");
   let busy = $state(false);
   let ident = $state<Ident>({ diagnostic_version: "", supplier_code: "", soft_version: "", version: "" });
-  const fields = Object.keys(t.identity) as (keyof Ident)[];
+  const fields = $derived(Object.keys(t.identity) as (keyof Ident)[]);
   const bus = ["CAN", "KWP2000", "ISO8", "DoIP"];
   const list = $derived(loaded ? api.definitions(null, true) : Promise.resolve<Definition[]>([]));
   const layout = $derived(doc.layout?.screens?.[screen]);
