@@ -161,7 +161,7 @@ Live uses the supplied layout colours automatically. Settings stores the refresh
   - Anything but a read or a session start asks for confirmation, showing the bytes.
   - Programming sessions (`10 02`, `10 82`, `10 85`) and transfers (`34` to `37`) are refused, including in session templates and screen actions. Fault clearing requires Expert mode. KWP fault reads (`18`) work outside Expert mode.
 - **Text values:** control characters in text values show as `·`.
-- **Screens:** shown as a list by default, with ddt4all's fixed layout one click away. In the list, each value has its write box and Send button on its own row. The layout is scaled to fit the window.
+- **Screens:** Live lists all screens as tabs grouped by category, including generated controls and individual values. Search filters tabs by name, category, field or description without changing the active screen. Arrow keys move focus and Enter activates a tab. Each screen shows a list of values by default with the fixed layout one click away.
 - **Empty notices:** a button's empty notices are skipped, as ddt4all does for DDT2000 XML screens. Most notices in real layouts are empty.
 
 **Database**
