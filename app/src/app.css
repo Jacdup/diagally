@@ -876,8 +876,21 @@ dialog p {
   margin: 0;
 }
 
-/* Definitions to choose from, scrolling inside the dialog. */
+/* Keep the search, vehicle filter and close button in place while browsing. */
+dialog:has(> .choices) {
+  height: min(46rem, 85dvh);
+  gap: 0.75rem;
+  padding: clamp(0.75rem, 3vh, 1.5rem);
+}
+
+dialog:has(> .choices) > :not(.choices) {
+  flex-shrink: 0;
+}
+
+
 .choices {
+  flex: 1;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 0.35rem;
@@ -885,7 +898,14 @@ dialog p {
   min-height: 0;
 }
 
+/* Always paint the first page immediately after narrowing a long list. */
+.choices > .choice:nth-child(n + 21):not(:focus) {
+  content-visibility: auto;
+  contain-intrinsic-height: auto 4rem;
+}
+
 .choice {
+  overflow-wrap: anywhere;
   display: flex;
   flex-direction: column;
   align-items: flex-start;

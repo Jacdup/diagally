@@ -192,7 +192,6 @@ const en = {
     loading: "Loading…",
     none: "No definition matches.",
     fitted: "This vehicle",
-    more: (count: number) => `${count} more. Refine the search.`,
   },
   obd: {
     reading: "Reading…",
