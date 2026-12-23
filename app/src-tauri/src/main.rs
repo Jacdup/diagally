@@ -208,6 +208,8 @@ struct Progress {
 
 #[derive(Debug, Serialize)]
 struct EcuView {
+    second_line: Option<bool>,
+    generation: u64,
     card: Card,
     protocol: Protocol,
     layout: Option<Layout>,
@@ -826,6 +828,8 @@ fn open_found(state: &mut State, app: &AppHandle, found: &Found) -> Result<EcuVi
     state.layout = layout.clone();
     state.recording = None;
     Ok(EcuView {
+        second_line: session(state)?.can_line(),
+        generation: session(state)?.generation(),
         card,
         protocol,
         layout,
@@ -964,6 +968,32 @@ async fn picture(app: AppHandle, name: String) -> Result<tauri::ipc::Response> {
         let db = state.db.as_mut().ok_or(NO_DATABASE)?;
         let gif = db.picture(&name).map_err(text)?;
         Ok(tauri::ipc::Response::new(gif.ok_or("No such picture")?))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn switch_can_line(app: AppHandle, generation: u64, second: bool) -> Result<()> {
+    work(app, move |state, app| {
+        let current = session(state)?;
+        if current.generation() != generation
+            || current.can_line() != Some(!second)
+            || !current
+                .ecu()
+                .is_some_and(|file| file.obd.protocol == Protocol::Can)
+            || state.recording.is_some()
+        {
+            return Err("Reopen the ECU before changing the line.".into());
+        }
+        invalidate_vehicle(state, app);
+        on_session(state, app, Job::Definition, |s| s.select_can_line(second))?;
+        state.profile.second = second;
+        let mut settings = load_settings(app);
+        settings
+            .profiles
+            .insert(state.adapter.clone(), state.profile.clone());
+        save_settings(app, &settings);
+        Ok(())
     })
     .await
 }
@@ -1220,6 +1250,7 @@ fn main() {
             choose_definition,
             open_ecu,
             picture,
+            switch_can_line,
             open_screen,
             read_screen,
             start_recording,

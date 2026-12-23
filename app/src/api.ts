@@ -71,6 +71,8 @@ export type Screen = {
 };
 export type Layout = { categories: Record<string, string[]>; screens: Record<string, Screen> };
 export type EcuView = {
+  second_line: boolean | null;
+  generation: number;
   card: Card;
   protocol: string;
   layout: Layout | null;
@@ -321,6 +323,8 @@ export const api = {
     invoke<Definition[]>("definitions", { address: card?.address ?? null, bus: card?.bus ?? null, every }),
   /** Opens a definition on its ECU; returns it and the cards, with the ECU's own. */
   chooseDefinition: (href: string) => operations.run(() => invoke<{ ecu: EcuView; cards: Card[] }>("choose_definition", { href })),
+  switchCanLine: (generation: number, second: boolean) =>
+    operations.run(() => invoke<void>("switch_can_line", { generation, second })),
   openScreen: (screen: string) => operations.run(() => invoke<void>("open_screen", { screen })),
   /** The picture a screen's label shows, as a data URL. Rejects if the database has none. */
   picture: async (name: string) => {

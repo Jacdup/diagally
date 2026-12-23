@@ -62,7 +62,7 @@ the cable, and can't reach an ECU through it:
 ## Adapter omissions
 
 - The custom USB-CAN device and J2534 backends. The Derlek preset configures a serial connection only.
-- The per-screen CAN switch. Select the line before connecting so a saved session cannot continue on another bus.
+- On a compatible STN the Live screen can switch lines. The selection applies to the adapter until changed. Switching discards the open ECU, confirmed speed, scan, sample generation and fault-clear approvals even on setup failure. Select the ECU again on the new line. There is no automatic switching when a saved layout opens.
 
 ## Session omissions (scanning, screens, faults)
 

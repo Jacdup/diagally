@@ -30,17 +30,35 @@ impl<T: Transport> Elm<T> {
         if timeout_ms > 1020 || (second && (self.stn.is_none() || self.is_renolink())) {
             return Err(Error::Invalid("Unsupported adapter settings".into()));
         }
-        if second && !self.second_line {
-            // Only test STN protocol support when this bus was requested.
-            self.configure("STP 53")?;
-        }
-        self.invalidate();
-        self.second_line = second;
+        self.switch_line(second)?;
         self.can_timeout = if timeout_ms == 0 {
             command::NORMAL_REPLY_TIMEOUT.into()
         } else {
             format!("AT ST {:02X}", timeout_ms.div_ceil(4))
         };
+        Ok(())
+    }
+
+    pub(crate) fn switchable_line(&self) -> Option<bool> {
+        (self.stn.is_some() && !self.is_renolink()).then_some(self.second_line)
+    }
+
+    pub(crate) fn switch_line(&mut self, second: bool) -> Result<(), Error> {
+        if self.second_line == second {
+            return Ok(());
+        }
+        if self.switchable_line().is_none() {
+            return Err(Error::UnsupportedService);
+        }
+        self.invalidate();
+        self.looked = None;
+        if !matches!(self.car_rate, Rate::Fixed(_)) {
+            self.car_rate = Rate::Unknown;
+        }
+        if second {
+            self.configure("STP 53")?;
+        }
+        self.second_line = second;
         Ok(())
     }
 
@@ -194,6 +212,7 @@ mod tests {
         assert!(elm.set_can_options(200, true).is_err());
         elm.stn = Stn::parse("STN1110 v4.2.0");
         elm.set_can_options(200, true).unwrap();
+        assert_eq!(elm.switchable_line(), Some(true));
         assert_eq!(elm.can_timeout, "AT ST 32");
         assert_eq!(
             elm.protocol_commands(CanBitRate::Kbps250, true),
@@ -202,6 +221,15 @@ mod tests {
         assert_eq!(
             elm.protocol_commands(CanBitRate::Kbps500, false),
             ["STP 53", "STPBR 500000"]
+        );
+        elm.confirm_rate(CanBitRate::Kbps250);
+        elm.switch_line(false).unwrap();
+        assert_eq!(elm.switchable_line(), Some(false));
+        assert_eq!(elm.known_rate(), None);
+        assert_eq!(elm.can_timeout, "AT ST 32");
+        assert_eq!(
+            elm.protocol_commands(CanBitRate::Kbps500, false),
+            ["AT SP 6"]
         );
         elm.transport.assert_finished();
     }

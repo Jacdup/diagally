@@ -1,7 +1,7 @@
 <script lang="ts">
   import { save } from "@tauri-apps/plugin-dialog";
   import { api, type EcuView, type RequestValues } from "./api";
-  import { report, say } from "./notice.svelte";
+  import { confirm, report, say } from "./notice.svelte";
   import { explain, meanings } from "./glossary";
   import { s } from "./strings";
   import SearchDropdown from "./SearchDropdown.svelte";
@@ -104,6 +104,22 @@
     }
   }
 
+  let switching = $state(false);
+  async function switchLine() {
+    if (switching || recording || ecu.second_line == null) return;
+    switching = true;
+    const second = !ecu.second_line;
+    try {
+      if (!await confirm(s.live.switchLine, second ? s.live.secondary : s.live.primary)) return;
+      await api.switchCanLine(ecu.generation, second);
+      say(s.live.switched);
+    } catch {
+      report(s.live.failedLine);
+    } finally {
+      switching = false;
+    }
+  }
+
   function show(screen: string) {
     current = screen;
     document.querySelector("main")?.scrollTo(0, 0);
@@ -152,6 +168,11 @@
         {#each delays as ms}<option value={ms}>{ms} ms</option>{/each}
       </select>
     </label>
+    {#if ecu.protocol === "CAN" && ecu.second_line != null}
+      <button disabled={switching || !!recording} onclick={switchLine}>
+        {ecu.second_line ? s.live.primary : s.live.secondary}
+      </button>
+    {/if}
     {#if ecu.layout.screens[current]}
       {#key current}
       <ScreenView

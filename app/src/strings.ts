@@ -130,6 +130,10 @@ const en = {
   },
   live: {
     refresh: "Refresh delay",
+    primary: "Use first CAN line", secondary: "Use second CAN line",
+    switchLine: "Switch lines? This closes the ECU, stops trip recording and clears the scan. Scan again on the new line.",
+    switched: "Line changed. Scan again to find the control units.",
+    failedLine: "Couldn’t change lines. Check the adapter and reconnect.",
     colors: "Original colours",
     screens: "Screens",
     search: "Search screens and values",

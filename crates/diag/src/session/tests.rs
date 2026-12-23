@@ -30,6 +30,17 @@ impl Fake {
 }
 
 impl Adapter for Fake {
+    fn can_line(&self) -> Option<bool> {
+        Some(false)
+    }
+    fn select_can_line(&mut self, second: bool) -> Result<(), elm::Error> {
+        self.log.push(format!("second {second}"));
+        if self.fail_setup {
+            Err(elm::Error::Configuration("STP 53".into()))
+        } else {
+            Ok(())
+        }
+    }
     fn connect_can(
         &mut self,
         _: &str,
@@ -957,6 +968,20 @@ fn sends_commands_typed_by_the_user() {
         ));
     }
     assert_eq!(session.adapter.log.len(), sent);
+}
+
+#[test]
+fn changing_can_line_discards_the_ecu_and_generation_even_when_setup_fails() {
+    for fail in [true, false] {
+        let mut session = opened();
+        let generation = session.generation();
+        session.adapter.fail_setup = fail;
+        assert_eq!(session.select_can_line(true).is_err(), fail);
+        assert_ne!(session.generation(), generation);
+        assert!(session.ecu().is_none());
+        assert!(session.read_screen(&screen()).is_err());
+        assert_eq!(session.adapter.log.last().unwrap(), "second true");
+    }
 }
 
 #[test]

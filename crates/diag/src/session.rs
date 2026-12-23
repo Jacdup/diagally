@@ -47,6 +47,14 @@ pub(crate) const TRANSFERS: [u8; 4] = [0x34, 0x35, 0x36, 0x37];
 /// What a session needs from an adapter: `Elm` provides it; tests and a
 /// simulator can stand in.
 pub trait Adapter {
+    /// Some(true) on the secondary CAN line, Some(false) on primary.
+    /// None on adapters that cannot switch.
+    fn can_line(&self) -> Option<bool> {
+        None
+    }
+    fn select_can_line(&mut self, _second: bool) -> Result<(), elm::Error> {
+        Err(elm::Error::UnsupportedService)
+    }
     fn activity(&self) -> Option<&elm::Activity> {
         None
     }
@@ -126,6 +134,12 @@ pub trait Adapter {
 }
 
 impl<T: Transport> Adapter for Elm<T> {
+    fn can_line(&self) -> Option<bool> {
+        self.switchable_line()
+    }
+    fn select_can_line(&mut self, second: bool) -> Result<(), elm::Error> {
+        self.switch_line(second)
+    }
     fn activity(&self) -> Option<&elm::Activity> {
         Some(&self.activity)
     }
@@ -200,6 +214,12 @@ impl<T: Transport> Adapter for Elm<T> {
 
 /// So an app can pick the adapter at run time.
 impl<A: Adapter + ?Sized> Adapter for Box<A> {
+    fn can_line(&self) -> Option<bool> {
+        (**self).can_line()
+    }
+    fn select_can_line(&mut self, second: bool) -> Result<(), elm::Error> {
+        (**self).select_can_line(second)
+    }
     fn activity(&self) -> Option<&elm::Activity> {
         (**self).activity()
     }
@@ -482,6 +502,20 @@ pub struct Session<A> {
 }
 
 impl<A: Adapter> Session<A> {
+    pub fn can_line(&self) -> Option<bool> {
+        self.adapter.can_line()
+    }
+
+    /// The old routes and clear permits are unsafe even if switching fails.
+    pub fn select_can_line(&mut self, second: bool) -> Result<(), Error> {
+        if self.can_line() != Some(!second) {
+            return Err(Error::Adapter(elm::Error::UnsupportedService));
+        }
+        self.connection = Default::default();
+        self.ecu = None;
+        Ok(self.adapter.select_can_line(second)?)
+    }
+
     pub fn activity(&self) -> Option<&elm::Activity> {
         self.adapter.activity()
     }
