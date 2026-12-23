@@ -853,8 +853,36 @@ fn reads_faults_in_the_default_session_if_refused_in_the_current_one() {
 }
 
 #[test]
+fn definitions_cannot_disguise_programming_as_a_session_or_read() {
+    let mut session = opened();
+    session.expert = true;
+    let sent = session.adapter.log.len();
+    for bytes in [&[0x10, 2][..], &[0x10, 0x82], &[0x10, 0x85], &[0x36, 1]] {
+        assert!(session.send(bytes).is_err());
+        assert!(session.set_session(bytes).is_err());
+    }
+    assert!(session.set_session(&[0x14, 0xff]).is_err());
+    assert_eq!(session.adapter.log.len(), sent);
+    let mut file = EcuFile::from_json(UCH.as_bytes()).unwrap();
+    file.requests.truncate(1);
+    file.requests[0].inputs.clear();
+    file.requests[0].name = "Start Diagnostic Session Extended".into();
+    for bytes in ["1002", "1001", "10", "14FFFFFF", "3400"] {
+        file.requests[0].sent_bytes = bytes.into();
+        assert_eq!(
+            diagnostic_sessions(&file).len(),
+            if bytes == "1001" { 2 } else { 1 }
+        );
+    }
+}
+
+#[test]
 fn clearing_faults_reports_a_refusal() {
     let mut session = opened();
+    let sent = session.adapter.log.len();
+    assert!(matches!(session.clear_faults(), Err(Error::Blocked(0x14))));
+    assert_eq!(session.adapter.log.len(), sent);
+    session.expert = true;
     assert!(matches!(session.clear_faults(), Err(Error::Refused(n)) if n.code == 0x22));
     assert_eq!(session.adapter.log.last().unwrap(), "14FFFFFF");
 }

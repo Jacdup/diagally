@@ -6,6 +6,7 @@
   import { confirm, report } from "./notice.svelte";
   import { s } from "./strings";
 
+  let { expert }: { expert: boolean } = $props();
   const scans = getContext<FaultScans>(FaultScans);
 
   /** Null when they couldn't be read, which mustn't pass for no faults. */
@@ -52,7 +53,8 @@
     </h2>
     <span class="grow"></span>
     <button onclick={read} disabled={busy}>{s.faults.refresh}</button>
-    <button class="danger" onclick={clear} disabled={busy || !faults?.length}>{s.faults.clear}</button>
+    <button class="danger" onclick={clear} disabled={!expert || busy || !faults?.length}
+      title={expert ? undefined : s.obd.expertToClear}>{s.faults.clear}</button>
   </div>
   {#each faults ?? [] as fault, i (i)}
     <article class="fault">

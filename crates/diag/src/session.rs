@@ -25,9 +25,8 @@ use crate::transport::Transport;
 mod log;
 pub use log::ScreenLog;
 
-/// Services allowed outside Expert mode, as in ddt4all: sessions, reads, fault
-/// reads and clears, tester present. Everything else can change the ECU.
-const SAFE_SERVICES: [u8; 10] = [0x10, 0x12, 0x14, 0x17, 0x19, 0x1A, 0x21, 0x22, 0x23, 0x3E];
+/// Non-programming sessions, reads, fault reads and tester present.
+const SAFE_SERVICES: [u8; 10] = [0x10, 0x12, 0x17, 0x18, 0x19, 0x1A, 0x21, 0x22, 0x23, 0x3E];
 const AFTER_SALES: [u8; 2] = [0x10, 0xC0];
 const UDS_TESTER_PRESENT: [u8; 2] = [0x3E, 0x00];
 /// UDS default session, where UDS ECUs must take fault requests.
@@ -41,7 +40,8 @@ const CLEAR_DELAY: Duration = Duration::from_millis(500);
 /// (34 to 37).
 /// Sessions and services diagally never sends, even in Expert mode: it doesn't
 /// reprogram ECUs.
-pub(crate) const PROGRAMMING_SESSIONS: [u8; 2] = [0x02, 0x85];
+// 82 is the UDS programming session with positive response suppressed.
+pub(crate) const PROGRAMMING_SESSIONS: [u8; 3] = [0x02, 0x82, 0x85];
 pub(crate) const TRANSFERS: [u8; 4] = [0x34, 0x35, 0x36, 0x37];
 
 /// What a session needs from an adapter: `Elm` provides it; tests and a
@@ -938,6 +938,7 @@ impl<A: Adapter> Session<A> {
                 name.contains("tester") && name.contains("present")
             })
             .and_then(|r| hex::parse(&r.sent_bytes))
+            .filter(|bytes| bytes.first() == Some(&0x3e))
             .unwrap_or_else(|| vec![0x3E]);
         self.ecu = Some(OpenEcu {
             file,
@@ -967,6 +968,7 @@ impl<A: Adapter> Session<A> {
 
     /// Makes `request` the session screens are read in, and enters it.
     pub fn set_session(&mut self, request: &[u8]) -> Result<(), Error> {
+        check_session(request)?;
         if matches!(self.open_ecu()?.state, SessionState::Unconfirmed(_)) {
             self.open_ecu_mut()?.state = SessionState::Unknown;
         }
@@ -981,14 +983,8 @@ impl<A: Adapter> Session<A> {
     /// transfers are refused: diagally doesn't reprogram ECUs.
     pub fn send_command(&mut self, request: &[u8]) -> Result<Vec<u8>, Error> {
         self.open_ecu()?;
+        self.check_request(request)?;
         match *request {
-            [] => Err(Error::Missing("request bytes".into())),
-            [0x10, kind, ..] if PROGRAMMING_SESSIONS.contains(&kind) => {
-                Err(Error::Unsupported("reprogramming".into()))
-            }
-            [service, ..] if TRANSFERS.contains(&service) => {
-                Err(Error::Unsupported("reprogramming".into()))
-            }
             [0x10, ..] => {
                 self.reconnect()?;
                 // Through the adapter's session start, so it keeps this session alive.
@@ -1175,6 +1171,7 @@ impl<A: Adapter> Session<A> {
     /// Clears all of the ECU's faults, in its screens' session as ddt4all does.
     pub fn clear_faults(&mut self) -> Result<(), Error> {
         let request = self.open_ecu()?.file.fault_clear_request()?;
+        allowed(&request, self.expert)?;
         self.enter_session(None)?;
         thread::sleep(CLEAR_DELAY);
         self.send_for_faults(&request).map(drop)
@@ -1205,6 +1202,7 @@ impl<A: Adapter> Session<A> {
             return Ok(());
         }
         // Some legacy ECUs allow reads even when they refuse session control.
+        check_session(&wanted)?;
         self.open_ecu_mut()?.state = SessionState::Unconfirmed(wanted.clone());
         match self.adapter.start_session(&wanted) {
             Err(e) if e.requires_reconnect() => return Err(Error::Adapter(e)),
@@ -1250,14 +1248,19 @@ impl<A: Adapter> Session<A> {
         })
     }
 
+    fn check_request(&self, request: &[u8]) -> Result<(), Error> {
+        // Safir ISO8 uses 33 xx for live data. Other protocols use 33 for routines.
+        if matches!(request, [0x33, _]) && self.open_ecu()?.file.obd.protocol == Protocol::Iso8 {
+            return Ok(());
+        }
+        allowed(request, self.expert)
+    }
+
     /// Sends a request, refusing services that can change the ECU outside Expert
     /// mode, and turning a negative reply into an error. An ECU that doesn't answer
     /// may have lost its session with the ignition: the next request starts it again.
     fn send(&mut self, request: &[u8]) -> Result<Vec<u8>, Error> {
-        // Safir ISO8 uses 33 xx for live data. Other protocols use 33 for routines.
-        if !matches!(request, [0x33, _]) || self.open_ecu()?.file.obd.protocol != Protocol::Iso8 {
-            allowed(request, self.expert)?;
-        }
+        self.check_request(request)?;
         self.reconnect()?;
         let reply = self.adapter.request(request);
         if let (Err(error), Some(ecu)) = (&reply, &mut self.ecu)
@@ -1294,7 +1297,9 @@ pub fn diagnostic_sessions(file: &EcuFile) -> Vec<(String, Vec<u8>)> {
         AFTER_SALES.to_vec(),
     )];
     let mut add = |name: &str, bytes: Vec<u8>| {
-        sessions.push((format!("{name} [{}]", hex::upper(&bytes)), bytes))
+        if check_session(&bytes).is_ok() {
+            sessions.push((format!("{name} [{}]", hex::upper(&bytes)), bytes));
+        }
     };
     for request in &file.requests {
         let upper = request.name.to_uppercase();
@@ -1373,10 +1378,24 @@ pub fn allowed(request: &[u8], expert: bool) -> Result<(), Error> {
     let service = *request
         .first()
         .ok_or_else(|| Error::Missing("request bytes".into()))?;
+    if service == 0x10 {
+        return check_session(request);
+    }
+    if TRANSFERS.contains(&service) {
+        return Err(Error::Unsupported("reprogramming".into()));
+    }
     if !expert && !SAFE_SERVICES.contains(&service) {
         return Err(Error::Blocked(service));
     }
     Ok(())
+}
+
+fn check_session(request: &[u8]) -> Result<(), Error> {
+    match request {
+        [0x10, kind, ..] if !PROGRAMMING_SESSIONS.contains(kind) => Ok(()),
+        [0x10, _, ..] => Err(Error::Unsupported("reprogramming".into())),
+        _ => Err(Error::Unsupported("invalid session".into())),
+    }
 }
 
 fn has_sessions(protocol: Protocol) -> bool {

@@ -1,6 +1,24 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { blank, addReading, parseDocument } from "./authoring.ts";
+import { blank, addReading, parseDocument, objects, position } from "./authoring.ts";
+
+test("layout changes move the original rectangles and stay inside the screen", () => {
+  const box = { top: 0, left: 0, width: 240, height: 40 };
+  const layout = { width: 800, height: 480, labels: [{ text: "Caption", bbox: { ...box } }],
+    inputs: [{ text: "Number", rect: { ...box } }], displays: [{ text: "Speed", rect: { ...box } }],
+    buttons: [{ text: "Run", rect: { ...box }, send: [{ RequestName: "Read" }] }] };
+  const items = objects(layout);
+  assert.equal(items.length, 4);
+  for (const { rect } of items) position(layout, rect, { left: -1, top: 500 });
+  assert.equal(layout.labels[0].bbox.top, 440);
+  assert.equal(layout.inputs[0].rect.left, 0);
+  assert.equal(layout.displays[0].rect.top, 440);
+  assert.equal(layout.buttons[0].send[0].RequestName, "Read");
+  position(layout, items[0].rect, { width: 9999, height: 80.1 });
+  assert.deepEqual(layout.labels[0].bbox, { width: 800, height: 80, left: 0, top: 400 });
+  position(layout, items[0].rect, { left: NaN });
+  assert.equal(layout.labels[0].bbox.left, 0);
+});
 
 test("create a data item and place readings without losing other definitions or layouts", () => {
   const doc = blank();

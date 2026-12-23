@@ -2,6 +2,7 @@
   import { api, type Definition, type Ident } from "./api";
   import { blank, parseDocument, addReading } from "./authoring";
   import Dialog from "./Dialog.svelte";
+  import LayoutDesigner from "./LayoutDesigner.svelte";
   import SearchDropdown from "./SearchDropdown.svelte";
   import { s } from "./strings";
 
@@ -40,7 +41,7 @@
       raw = undefined;
       screen = Object.keys(doc.layout?.screens ?? {})[0] ?? "";
       project = doc.entry.projects[0] ?? "";
-      if (doc.entry.autoidents.length) ident = { ...doc.entry.autoidents[0] };
+      ident = { ...doc.entry.autoidents[0] ?? { diagnostic_version: "", supplier_code: "", soft_version: "", version: "" } };
       message = "";
     } catch { message = t.invalid; }
     finally { busy = false; }
@@ -153,14 +154,7 @@
       </div>
       <button onclick={place}>{t.add}</button>
       {#if layout?.width && layout.height}
-        <div class="preview" style:aspect-ratio={layout.width + " / " + layout.height}>
-          {#each layout.displays ?? [] as item}
-            {#if item.rect}
-              <span style:left={item.rect.left / layout.width * 100 + "%"} style:top={item.rect.top / layout.height * 100 + "%"}
-                style:width={item.rect.width / layout.width * 100 + "%"}>{item.text}</span>
-            {/if}
-          {/each}
-        </div>
+        {#key layout}<LayoutDesigner {layout} />{/key}
       {/if}
     </details>
   </fieldset>
@@ -180,6 +174,5 @@
   input, select { min-width: 0; width: 100%; }
   summary { cursor: pointer; margin-top: 0.85rem; }
   textarea { width: 100%; font-family: monospace; }
-  .preview { position: relative; background: var(--sunken); margin-top: 0.75rem; overflow: hidden; max-height: 22rem; }
-  .preview span { background: var(--surface); position: absolute; font-size: 0.8rem; overflow: hidden; white-space: nowrap; }
+
 </style>

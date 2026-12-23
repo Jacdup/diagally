@@ -51,6 +51,15 @@ impl<R: Read + Seek> Simulator<R> {
                     .push(href.clone());
             }
         }
+        // A manually created definition may have values but no identity.
+        // Never let it displace a scannable ECU at the same address.
+        for (href, ecu) in &db.ecus {
+            if ecu.autoidents.is_empty() {
+                candidates
+                    .entry((ecu.protocol, ecu.address.clone()))
+                    .or_insert_with(|| vec![href.clone()]);
+            }
+        }
         Self {
             db,
             candidates,
@@ -75,7 +84,9 @@ impl<R: Read + Seek> Simulator<R> {
         let candidates = self.candidates.get(target)?;
         let mut chosen = candidates.first();
         for href in candidates {
-            let ident = &self.db.ecus[href].autoidents[0];
+            let Some(ident) = self.db.ecus[href].autoidents.first() else {
+                continue;
+            };
             let itself = self
                 .db
                 .identify(*bus, address, ident)
@@ -105,7 +116,7 @@ impl<R: Read + Seek> Simulator<R> {
         {
             return hex::parse(value).filter(|bytes| !bytes.is_empty());
         }
-        let ident = self.db.ecus[&href].autoidents[0].clone();
+        let ident = self.db.ecus[&href].autoidents.first();
         Some(match payload {
             [0x10, session, ..] => vec![0x50, *session],
             [0x3E, rest @ ..] => [&[0x7E], rest].concat(),
@@ -114,9 +125,9 @@ impl<R: Read + Seek> Simulator<R> {
                 vec![0x54]
             }
             [0x22, 0xF1, did @ (0xA0 | 0x8A | 0x94 | 0x95)] => {
-                [vec![0x62, 0xF1, *did], identity_field(&ident, *did)].concat()
+                [vec![0x62, 0xF1, *did], identity_field(ident?, *did)].concat()
             }
-            [0x21, 0x80] => identification_record(&ident),
+            [0x21, 0x80] => identification_record(ident?),
             _ => {
                 let cleared = self.cleared.contains(target);
                 let file = self.definition(&href)?;
@@ -548,6 +559,17 @@ mod tests {
     }
 
     #[test]
+    fn a_manual_definition_can_supply_demo_values_without_a_scan_identity() {
+        let index = r#"{"Read.json":{"ecuname":"Test","group":"Test","address":"26","protocol":"CAN","projects":[],"autoidents":[]}}"#;
+        let file = r#"{"simulation":{"2101":"61 01 05"},"data":{},"devices":[],"requests":[]}"#;
+        let mut adapter = Simulator::new(zip(&[("db.json", index), ("Read.json", file)]));
+        adapter.connect_can("26", "745", "765", None).unwrap();
+        assert_eq!(adapter.request(&[0x21, 1]).unwrap(), [0x61, 1, 5]);
+        assert!(adapter.request(&[0x21, 0x80]).is_err());
+        assert!(adapter.request(&[0x22, 0xf1, 0xa0]).is_err());
+    }
+
+    #[test]
     fn reports_standard_demo_identification_without_an_ecu_database() {
         let mut session = Session::new(Simulator::new(Database::empty()));
         session.obd_pids().unwrap();
@@ -697,6 +719,7 @@ mod tests {
             .map(|f| f["DTCDeviceIdentifier"].as_str())
             .collect();
         assert_eq!(devices, ["Battery voltage", "Door switch"]);
+        session.expert = true;
         session.clear_faults().unwrap();
         assert!(session.read_faults().unwrap().is_empty());
     }

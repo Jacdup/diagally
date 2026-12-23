@@ -1,8 +1,34 @@
 import type { Card, Ident } from "./api";
 
 type Detail = Record<string, unknown>;
-type Display = { text: string; rect: { top: number; left: number; width: number; height: number } };
-type Design = { width: number; height: number; displays?: Display[] };
+export type Rect = { top: number; left: number; width: number; height: number };
+type Display = { text: string; rect: Rect };
+export type Design = {
+  width: number; height: number; displays?: Display[]; inputs?: Display[]; buttons?: Display[];
+  labels?: { text: string; bbox: Rect }[];
+};
+
+export function objects(screen: Design) {
+  const items: { kind: "labels" | "displays" | "inputs" | "buttons"; text: string; rect: Rect }[] = [];
+  for (const kind of ["labels", "displays", "inputs", "buttons"] as const) {
+    for (const item of screen[kind] ?? []) {
+      const rect = "bbox" in item ? item.bbox : item.rect;
+      if (rect) items.push({ kind, text: item.text, rect });
+    }
+  }
+  return items;
+}
+
+export function position(screen: Design, rect: Rect, edit: Partial<Rect>) {
+  if (!Object.values(edit).every(Number.isFinite)) return;
+  const { left, top, width, height } = { ...rect, ...edit };
+  const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, Math.round(value)));
+  rect.width = clamp(width, 1, screen.width);
+  rect.height = clamp(height, 1, screen.height);
+  rect.left = clamp(left, 0, screen.width - rect.width);
+  rect.top = clamp(top, 0, screen.height - rect.height);
+}
+
 export type Document = {
   entry: { ecuname: string; group: string; address: string; protocol: Card["bus"]; projects: string[]; autoidents: Ident[] };
   definition: {

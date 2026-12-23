@@ -70,7 +70,7 @@ the cable, and can't reach an ECU through it:
   - CAN lines beyond the primary and second STN bus
   - ISO 9141 targets now use the diagnostic address for 5-baud initialization and a `21 80` identification read without a session start. Other identification formats and alternate scan wake-up addresses are still missing.
 - **Adapter commands:** unchecked manual commands remain intentionally excluded.
-- **Simulation mode:** Demo reads custom request/reply pairs for identification and live values. It uses synthetic data instead of bundling vehicle records from ddt4all.
+- **Simulation mode:** Demo reads custom request/reply pairs for identification and live values. A manual definition without an identity can supply values without inventing an identity. Demo uses synthetic data instead of bundling vehicle records from ddt4all.
 
 ## App omissions
 
@@ -158,7 +158,7 @@ The fixed layout offers the original screen, label and field colours. Live refre
 - **Manual commands:** an open ECU's *Command* tab, in Expert mode only, sends a request typed in hex (ddt4all's "Manual command"). It goes through the session like a screen's request:
   - It is sent in the ECU's session; a typed session start becomes that session, which replaces ddt4all's session selector.
   - Anything but a read or a session start asks for confirmation, showing the bytes.
-  - Programming sessions (`10 02`, `10 85`) and data transfers (`34` to `37`) are refused: diagally doesn't reprogram ECUs.
+  - Programming sessions (`10 02`, `10 82`, `10 85`) and transfers (`34` to `37`) are refused, including in session templates and screen actions. Fault clearing requires Expert mode. KWP fault reads (`18`) work outside Expert mode.
 - **Text values:** control characters in text values show as `·`.
 - **Screens:** shown as a list by default, with ddt4all's fixed layout one click away. In the list, each value has its write box and Send button on its own row. The layout is scaled to fit the window.
 - **Empty notices:** a button's empty notices are skipped, as ddt4all does for DDT2000 XML screens. Most notices in real layouts are empty.
@@ -180,10 +180,10 @@ The fixed layout offers the original screen, label and field colours. Live refre
 
 - Open a directory containing `json/*.json.targets` or the JSON files directly. Each target list refers to its sibling definition and optional layout. One definition must use a single protocol and address. The legacy `diagnotic_version` spelling is accepted.
 - DDT2000 import converts vehicle names, CAN addressing overrides, 29-bit preferences and Ethernet identifiers from `vehicles/projects.xml`. The selected project's routes take precedence during CAN scans. Reverse lookup lists every matching address for a request or reply ID.
-- The definition editor creates and edits copies, adds identities and read fields, previews display positions and exposes the complete JSON for advanced changes. Export creates new sibling files. Build ecu.zip converts the loaded database, including layouts and nested GIF graphics. A source file is never replaced. See [database tools](database-tools.md).
+- The definition editor creates and edits copies, adds identities and read fields, arranges labels, displays, inputs and buttons by dragging or keyboard, and exposes the complete JSON for advanced changes. Export creates new sibling files. Build ecu.zip converts the loaded database, including layouts and nested GIF graphics. A source file is never replaced. See [database tools](database-tools.md).
 - The editor preserves request `deny_sds`, item `ref`, `kw1`/`kw2`, `dtctype`/`devicedata`, `byte`/`binary` and descriptions. The reader honours `minbytes`. The remaining metadata is editable but does not change session selection, adapter initialization or display formats.
 - Count-based fault reads with a `MoreDTC` input fetch missing records using a byte set to FF. Missing or repeated pages and incomplete results after 50 continuations fail explicitly. No pagination is inferred for UDS service 19.
-- Still missing are drag-and-drop editing for all layout objects and import of multiple addresses in one user definition.
+- A user definition with multiple target addresses needs separate copies for each address.
 
 ## Generic CAN diagnostics and dashboards
 
