@@ -189,6 +189,7 @@
     <label class="field">{s.connect.gateway}
       <input bind:value={manual} disabled={busy} spellcheck="false" placeholder={s.connect.gatewayHint} />
     </label>
+    <label class="row"><input type="checkbox" bind:checked={profile.tls} disabled={busy} />{s.connect.secure}</label>
     <button type="button" disabled={busy || !target} onclick={inspect}>{s.connect.inspect}</button>
     {#if status}
       <p role="status">{status.sockets ? s.connect.capacity(...status.sockets) : ""}

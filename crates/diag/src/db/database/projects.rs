@@ -1,0 +1,201 @@
+//! DDT2000 vehicle names and per-project CAN routing.
+use super::*;
+use crate::db::Addressing;
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+pub struct Project {
+    pub name: String,
+    pub routes: BTreeMap<String, (String, String)>,
+    pub ethernet: BTreeMap<String, u16>,
+}
+
+type Routes = BTreeMap<(String, bool), (String, String)>;
+
+fn addresses<R: Read + Seek>(files: &mut Files<R>, name: &str) -> Result<Routes, DbError> {
+    let mut routes = Routes::new();
+    let Some(bytes) = files.read(name)? else {
+        return Ok(routes);
+    };
+    let text = xml::decode(&bytes);
+    let doc = roxmltree::Document::parse(&text).map_err(|source| DbError::Xml {
+        file: name.into(),
+        source,
+    })?;
+    for function in doc.descendants().filter(|n| n.has_tag_name("Function")) {
+        let Ok(key) = function
+            .attribute("Address")
+            .unwrap_or_default()
+            .parse::<u8>()
+        else {
+            continue;
+        };
+        for node in function.descendants().filter(|n| n.has_tag_name("Address")) {
+            let extended = node.attribute("Extended") == Some("1");
+            let id = |attr| {
+                let raw = node.attribute(attr)?.trim();
+                let raw = if raw == "27C4A31" { "18DAE5F1" } else { raw };
+                let n = u32::from_str_radix(raw, 16).ok()?;
+                match (extended, n) {
+                    (true, 1..=0x1fff_ffff) => Some(format!("{n:08X}")),
+                    (false, 1..=0x7ff) => Some(format!("{n:03X}")),
+                    _ => None,
+                }
+            };
+            if let (Some(tx), Some(rx)) = (id("Xid"), id("Rid")) {
+                routes.insert((format!("{key:02X}"), extended), (tx, rx));
+            }
+        }
+    }
+    Ok(routes)
+}
+
+pub(super) fn load<R: Read + Seek>(
+    files: &mut Files<R>,
+) -> Result<BTreeMap<String, Project>, DbError> {
+    let mut out = BTreeMap::new();
+    if let Some(bytes) = files.read("vehicles/projects.json")? {
+        return serde_json::from_slice(&bytes).map_err(|source| DbError::Json {
+            file: "vehicles/projects.json".into(),
+            source,
+        });
+    }
+    let Some(bytes) = files.read("vehicles/projects.xml")? else {
+        return Ok(out);
+    };
+    let text = xml::decode(&bytes);
+    let doc = roxmltree::Document::parse(&text).map_err(|source| DbError::Xml {
+        file: "vehicles/projects.xml".into(),
+        source,
+    })?;
+    let generic = addresses(files, "vehicles/GenericAddressing.xml")?;
+    let mut cache = BTreeMap::new();
+    for make in doc.descendants().filter(|n| n.has_tag_name("Manufacturer")) {
+        let brand = make
+            .children()
+            .find(|n| n.has_tag_name("name"))
+            .and_then(|n| n.text())
+            .unwrap_or_default();
+        for car in make.children().filter(|n| n.has_tag_name("project")) {
+            let Some(code) = car.attribute("code") else {
+                continue;
+            };
+            let mut project = Project {
+                name: format!("{} {}", brand, car.attribute("name").unwrap_or(code))
+                    .trim()
+                    .into(),
+                ..Default::default()
+            };
+            let mut routes = generic.clone();
+            if let Some(path) = car
+                .children()
+                .find(|n| n.has_tag_name("addressing"))
+                .and_then(|n| n.text())
+            {
+                let file = format!("vehicles/{}", path.trim().replace('\\', "/"));
+                if authoring::relative(&file) && file.ends_with(".xml") {
+                    if !cache.contains_key(&file) {
+                        cache.insert(file.clone(), addresses(files, &file)?);
+                    }
+                    routes.extend(cache[&file].clone());
+                }
+            }
+            let mut present = BTreeMap::new();
+            for kind in ["diagoncanfd", "diagoncan", "doip"] {
+                for proto in car.descendants().filter(|n| {
+                    n.has_tag_name("Protocol")
+                        && n.attribute("Name")
+                            .is_some_and(|s| s.eq_ignore_ascii_case(kind))
+                }) {
+                    for f in proto.children().filter(|n| n.has_tag_name("Fct")) {
+                        let Ok(id) =
+                            u16::from_str_radix(f.attribute("Value").unwrap_or_default(), 16)
+                        else {
+                            continue;
+                        };
+                        if kind == "doip" {
+                            if let Some(name) = f.attribute("Name") {
+                                project.ethernet.insert(name.into(), id);
+                            }
+                            continue;
+                        }
+                        let mut flags = f
+                            .children()
+                            .filter(|n| {
+                                n.has_tag_name("Address") && n.attribute("Present") == Some("1")
+                            })
+                            .peekable();
+                        if flags.peek().is_some() {
+                            present.insert(
+                                format!("{id:02X}"),
+                                flags.all(|n| n.attribute("Extended") == Some("1")),
+                            );
+                        }
+                    }
+                }
+            }
+            for ((addr, ext), pair) in routes {
+                if !ext || present.get(&addr) == Some(&true) || !project.routes.contains_key(&addr)
+                {
+                    project.routes.insert(addr, pair);
+                }
+            }
+            out.insert(code.to_uppercase(), project);
+        }
+    }
+    Ok(out)
+}
+
+impl<R> Database<R> {
+    pub fn scan_ids(&self, project: Option<&str>, address: &str) -> Option<(&str, &str)> {
+        if let Some((tx, rx)) = project
+            .and_then(|p| self.projects.get(&p.to_ascii_uppercase()))
+            .and_then(|p| p.routes.get(&address.to_ascii_uppercase()))
+        {
+            return Some((tx, rx));
+        }
+        Addressing::builtin().scan_ids(project, address)
+    }
+
+    /// Report every candidate rather than automatically choosing an ambiguous ID.
+    pub fn addresses_for_id(&self, project: Option<&str>, id: &str) -> Vec<String> {
+        let id = id.trim();
+        if !matches!(id.len(), 3 | 8) || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return vec![];
+        }
+        (1..=254)
+            .map(|n| format!("{n:02X}"))
+            .filter(|addr| {
+                let matches = |(tx, rx): (&str, &str)| {
+                    tx.eq_ignore_ascii_case(id) || rx.eq_ignore_ascii_case(id)
+                };
+                if project.is_some() {
+                    return self.scan_ids(project, addr).is_some_and(matches);
+                }
+                Addressing::builtin()
+                    .can_ids(addr, id.len() == 8)
+                    .is_some_and(matches)
+                    || self
+                        .projects
+                        .values()
+                        .any(|p| p.routes.get(addr).is_some_and(|(tx, rx)| matches((tx, rx))))
+            })
+            .collect()
+    }
+}
+
+#[test]
+fn selects_vehicle_routes_and_preserves_ambiguous_reverse_matches() {
+    let mut files=Files::<std::io::Cursor<Vec<u8>>>::Zip(ZipArchive::new(super::tests::zip(&[
+        ("vehicles/projects.xml",r#"<Vehicles><Manufacturer><name>Test</name><project code="t1" name="Small"><addressing>can/map.xml</addressing><ProtocolList><Protocol Name="DiagOnCAN"><Fct Value="26"><Address Extended="1" Present="1"/></Fct></Protocol></ProtocolList></project></Manufacturer></Vehicles>"#),
+        ("vehicles/can/map.xml",r#"<Root><Function Address="38"><Address Xid="709" Rid="719" Extended="0"/><Address Xid="18DA01F1" Rid="18DAF101" Extended="1"/></Function><Function Address="39"><Address Xid="18DA01F1" Rid="18DAF101" Extended="1"/></Function></Root>"#),
+    ])).unwrap());
+    let mut db = Database::empty();
+    db.projects = load(&mut files).unwrap();
+    assert_eq!(db.projects["T1"].name, "Test Small");
+    assert_eq!(
+        db.scan_ids(Some("t1"), "26"),
+        Some(("18DA01F1", "18DAF101"))
+    );
+    let found = db.addresses_for_id(Some("T1"), "18daf101");
+    assert!(found.contains(&"26".into()) && found.contains(&"27".into()));
+}

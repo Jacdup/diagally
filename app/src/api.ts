@@ -3,7 +3,7 @@ import { operations } from "./operations";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
-export type Profile = { ethernet: boolean; speed: number; rts_cts: boolean; second: boolean; timeout_ms: number };
+export type Profile = { ethernet: boolean; tls?: boolean; speed: number; rts_cts: boolean; second: boolean; timeout_ms: number };
 export type GatewayStatus = { node: number | null; sockets: [number, number] | null; power: number | null; max_bytes: number | null };
 export type Activity = { exchanges: [string, string][] } & Record<"frames" | "buffer_full" | "unknown" | "no_data" | "timeouts" | "receive" | "can", number>;
 export type Settings = { adapter: string; database: string; vehicle: string; profiles: Record<string, Profile> };
@@ -30,7 +30,7 @@ export type Definition = {
 export type Card = {
   address: string;
   /** Some addresses answer on both CAN and K-line. "DoIP": on the car's Ethernet. */
-  bus: "CAN" | "KWP2000" | "DoIP";
+  bus: "CAN" | "KWP2000" | "ISO8" | "DoIP";
   name: string;
   group: string;
   /** "tested": the ECU answers every read of a definition found by testing. */
@@ -283,9 +283,17 @@ export const api = {
     operations.run(() => invoke<string>("connect", { adapter, canRate, profile })),
   gatewayStatus: (address: string, timeoutMs: number) => invoke<GatewayStatus>("gateway_status", { address, timeoutMs }),
   adapterActivity: () => invoke<Activity | null>("adapter_activity"),
+  writeTemplates: () => invoke<Record<string,string[]>>("write_templates"),
+  previewWrite: (name: string, inputs: Record<string,string>) => invoke<string>("preview_write", { name, inputs }),
   adapterQuery: (line: string) => invoke<string>("adapter_query", { line }),
   /** Opens the ECU database ECU Edit needs, forgetting the last scan. */
   openDatabase: (database: string) => invoke<Vehicles>("open_database", { database }),
+  document: (href: string) => invoke<import("./authoring").Document>("document", { href }),
+  identify: (address: string, bus: Card["bus"], ident: Ident) =>
+    invoke<[string, boolean] | null>("identify", { address, bus, ident }),
+  addresses: (id: string, project: string) => invoke<string[]>("reverse_address", { id, project }),
+  exportDefinition: (doc: import("./authoring").Document) => invoke<boolean>("export_definition", { doc }),
+  buildDatabase: () => invoke<boolean>("build_database"),
   disconnect: () => invoke<void>("disconnect"),
   scan: (vehicle: string, request: number) => invoke<Card[]>("scan", { vehicle, request }),
   onInventoryInvalidated: (handle: () => void) => listen("inventory-invalidated", handle),

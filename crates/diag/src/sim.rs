@@ -99,6 +99,12 @@ impl<R: Read + Seek> Simulator<R> {
 
     fn reply(&mut self, target: &Target, payload: &[u8]) -> Option<Vec<u8>> {
         let href = self.href(target)?;
+        if let Some(value) = self
+            .definition(&href)
+            .and_then(|file| file.simulation.get(&hex::upper(payload)))
+        {
+            return hex::parse(value).filter(|bytes| !bytes.is_empty());
+        }
         let ident = self.db.ecus[&href].autoidents[0].clone();
         Some(match payload {
             [0x10, session, ..] => vec![0x50, *session],
@@ -150,8 +156,12 @@ impl<R: Read + Seek> Adapter for Simulator<R> {
         Ok(())
     }
 
-    fn connect_kline(&mut self, address: &str, _: KLineInit) -> Result<(), elm::Error> {
-        self.target = Some((Protocol::Kwp2000, address.to_ascii_uppercase()));
+    fn connect_kline(&mut self, address: &str, init: KLineInit) -> Result<(), elm::Error> {
+        let protocol = match init {
+            KLineInit::Iso9141 | KLineInit::Iso9141At(_) => Protocol::Iso8,
+            _ => Protocol::Kwp2000,
+        };
+        self.target = Some((protocol, address.to_ascii_uppercase()));
         Ok(())
     }
 
@@ -231,12 +241,12 @@ fn identifiable_on(ecu: &EcuEntry) -> Option<Protocol> {
     match ecu.protocol {
         // UDS identification, which holds any identity.
         Protocol::Can | Protocol::Doip => Some(ecu.protocol),
-        Protocol::Kwp2000 => {
+        Protocol::Kwp2000 | Protocol::Iso8 => {
             let two_bytes = |text: &str| text.len() == 4 && hex::parse(text).is_some();
             let fits = ident.supplier_code.len() <= 4
                 && two_bytes(&ident.soft_version)
                 && two_bytes(&ident.version);
-            fits.then_some(Protocol::Kwp2000)
+            fits.then_some(ecu.protocol)
         }
         _ => None,
     }
@@ -516,6 +526,25 @@ mod tests {
             .open(EcuFile::from_json(UCH.as_bytes()).unwrap())
             .unwrap();
         session
+    }
+
+    #[test]
+    fn replays_canned_identification_and_screen_responses_only_on_the_selected_ecu() {
+        let file = UCH.replacen(
+            '{',
+            r#"{"simulation":{"22F1A0":"62 F1 A0 03","2101":"61 01 04","2102":""},"#,
+            1,
+        );
+        let mut adapter = Simulator::new(zip(&[("db.json", INDEX), ("UCH.json", &file)]));
+        adapter.connect_can("26", "745", "765", None).unwrap();
+        assert_eq!(
+            adapter.request(&[0x22, 0xf1, 0xa0]).unwrap(),
+            [0x62, 0xf1, 0xa0, 3]
+        );
+        assert_eq!(adapter.request(&[0x21, 1]).unwrap(), [0x61, 1, 4]);
+        assert!(adapter.request(&[0x21, 2]).is_err());
+        adapter.connect_can("FF", "700", "710", None).unwrap();
+        assert!(adapter.request(&[0x21, 1]).is_err());
     }
 
     #[test]

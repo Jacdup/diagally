@@ -14,8 +14,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::db::{
-    Addressing, AutoIdent, Button, Database, EcuEntry, EcuFile, EncodeError, Fault, Match, Obd,
-    Protocol, Request, Screen,
+    AutoIdent, Button, Database, EcuEntry, EcuFile, EncodeError, Fault, Match, Obd, Protocol,
+    Request, Screen,
 };
 use crate::elm::{self, CanBitRate, Elm, KLineInit};
 use crate::hex;
@@ -589,13 +589,15 @@ impl<A: Adapter> Session<A> {
         for (done, (bus, address)) in targets.iter().enumerate() {
             let identified = match bus {
                 Protocol::Can => self
-                    .identify_on_can(address, project)?
+                    .identify_on_can(db, address, project)?
                     .map(|(ident, route)| (ident, Some(route))),
                 Protocol::Doip => {
                     let connected = self.adapter.connect_doip(address);
                     self.identify(connected)?.map(|ident| (ident, None))
                 }
-                _ => self.identify_on_kline(address)?.map(|ident| (ident, None)),
+                _ => self
+                    .identify_on_kline(address, *bus)?
+                    .map(|ident| (ident, None)),
             };
             let ecu = identified.map(|(ident, can_route)| Found {
                 can_route,
@@ -767,13 +769,13 @@ impl<A: Adapter> Session<A> {
         Ok(true)
     }
 
-    fn identify_on_can(
+    fn identify_on_can<R>(
         &mut self,
+        db: &Database<R>,
         address: &str,
         project: Option<&str>,
     ) -> Result<Option<(AutoIdent, CanRoute)>, Error> {
-        let addressing = Addressing::builtin();
-        let Some((tx, rx)) = addressing.scan_ids(project, address) else {
+        let Some((tx, rx)) = db.scan_ids(project, address) else {
             return Ok(None);
         };
         let connected = self.adapter.connect_can(address, tx, rx, None);
@@ -852,16 +854,27 @@ impl<A: Adapter> Session<A> {
     }
 
     /// 5-baud init, then the KWP2000 identification record (ddt4all `scan_kwp`).
-    fn identify_on_kline(&mut self, address: &str) -> Result<Option<AutoIdent>, Error> {
-        match self.adapter.connect_kline(address, KLineInit::Slow) {
+    fn identify_on_kline(
+        &mut self,
+        address: &str,
+        bus: Protocol,
+    ) -> Result<Option<AutoIdent>, Error> {
+        let init = if bus == Protocol::Iso8 {
+            KLineInit::Iso9141
+        } else {
+            KLineInit::Slow
+        };
+        match self.adapter.connect_kline(address, init) {
             Err(e) if e.requires_reconnect() => {
                 return Err(Error::Adapter(e));
             }
             Err(_) => return Ok(None),
             Ok(()) => {}
         }
-        // Like ddt4all, asks for the record whatever the session reply.
-        self.opens_session(&AFTER_SALES)?;
+        self.adapter.mark_target("SCAN", address);
+        if has_sessions(bus) {
+            self.opens_session(&AFTER_SALES)?;
+        }
         Ok(self.probe(&[0x21, 0x80])?.as_deref().and_then(kwp_ident))
     }
 
@@ -1112,9 +1125,47 @@ impl<A: Adapter> Session<A> {
         let request = file
             .fault_read_request()
             .ok_or_else(|| Error::Missing("request to read faults".into()))?;
-        let (name, bytes) = (request.name.clone(), file.build_request(request, &[])?);
+        let (name, mut bytes) = (request.name.clone(), file.build_request(request, &[])?);
+        let more = request.inputs.get("MoreDTC").map(|item| item.first_byte);
+        let record_len = request.shift_bytes_count;
         self.enter_session(Some(&AFTER_SALES))?;
-        let reply = self.send_for_faults(&bytes)?;
+        let mut reply = self.send_for_faults(&bytes)?;
+        // Only the count-based read has a two-byte page header. Never
+        // overwrite a service byte or infer a continuation for UDS 19 02.
+        if let (Some(position), [0x17 | 0x18, ..], [service, count, ..]) =
+            (more, bytes.as_slice(), reply.as_slice())
+        {
+            let service = *service;
+            let needed = usize::from(*count)
+                .checked_mul(record_len)
+                .and_then(|len| len.checked_add(2))
+                .ok_or(Error::Undecodable)?;
+            if reply.len() < needed {
+                if position < 2 || record_len == 0 {
+                    return Err(Error::Undecodable);
+                }
+                *bytes.get_mut(position - 1).ok_or(Error::Undecodable)? = 0xff;
+                let mut seen = BTreeSet::from([reply[2..].to_vec()]);
+                for _ in 0..50 {
+                    let page = self.send_for_faults(&bytes)?;
+                    let records = page.get(2..).ok_or(Error::Undecodable)?;
+                    if page[0] != service
+                        || records.is_empty()
+                        || records.len() % record_len != 0
+                        || !seen.insert(records.to_vec())
+                    {
+                        return Err(Error::Undecodable);
+                    }
+                    reply.extend_from_slice(records);
+                    if reply.len() >= needed {
+                        break;
+                    }
+                }
+                if reply.len() != needed {
+                    return Err(Error::Undecodable);
+                }
+            }
+        }
         let file = &self.open_ecu()?.file;
         let request = file.request(&name).expect("still there");
         file.decode_faults(request, &reply)
@@ -1365,8 +1416,10 @@ fn scan_targets<R>(db: &Database<R>, project: Option<&str>) -> Vec<(Protocol, St
     };
     all.into_iter()
         .filter(|(bus, address)| {
-            matches!(bus, Protocol::Can | Protocol::Kwp2000 | Protocol::Doip)
-                && !matches!(*address, "00" | "FF")
+            matches!(
+                bus,
+                Protocol::Can | Protocol::Kwp2000 | Protocol::Iso8 | Protocol::Doip
+            ) && !matches!(*address, "00" | "FF")
         })
         .map(|(bus, address)| (bus, address.to_owned()))
         .collect()

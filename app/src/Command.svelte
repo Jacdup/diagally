@@ -11,6 +11,21 @@
 
   let typed = $state("");
   let query = $state("");
+  const templates = api.writeTemplates();
+  let template = $state("");
+  let inputs = $state<Record<string, string>>({});
+
+  async function preview(event: SubmitEvent) {
+    event.preventDefault();
+    busy = true;
+    try {
+      typed = await api.previewWrite(template, $state.snapshot(inputs));
+      invalid = false;
+    } catch {
+      typed = "";
+      report(s.command.badValues);
+    } finally { busy = false; }
+  }
   let activity = $state<Activity | null>();
   const counters = Object.keys(s.command.counts) as (keyof typeof s.command.counts)[];
 
@@ -58,6 +73,24 @@
 </script>
 
 <section class="command">
+  {#await templates then writes}
+    {#if Object.keys(writes).length}
+      <details>
+        <summary>{s.command.templates}</summary>
+        <form class="field" onsubmit={preview}>
+          <select required bind:value={template} aria-label={s.command.choose} disabled={busy}
+            onchange={() => { inputs = {}; typed = ""; }}>
+            <option value="">{s.command.choose}</option>
+            {#each Object.keys(writes) as name}<option>{name}</option>{/each}
+          </select>
+          {#each writes[template] ?? [] as field (field)}
+            <label>{field}<input required disabled={busy} bind:value={inputs[field]} oninput={() => typed = ""} /></label>
+          {/each}
+          <button disabled={busy || !template}>{s.command.preview}</button>
+        </form>
+      </details>
+    {/if}
+  {:catch}<p class="problem">{s.command.unavailable}</p>{/await}
   <form class="field" onsubmit={send}>
     <label for="request">{s.command.request}</label>
     <div class="row">

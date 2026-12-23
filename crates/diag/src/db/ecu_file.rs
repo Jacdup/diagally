@@ -76,6 +76,10 @@ pub struct Device {
 #[derive(Debug, Clone, Deserialize)]
 pub struct Request {
     pub name: String,
+    #[serde(default, rename = "minbytes")]
+    pub min_bytes: usize,
+    #[serde(default)]
+    pub deny_sds: Vec<String>,
     /// Bytes to send, in hex, with placeholder bytes where inputs go.
     #[serde(default, rename = "sentbytes")]
     pub sent_bytes: String,
@@ -102,6 +106,9 @@ pub struct EcuFile {
     pub obd: Obd,
     #[serde(default)]
     pub endian: Endian,
+    /// Optional exact request/reply pairs for Demo. Never consulted on a real connection.
+    #[serde(default)]
+    pub simulation: BTreeMap<String, String>,
     pub devices: Vec<Device>,
     pub requests: Vec<Request>,
     pub data: BTreeMap<String, EcuData>,
@@ -118,6 +125,40 @@ impl EcuFile {
             let name = name.to_lowercase();
             self.requests.iter().find(|r| r.name.to_lowercase() == name)
         })
+    }
+
+    /// Preview a complete manual write. Reject missing inputs and mappings
+    /// that would overwrite the service or identifier.
+    pub fn prepare_write(
+        &self,
+        name: &str,
+        inputs: &BTreeMap<String, String>,
+    ) -> Result<Vec<u8>, EncodeError> {
+        let invalid = || EncodeError::InvalidRequest(name.into());
+        let request = self.request(name).ok_or_else(invalid)?;
+        let template = hex::parse(&request.sent_bytes).ok_or_else(invalid)?;
+        let header = match template.first() {
+            Some(0x2e) => 3,
+            Some(0x3b) => 2,
+            _ => return Err(invalid()),
+        };
+        if template.len() <= header
+            || inputs.len() != request.inputs.len()
+            || request.inputs.iter().any(|(key, item)| {
+                item.first_byte <= header || inputs.get(key).is_none_or(|v| v.trim().is_empty())
+            })
+        {
+            return Err(invalid());
+        }
+        let pairs = inputs
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect::<Vec<_>>();
+        let bytes = self.build_request(request, &pairs)?;
+        if template[..header] != bytes[..header] {
+            return Err(invalid());
+        }
+        Ok(bytes)
     }
 
     /// The bytes to send for `request`, with each `(data name, value)` input written in.
@@ -156,6 +197,7 @@ impl EcuFile {
             })
             .max()
             .unwrap_or(0)
+            .max(request.min_bytes.min(65535))
     }
 
     /// Each output's display value: `None` where the response is too short or the
@@ -169,7 +211,10 @@ impl EcuFile {
             .outputs
             .iter()
             .map(|(name, item)| {
-                let data = self.data.get(name);
+                let data = self
+                    .data
+                    .get(name)
+                    .filter(|_| response.len() >= request.min_bytes);
                 let value = data.and_then(|data| data.display(response, item, self.endian));
                 (name.clone(), value)
             })
@@ -267,6 +312,29 @@ mod tests {
 
         let short = ecu.decode_response(ecu.request("ReadSpeed").unwrap(), &[0x61, 0x01]);
         assert_eq!(short["Speed"], None);
+    }
+
+    #[test]
+    fn manual_writes_require_complete_fields_and_preserve_the_identifier() {
+        let file = EcuFile::from_json(br#"{"devices":[],"requests":[
+            {"name":"fixed","sentbytes":"3B0102"},
+            {"name":"both","sentbytes":"2E12340000","sendbyte_dataitems":{"a":{"firstbyte":4},"b":{"firstbyte":5}}},
+            {"name":"bad","sentbytes":"2E123400","sendbyte_dataitems":{"a":{"firstbyte":1}}},
+            {"name":"read","sentbytes":"2101","minbytes":4,"receivebyte_dataitems":{"a":{"firstbyte":3}}}],
+            "data":{"a":{},"b":{}}}"#).unwrap();
+        let mut inputs = BTreeMap::new();
+        assert_eq!(file.prepare_write("fixed", &inputs).unwrap(), [0x3b, 1, 2]);
+        inputs.insert("a".into(), "11".into());
+        assert!(file.prepare_write("bad", &inputs).is_err());
+        assert!(file.prepare_write("both", &inputs).is_err());
+        inputs.insert("b".into(), "22".into());
+        assert_eq!(
+            file.prepare_write("both", &inputs).unwrap(),
+            [0x2e, 0x12, 0x34, 0x11, 0x22]
+        );
+        let read = file.request("read").unwrap();
+        assert_eq!(file.response_len(read), 4);
+        assert!(file.decode_response(read, &[0x61, 1, 5])["a"].is_none());
     }
 
     #[test]

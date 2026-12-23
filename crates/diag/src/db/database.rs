@@ -19,6 +19,10 @@ use zip::ZipArchive;
 use zip::result::ZipError;
 
 use super::xml;
+mod authoring;
+mod projects;
+pub use authoring::Document;
+pub use projects::Project;
 
 /// Where DDT2000's data keeps one XML file per ECU.
 const DDT2000_ECUS: &str = "ecus/";
@@ -28,7 +32,7 @@ const DDT2000_LIST: &str = "eculist.xml";
 use super::{EcuFile, Layout, Protocol};
 
 /// One ECU definition in the index.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct EcuEntry {
     #[serde(rename = "ecuname")]
     pub name: String,
@@ -54,6 +58,7 @@ impl EcuEntry {
 /// What an ECU reports about itself, used to pick its definition.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct AutoIdent {
+    #[serde(alias = "diagnotic_version")]
     pub diagnostic_version: String,
     pub supplier_code: String,
     pub soft_version: String,
@@ -194,6 +199,7 @@ impl From<ZipError> for DbError {
 
 pub struct Database<R = BufReader<File>> {
     files: Files<R>,
+    pub projects: BTreeMap<String, Project>,
     /// DDT2000's XML rather than ddt4all's JSON.
     ddt2000: bool,
     /// Index entries by href: the archive path of the ECU's definition, or for
@@ -224,6 +230,7 @@ impl Database {
     pub fn empty() -> Self {
         Self {
             files: Files::None,
+            projects: BTreeMap::new(),
             ddt2000: false,
             ecus: BTreeMap::new(),
         }
@@ -236,6 +243,7 @@ impl<R: Read + Seek> Database<R> {
     }
 
     fn from_files(mut files: Files<R>) -> Result<Self, DbError> {
+        let projects = projects::load(&mut files)?;
         if let Some(index) = files.read("db.json")? {
             let ecus = serde_json::from_slice(&index).map_err(|source| DbError::Json {
                 file: "db.json".into(),
@@ -243,23 +251,27 @@ impl<R: Read + Seek> Database<R> {
             })?;
             return Ok(Self {
                 files,
+                projects,
                 ddt2000: false,
                 ecus,
             });
         }
-        let ecus = ddt2000_index(&mut files)?;
+        let mut ecus = ddt2000_index(&mut files)?;
+        let ddt2000 = !ecus.is_empty();
+        authoring::add_targets(&mut files, &mut ecus)?;
         if ecus.is_empty() {
             return Err(DbError::Unrecognised);
         }
         Ok(Self {
             files,
-            ddt2000: true,
+            projects,
+            ddt2000,
             ecus,
         })
     }
 
     pub fn ecu_file(&mut self, href: &str) -> Result<EcuFile, DbError> {
-        if self.ddt2000 {
+        if self.ddt2000 && href.to_ascii_lowercase().ends_with(".xml") {
             let (file, text) = self.ddt2000_file(href)?;
             let json = xml::ecu(&text).map_err(|source| DbError::Xml {
                 file: file.clone(),
@@ -279,7 +291,7 @@ impl<R: Read + Seek> Database<R> {
 
     /// The ECU's screens, if it has any.
     pub fn layout(&mut self, href: &str) -> Result<Option<Layout>, DbError> {
-        if self.ddt2000 {
+        if self.ddt2000 && href.to_ascii_lowercase().ends_with(".xml") {
             let (file, text) = self.ddt2000_file(href)?;
             let json = xml::layout(&text).map_err(|source| DbError::Xml {
                 file: file.clone(),
@@ -421,7 +433,8 @@ impl<R> Database<R> {
         known()
             .filter(|&(_, ecu, known)| {
                 let on_bus = match ecu.protocol {
-                    Protocol::Kwp2000 | Protocol::Iso8 => bus == Protocol::Kwp2000,
+                    Protocol::Kwp2000 => bus == Protocol::Kwp2000,
+                    Protocol::Iso8 => matches!(bus, Protocol::Iso8 | Protocol::Kwp2000),
                     Protocol::Other => bus == Protocol::Can,
                     Protocol::Can | Protocol::Doip => matches!(bus, Protocol::Can | Protocol::Doip),
                 };
@@ -463,6 +476,7 @@ impl<R: Read + Seek> Files<R> {
                 Err(ZipError::FileNotFound) => Ok(None),
                 Err(e) => Err(e.into()),
             },
+            Self::Folder(_) if !authoring::relative(name) => Err(DbError::Unrecognised),
             Self::Folder(root) => match File::open(root.join(name)) {
                 Ok(file) => Ok(Some(Box::new(BufReader::new(file)))),
                 Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -535,7 +549,7 @@ mod tests {
             "projects": [], "autoidents": []}
     }"#;
 
-    fn zip(files: &[(&str, &str)]) -> Cursor<Vec<u8>> {
+    pub(super) fn zip(files: &[(&str, &str)]) -> Cursor<Vec<u8>> {
         let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
         for (name, content) in files {
             writer

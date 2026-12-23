@@ -65,16 +65,16 @@ the cable, and can't reach an ECU through it:
 
 ## Adapter omissions
 
-- DSR/DTR handshaking, adapter-specific presets including ELS27 V5, the custom USB-CAN and J2534 backends, and DoIP TLS.
+- DSR/DTR handshaking, adapter-specific presets including ELS27 V5, the custom USB-CAN and J2534 backends.
 - The per-screen CAN switch. Select the line before connecting so a saved session cannot continue on another bus.
 
 ## Session omissions (scanning, screens, faults)
 
 - **Scanning:**
   - CAN lines beyond the primary and second STN bus
-  - ISO 9141 addresses, which ddt4all doesn't scan either
+  - ISO 9141 targets now use the diagnostic address for 5-baud initialization and a `21 80` identification read without a session start. Other identification formats and alternate scan wake-up addresses are still missing.
 - **Adapter commands:** unchecked manual commands remain intentionally excluded.
-- **Simulation mode:** ddt4all's canned replies (`param_widget.py`, `ecu_scanner.py`).
+- **Simulation mode:** Demo reads custom request/reply pairs for identification and live values. It uses synthetic data instead of bundling vehicle records from ddt4all.
 
 ## App omissions
 
@@ -104,7 +104,7 @@ The fixed layout offers the original screen, label and field colours. Live refre
 - **Reply cache** Every request reaches the ECU. Plugin actions check the reply service and echoed identifier before reporting success.
 
 **Ethernet (DoIP)** (`doip.rs`; ddt4all's `core/doip` is marked experimental and off by default)
-- **Finding cars:** a vehicle identification request goes to the network the system prefers for broadcasts and to link-local ones (a cable straight to the car). ddt4all asks one address it is given (192.168.0.12 by default). An address ending in `:13400`, typed as a WiFi adapter's, connects to a gateway too.
+- **Finding cars:** identification broadcasts cover the preferred network and link-local interfaces. Enter a host and optional port to override discovery. TLS verifies the supplied hostname using the system trust store and never retries in plain text. Discovery and optional gateway status checks use UDP.
 - **ECU addresses:** CAN ECUs are reached through the gateway at logical address 0x1000 + their address, and Ethernet ECUs at their address, as DDT2000's vehicle list (`vehicles/projects.xml`) gives them for every car with a DoIP gateway. ddt4all sends a CAN ECU's requests to the Ethernet ECU it reached last.
 - **Scanning:** a DoIP car's CAN ECUs are scanned through the gateway along with its Ethernet ECUs. ddt4all scans the Ethernet ones only.
 - **Database:** definitions without a protocol are Ethernet ECUs: ddt4all's converter writes no protocol for them, and ddt4all can't open them.
@@ -158,7 +158,7 @@ The fixed layout offers the original screen, label and field colours. Live refre
 - **Recording:** a Live screen's *Record* button records each reading to a CSV file the user names, in ddt4all's format (`prepare_recording`, `export_record`): `;`-separated, a `Time (ms)` column, then `<data>(<unit>)` per value the screen reads. Rows are written as they come, where ddt4all keeps them in memory until exported. A value with no reading is `N/A` in its own column (ddt4all leaves it out, shifting the row), and fields holding `;`, a quote or a line break are quoted. Leaving the screen ends the recording.
 - **Reconnecting:** when the adapter's connection fails (unplugged, say), the app opens it again and reconnects to the open ECU. Reads are retried at once; writes, routines and clears are left for the user to send again. ddt4all reconnects too (`reconnect_elm`).
 - **Button notices:** a button's notices can be cancelled. ddt4all only shows them.
-- **Values on no screen:** the Live tab's search also finds the values the database's screens leave out, up to 200 per category. Those the ECU can read back get a write box if one request writes just that value. ddt4all lists every request in its "Manual request" window instead. Left out here: writes of several values at once, which would send zeros for boxes left empty, and writes of a fixed value. Output controls (`2F`, `30`) are found as "Control: …", each with a button that returns control to the ECU (the identifier, then `00`), added where the definition has none.
+- **Values on no screen:** Live search lists values missing from the original screens and offers single-field writes with readback. The Expert Command tab also prepares fixed and multi-field writes from the definition. All declared inputs are required. The bytes are previewed before the usual confirmation. Controls (`2F`, `30`) still include a button to return control.
 - **Manual commands:** an open ECU's *Command* tab, in Expert mode only, sends a request typed in hex (ddt4all's "Manual command"). It goes through the session like a screen's request:
   - It is sent in the ECU's session; a typed session start becomes that session, which replaces ddt4all's session selector.
   - Anything but a read or a session start asks for confirmation, showing the bytes.
@@ -180,22 +180,14 @@ The fixed layout offers the original screen, label and field colours. Live refre
 - **DDT2000 index:** built from the header of each ECU file, as ddt4all's converter builds `db.json`, not from `eculist.xml` as its XML mode does: `eculist.xml` leaves out files added later (909 of 3,083 in one archive). Each file is converted to the JSON `ecu.zip` holds exactly as ddt4all's converter does, when it is opened.
 - **Malformed DDT2000 files:** a value that won't read (a number that isn't one, a missing rectangle) reads as missing. ddt4all's converter stops with an error.
 
-## ECU database omissions
+## ECU database and authoring
 
-- **Other database sources:**
-  - user-made ECUs (`json/*.json.targets`)
-  - converting `vehicles/projects.xml`
-  - building `ecu.zip` with its graphics (`core/parameters/helpers.py`)
-- **Addressing:** finding an address from a CAN ID (ambiguous in the tables). ddt4all's DoIP address table isn't needed: the database has definitions at all of its addresses, and Ethernet ECUs are scanned at those.
-- **Unused fields:**
-  - request `minbytes`, `deny_sds`
-  - data item `ref`
-  - ECU `kw1`/`kw2`
-  - device `dtctype`/`devicedata`
-  - data `byte`/`binary`/`description`
-- **"MoreDTC" follow-up fault reads:** these never worked in ddt4all (`param_widget.py` `readDTC` sends the Python list's text).
-- **Editing:** the data editor, screen designer, JSON export, "Create new ECU" and "Identify ECU".
-- **Simulation mode:** canned replies.
+- Open a directory containing `json/*.json.targets` or the JSON files directly. Each target list refers to its sibling definition and optional layout. One definition must use a single protocol and address. The legacy `diagnotic_version` spelling is accepted.
+- DDT2000 import converts vehicle names, CAN addressing overrides, 29-bit preferences and Ethernet identifiers from `vehicles/projects.xml`. The selected project's routes take precedence during CAN scans. Reverse lookup lists every matching address for a request or reply ID.
+- The definition editor creates and edits copies, adds identities and read fields, previews display positions and exposes the complete JSON for advanced changes. Export creates new sibling files. Build ecu.zip converts the loaded database, including layouts and nested GIF graphics. A source file is never replaced. See [database tools](database-tools.md).
+- The editor preserves request `deny_sds`, item `ref`, `kw1`/`kw2`, `dtctype`/`devicedata`, `byte`/`binary` and descriptions. The reader honours `minbytes`. The remaining metadata is editable but does not change session selection, adapter initialization or display formats.
+- Count-based fault reads with a `MoreDTC` input fetch missing records using a byte set to FF. Missing or repeated pages and incomplete results after 50 continuations fail explicitly. No pagination is inferred for UDS service 19.
+- Still missing are drag-and-drop editing for all layout objects and import of multiple addresses in one user definition.
 
 ## Generic CAN diagnostics and dashboards
 

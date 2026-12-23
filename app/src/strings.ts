@@ -25,6 +25,7 @@ const en = {
   connect: {
     canRate: "CAN speed",
     gateway: "Manual gateway address", gatewayHint: "192.168.0.12:13400",
+    secure: "Require a secure diagnostic connection (TLS)",
     inspect: "Check gateway", noStatus: "Gateway status unavailable.",
     ready: "Ready for diagnostics.", notReady: "Not ready for diagnostics.",
     capacity: (used: number, max: number) => `${used} of ${max} connections in use.`,
@@ -48,6 +49,19 @@ const en = {
     demo: "A simulated car. No adapter needed.",
     connect: "Connect",
     connecting: "Connecting…",
+  },
+  editor: {
+    title: "Definition editor", folder: "Open folder", create: "New ECU", load: "Edit definition", search: "Find a definition",
+    export: "Export JSON", build: "Build ecu.zip", done: "Saved.", failed: "Couldn’t save. Check the definition and choose a new filename.",
+    invalid: "Check the fields and the definition. Use unique names and a valid read request.",
+    help: "Edit a copy. Choose a new filename to save the definition, its targets and any screens.",
+    name: "ECU name", group: "Group", address: "Address", bus: "Connection", tx: "Request ID", rx: "Reply ID",
+    add: "Add reading", field: "Reading name", request: "Read request", first: "First byte", size: "Bits",
+    unit: "Unit", screen: "Screen", left: "Left", top: "Top", source: "Definition and layout", update: "Apply changes",
+    designer: "Screen designer", identify: "Identify ECU", lookup: "Look up CAN ID", project: "Project code (optional)",
+    match: "Match", approximate: "Closest match", none: "No match", keywords: "Identification",
+    identity: { diagnostic_version: "Diagnostic version", supplier_code: "Supplier", soft_version: "Software", version: "Version" },
+    addTarget: "Add identity", discard: "Discard the current edits?", badSource: "Correct the definition before editing the fields.",
   },
   database: {
     label: "ECU database",
@@ -83,7 +97,7 @@ const en = {
       `Closest match: ${answered} of ${total} reads`,
     unknown: "Unknown: choose definition",
     /** How ECUs not on CAN are reached. */
-    buses: { KWP2000: "K-line", DoIP: "Ethernet" },
+    buses: { KWP2000: "K-line", ISO8: "K-line", DoIP: "Ethernet" },
     openSaved: "Open saved car",
     opening: "Opening…",
     save: "Save car",
@@ -94,6 +108,8 @@ const en = {
   },
   ecu: { live: "Live", faults: "Faults", info: "Info", command: "Command" },
   command: {
+    templates: "Prepare a write", choose: "Choose a request", preview: "Fill request",
+    badValues: "Check the request and enter a valid value in every field.",
     adapter: "Adapter status query", queryHint: "ATI, ATRV, ATDP, ATDPN, ATCS, ATBD, ATAMC, AT@1, AT@2, STI, STDI",
     activity: "Recent adapter activity", refresh: "Refresh", unavailable: "Adapter information unavailable.",
     counts: { frames: "Frame errors", buffer_full: "Buffer full", unknown: "Unknown commands", no_data: "No data",

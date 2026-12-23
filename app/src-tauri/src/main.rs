@@ -5,6 +5,7 @@
 // No console window behind the app in release builds on Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod authoring;
 mod dashboards;
 mod diagnostics;
 mod history;
@@ -66,6 +67,7 @@ struct Settings {
 #[serde(default)]
 struct Profile {
     ethernet: bool,
+    tls: bool,
     timeout_ms: u16,
     second: bool,
     speed: u32,
@@ -303,7 +305,7 @@ fn open_adapter(
             .rsplit_once(':')
             .is_some_and(|(_, port)| port == doip::PORT.to_string())
     {
-        let mut car = Doip::connect_with_timeout(adapter, profile.timeout()?).map_err(text)?;
+        let mut car = Doip::open(adapter, profile.timeout()?, profile.tls).map_err(text)?;
         if let Some(log) = session_log(app) {
             car.log_to(log);
         }
@@ -477,11 +479,17 @@ fn vehicles(db: &Database) -> Vec<(String, String)> {
         .flat_map(|ecu| &ecu.projects)
         .map(|code| code.to_uppercase())
         .collect();
-    let mut vehicles: Vec<(String, String)> = Addressing::builtin()
-        .projects
-        .iter()
-        .filter(|(code, _)| codes.contains(*code))
-        .map(|(code, name)| (code.clone(), name.clone()))
+    let mut vehicles: Vec<(String, String)> = codes
+        .into_iter()
+        .map(|code| {
+            let name = db
+                .projects
+                .get(&code)
+                .map(|p| &p.name)
+                .or_else(|| Addressing::builtin().projects.get(&code))
+                .unwrap_or(&code);
+            (code.clone(), name.clone())
+        })
         .collect();
     vehicles.sort_by(|a, b| a.1.cmp(&b.1));
     vehicles
@@ -1082,6 +1090,40 @@ async fn adapter_query(app: AppHandle, line: String) -> Result<String> {
     .await
 }
 
+#[tauri::command]
+async fn write_templates(app: AppHandle) -> Result<BTreeMap<String, Vec<String>>> {
+    work(app, |state, _| {
+        let file = session(state)?.ecu().ok_or("Open an ECU first")?;
+        Ok(file
+            .requests
+            .iter()
+            .filter(|r| {
+                matches!(
+                    diag::hex::parse(&r.sent_bytes).as_deref(),
+                    Some([0x2e | 0x3b, ..])
+                )
+            })
+            .map(|r| (r.name.clone(), r.inputs.keys().cloned().collect()))
+            .collect())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn preview_write(
+    app: AppHandle,
+    name: String,
+    inputs: BTreeMap<String, String>,
+) -> Result<String> {
+    work(app, move |state, _| {
+        let file = session(state)?.ecu().ok_or("Open an ECU first")?;
+        file.prepare_write(&name, &inputs)
+            .map(|bytes| diag::hex::upper(&bytes))
+            .map_err(text)
+    })
+    .await
+}
+
 /// Sends a request typed in hex by the user to the open ECU. Its reply, as hex.
 #[tauri::command]
 async fn send_command(app: AppHandle, command: String) -> Result<String> {
@@ -1146,6 +1188,11 @@ fn main() {
             cars_on_ethernet,
             connect,
             open_database,
+            authoring::document,
+            authoring::identify,
+            authoring::reverse_address,
+            authoring::export_definition,
+            authoring::build_database,
             disconnect,
             scan,
             find_closest,
@@ -1165,6 +1212,8 @@ fn main() {
             read_faults,
             clear_faults,
             send_command,
+            write_templates,
+            preview_write,
             gateway_status,
             adapter_activity,
             adapter_query,

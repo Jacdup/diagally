@@ -174,9 +174,14 @@ pub fn status(address: &str, timeout: Duration) -> Result<Status, Error> {
     Ok(status)
 }
 
+enum Channel {
+    Plain(TcpStream),
+    Secure(Box<native_tls::TlsStream<TcpStream>>),
+}
+
 /// A connection to a car's diagnostic gateway.
 pub struct Doip {
-    stream: TcpStream,
+    stream: Channel,
     version: u8,
     /// The gateway's logical address.
     gateway: u16,
@@ -199,11 +204,22 @@ impl Doip {
     }
 
     pub fn connect_with_timeout(address: &str, timeout: Option<Duration>) -> Result<Self, Error> {
+        Self::open(address, timeout, false)
+    }
+
+    /// TLS uses the system trust store and verifies the name the user supplied.
+    /// Version negotiation must never downgrade to an unauthenticated socket.
+    pub fn open(address: &str, timeout: Option<Duration>, secure: bool) -> Result<Self, Error> {
         let gateway = socket_address(address)?;
-        match Self::activate(gateway, VERSION, timeout) {
+        let host = address
+            .trim()
+            .rsplit_once(':')
+            .map_or(address.trim(), |(hostname, _)| hostname);
+        let tls = secure.then_some(host.trim_matches(['[', ']']));
+        match Self::activate(gateway, VERSION, timeout, tls) {
             // A gateway refuses another version than its own, saying which.
             Err(Activation::Version(version)) => {
-                Self::activate(gateway, version, timeout).map_err(Activation::into_error)
+                Self::activate(gateway, version, timeout, tls).map_err(Activation::into_error)
             }
             result => result.map_err(Activation::into_error),
         }
@@ -213,11 +229,22 @@ impl Doip {
         address: SocketAddr,
         version: u8,
         timeout: Option<Duration>,
+        tls: Option<&str>,
     ) -> Result<Self, Activation> {
         let control_timeout = timeout.unwrap_or(CONTROL_TIMEOUT);
         let stream = TcpStream::connect_timeout(&address, control_timeout)?;
         stream.set_write_timeout(Some(control_timeout))?;
         stream.set_nodelay(true)?;
+        let stream = if let Some(host) = tls {
+            stream.set_read_timeout(Some(control_timeout))?;
+            let connector = native_tls::TlsConnector::new().map_err(io::Error::other)?;
+            let channel = connector
+                .connect(host, stream)
+                .map_err(|err| io::Error::other(err.to_string()))?;
+            Channel::Secure(Box::new(channel))
+        } else {
+            Channel::Plain(stream)
+        };
         let mut doip = Self {
             stream,
             version,
@@ -358,7 +385,14 @@ impl Doip {
     }
 
     fn send(&mut self, kind: u16, payload: &[u8]) -> io::Result<()> {
-        self.stream.write_all(&message(self.version, kind, payload))
+        let bytes = message(self.version, kind, payload);
+        match &mut self.stream {
+            Channel::Plain(s) => s.write_all(&bytes),
+            Channel::Secure(s) => {
+                s.write_all(&bytes)?;
+                s.flush()
+            }
+        }
     }
 
     /// The next message by `deadline`, as (version, type, payload), answering
@@ -394,8 +428,16 @@ impl Doip {
             let read = if left.is_zero() {
                 Err(ErrorKind::TimedOut.into())
             } else {
-                self.stream.set_read_timeout(Some(left))?;
-                self.stream.read(&mut buf[filled..])
+                match &mut self.stream {
+                    Channel::Plain(s) => {
+                        s.set_read_timeout(Some(left))?;
+                        s.read(&mut buf[filled..])
+                    }
+                    Channel::Secure(s) => {
+                        s.get_ref().set_read_timeout(Some(left))?;
+                        s.read(&mut buf[filled..])
+                    }
+                }
             };
             match read {
                 Ok(0) => return Err(Error::Io(ErrorKind::UnexpectedEof.into())),
@@ -791,6 +833,20 @@ mod tests {
         ]);
         assert_eq!(Doip::connect(&address).unwrap().version, 0x03);
         car.join().unwrap();
+    }
+
+    #[test]
+    fn secure_connections_never_send_activation_to_a_plain_gateway() {
+        let (addr, peer) = gateway(vec![|mut car| {
+            car.0
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut first = [0; 1];
+            car.0.read_exact(&mut first).unwrap();
+            assert_eq!(first, [0x16]);
+        }]);
+        assert!(Doip::open(&addr, None, true).is_err());
+        peer.join().unwrap();
     }
 
     #[test]

@@ -5,7 +5,7 @@ use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
 use super::*;
-use crate::db::Layout;
+use crate::db::{Addressing, Layout};
 use crate::elm::log::tests::Captured;
 
 /// ECUs answering by connection and request; logs what it is asked. A request
@@ -189,7 +189,10 @@ fn closes_uds_and_tries_legacy_identification_after_a_refusal() {
             ("1081", "5081"),
         ],
     ));
-    let (ident, _) = session.identify_on_can("26", Some("X84")).unwrap().unwrap();
+    let (ident, _) = session
+        .identify_on_can(&database(), "26", Some("X84"))
+        .unwrap()
+        .unwrap();
     assert_eq!(ident.supplier_code, "ABCD");
     assert_eq!(
         session.adapter.log[1..],
@@ -287,6 +290,17 @@ fn scans_a_vehicle_like_ddt4all() {
         "2180",
     ];
     assert_eq!(session.adapter.log, expected);
+}
+
+#[test]
+fn scans_iso9141_without_starting_a_diagnostic_session() {
+    let mut db = database();
+    db.ecus.retain(|name, _| name == "INJ.json");
+    db.ecus.get_mut("INJ.json").unwrap().protocol = Protocol::Iso8;
+    let mut session = Session::new(vehicle());
+    let found = session.scan(&db, None, |_, _, _| {}).unwrap();
+    assert_eq!(found[0].definition, Some(("INJ.json".into(), Match::Exact)));
+    assert_eq!(session.adapter.log, ["kline 7A Iso9141", "2180"]);
 }
 
 #[test]
@@ -763,6 +777,45 @@ fn logs_what_buttons_write() {
         ]
     );
     assert_eq!(text.lines().filter(|l| l.starts_with("	@ ")).count(), 3);
+}
+
+#[test]
+fn follows_more_dtc_until_all_reported_records_arrive() {
+    let mut session = opened();
+    let file = &mut session.ecu.as_mut().unwrap().file;
+    let request = file
+        .requests
+        .iter_mut()
+        .find(|r| r.sent_bytes == "1902FF")
+        .unwrap();
+    request.sent_bytes = "170000".into();
+    request.inputs.insert(
+        "MoreDTC".into(),
+        crate::db::DataItem {
+            first_byte: 3,
+            ..Default::default()
+        },
+    );
+    request.shift_bytes_count = 4;
+    for item in request.outputs.values_mut() {
+        item.first_byte -= 1;
+    }
+    session.adapter = Fake::default().answers(
+        "745",
+        &[
+            ("10C0", "50C0"),
+            ("170000", "570290121609"),
+            ("1700FF", "570190131609"),
+        ],
+    );
+    session.adapter.target = "745".into();
+    assert_eq!(session.read_faults().unwrap().len(), 2);
+    assert_eq!(session.adapter.log, ["10C0", "170000", "1700FF"]);
+    session
+        .adapter
+        .replies
+        .insert(("745".into(), "1700FF".into()), "570290121609".into());
+    assert!(matches!(session.read_faults(), Err(Error::Undecodable)));
 }
 
 #[test]

@@ -127,6 +127,8 @@ impl Layout {
                     reply_bytes: String::new(),
                     manual_send: true,
                     shift_bytes_count: 0,
+                    min_bytes: 0,
+                    deny_sds: Vec::new(),
                     inputs: BTreeMap::new(),
                     outputs: BTreeMap::new(),
                 });
