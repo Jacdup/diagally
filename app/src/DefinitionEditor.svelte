@@ -3,6 +3,7 @@
   import { blank, parseDocument, addReading } from "./authoring";
   import Dialog from "./Dialog.svelte";
   import LayoutDesigner from "./LayoutDesigner.svelte";
+  import DataEditor from "./DataEditor.svelte";
   import SearchDropdown from "./SearchDropdown.svelte";
   import { s } from "./strings";
 
@@ -118,6 +119,9 @@
       {#if shown.protocol === "CAN"}
         <label>{t.tx}<input bind:value={shown.send_id} /></label>
         <label>{t.rx}<input bind:value={shown.recv_id} /></label>
+      {:else if shown.protocol === "KWP2000" || shown.protocol === "ISO8"}
+        <label>{t.kw1}<input bind:value={shown.kw1} /></label>
+        <label>{t.kw2}<input bind:value={shown.kw2} /></label>
       {/if}
     </div>
     <details>
@@ -157,6 +161,7 @@
         {#key layout}<LayoutDesigner {layout} />{/key}
       {/if}
     </details>
+    {#key doc}<DataEditor bind:definition={doc.definition} />{/key}
   </fieldset>
   {#if raw === undefined}
     <button disabled={busy} onclick={() => raw = json()}>{t.source}</button>

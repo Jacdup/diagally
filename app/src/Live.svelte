@@ -22,7 +22,9 @@
   function found(name: string) {
     const screen = ecu.layout?.screens[name];
     const fields = [...(screen?.displays ?? []), ...(screen?.inputs ?? [])].map((field) => field.data);
-    return [name, ...fields].some((text) => text.toLowerCase().includes(search.trim().toLowerCase()));
+    const query = search.trim().toLowerCase();
+    return [name, ...fields].some((text) => text.toLowerCase().includes(query)
+      || ecu.descriptions?.[text]?.toLowerCase().includes(query));
   }
   /** The categories with the screens listed. Values on no screen ("…") run to thousands: only searches list them. */
   const listed = $derived(
@@ -181,6 +183,7 @@
         screen={ecu.layout.screens[current]}
         {values}
         units={ecu.units}
+        descriptions={ecu.descriptions}
         choices={ecu.choices}
         {expert}
         recording={recording?.readings ?? null}

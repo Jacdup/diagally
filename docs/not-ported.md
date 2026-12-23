@@ -178,12 +178,12 @@ The fixed layout offers the original screen, label and field colours. Live refre
 
 ## ECU database and authoring
 
-- Open a directory containing `json/*.json.targets` or the JSON files directly. Each target list refers to its sibling definition and optional layout. One definition must use a single protocol and address. The legacy `diagnotic_version` spelling is accepted.
+- Open a directory containing `json/*.json.targets` or the JSON files directly. Each target list refers to its sibling definition and optional layout. The legacy `diagnotic_version` spelling is accepted. Multiple addresses or protocols in one list produce separate entries sharing a layout. Extra CAN addresses require a scanned route or their own edited IDs.
 - DDT2000 import converts vehicle names, CAN addressing overrides, 29-bit preferences and Ethernet identifiers from `vehicles/projects.xml`. The selected project's routes take precedence during CAN scans. Reverse lookup lists every matching address for a request or reply ID.
 - The definition editor creates and edits copies, adds identities and read fields, arranges labels, displays, inputs and buttons by dragging or keyboard, and exposes the complete JSON for advanced changes. Export creates new sibling files. Build ecu.zip converts the loaded database, including layouts and nested GIF graphics. A source file is never replaced. See [database tools](database-tools.md).
-- The editor preserves request `deny_sds`, item `ref`, `kw1`/`kw2`, `dtctype`/`devicedata`, `byte`/`binary` and descriptions. The reader honours `minbytes`. The remaining metadata is editable but does not change session selection, adapter initialization or display formats.
+- The data editor exposes request `minbytes` and `deny_sds`, item `ref`, ECU `kw1`/`kw2`, device `dtctype`/`devicedata`, and data `byte`/`binary`/`description`. Live checks minimum reply lengths and searches and displays field descriptions. The editor retains the other flags as metadata. They do not override diagnostic sessions, adapter initialization or display formats.
 - Count-based fault reads with a `MoreDTC` input fetch missing records using a byte set to FF. Missing or repeated pages and incomplete results after 50 continuations fail explicitly. No pagination is inferred for UDS service 19.
-- A user definition with multiple target addresses needs separate copies for each address.
+
 
 ## Generic CAN diagnostics and dashboards
 

@@ -16,6 +16,7 @@
     screen,
     values,
     units,
+    descriptions = {},
     choices,
     expert,
     recording,
@@ -27,6 +28,7 @@
     screen: Screen;
     values: Record<string, RequestValues>;
     units: Record<string, string>;
+    descriptions: Record<string, string>;
     choices: Record<string, string[]>;
     expert: boolean;
     /** Readings recorded so far, or null when not recording. */
@@ -180,7 +182,7 @@
   {#if mode === "list" || !screen.width}
     <div class="rows">
       {#each list.rows as row (row.data)}
-        <span class="name">{row.data}</span>
+        <span class="name" title={descriptions[row.data]}>{row.data}</span>
         {#if row.read}
           <span class="read" class:missing={value(row.read) === null} title={problem(row.read)}>{shown(row.read)}</span>
         {/if}
@@ -221,14 +223,14 @@
           {#each screen.displays as field, i (i)}
             <div class="display" style:background-color={paint(field.color)}
               style="{box(field.rect)};font-size:{fontSize(field.font.size)}" title={problem(field)}>
-              <span class="name" style:color={paint(field.font_color)} style="width:{px(field.width)}px">{field.data}</span>
+              <span class="name" title={descriptions[field.data]} style:color={paint(field.font_color)} style="width:{px(field.width)}px">{field.data}</span>
               <span class="value" class:missing={value(field) === null}>{shown(field)}</span>
             </div>
           {/each}
           {#each screen.inputs as field, i (i)}
             <div class="display" style:background-color={paint(field.color)}
               style="{box(field.rect)};font-size:{fontSize(field.font.size)}">
-              <span class="name" style:color={paint(field.font_color)} style="width:{px(field.width)}px">{field.data}</span>
+              <span class="name" title={descriptions[field.data]} style:color={paint(field.font_color)} style="width:{px(field.width)}px">{field.data}</span>
               {@render input(field)}
             </div>
           {/each}

@@ -1372,6 +1372,9 @@ pub fn connect<A: Adapter + ?Sized>(adapter: &mut A, obd: &Obd) -> Result<(), Er
     }
     match obd.protocol {
         Protocol::Can => {
+            if obd.send_id.is_empty() || obd.recv_id.is_empty() {
+                return Err(Error::Missing("CAN route. Scan this ECU first".into()));
+            }
             // At the car's own speed: the definition's is that of the cars it was
             // written for, and often a placeholder (10400). Sending at a wrong one
             // fills the bus with errors.

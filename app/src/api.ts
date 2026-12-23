@@ -72,6 +72,7 @@ export type Screen = {
 export type Layout = { categories: Record<string, string[]>; screens: Record<string, Screen> };
 export type EcuView = {
   second_line: boolean | null;
+  descriptions: Record<string, string>;
   generation: number;
   card: Card;
   protocol: string;

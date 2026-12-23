@@ -36,7 +36,8 @@ struct Target {
 pub(super) fn add_targets<R: Read + Seek>(
     files: &mut Files<R>,
     ecus: &mut BTreeMap<String, EcuEntry>,
-) -> Result<(), DbError> {
+) -> Result<BTreeMap<String, String>, DbError> {
+    let mut shared = BTreeMap::new();
     for dir in ["json/", ""] {
         for path in files.names_in(dir)? {
             let Some(href) = path
@@ -53,7 +54,7 @@ pub(super) fn add_targets<R: Read + Seek>(
                 continue;
             };
             let file = EcuFile::from_json(&bytes).map_err(json_error(&href))?;
-            let mut entry = EcuEntry {
+            let base = EcuEntry {
                 name: file.name,
                 group: file.obd.group,
                 protocol: file.obd.protocol,
@@ -61,26 +62,45 @@ pub(super) fn add_targets<R: Read + Seek>(
                 projects: vec![],
                 autoidents: vec![],
             };
+            if targets.is_empty() {
+                ecus.insert(href, base);
+                continue;
+            }
+            let mut entries = BTreeMap::new();
             for target in targets {
-                if entry.autoidents.is_empty() {
-                    entry.group = target.group;
-                    entry.protocol = target.protocol;
-                    entry.address = target.address.to_ascii_uppercase();
-                } else if entry.protocol != target.protocol
-                    || !entry.address.eq_ignore_ascii_case(&target.address)
+                let address = target.address.to_ascii_uppercase();
+                if address.is_empty()
+                    || !address.bytes().all(|b| b.is_ascii_hexdigit())
+                    || target.protocol == Protocol::Other
                 {
-                    // One definition can only be opened on its own bus and address.
                     return Err(DbError::Unrecognised);
                 }
+                let entry = entries
+                    .entry((target.protocol, address.clone()))
+                    .or_insert_with(|| EcuEntry {
+                        group: target.group,
+                        protocol: target.protocol,
+                        address,
+                        ..base.clone()
+                    });
                 entry.projects.extend(target.projects);
                 entry.autoidents.push(target.ident);
             }
-            entry.projects.sort();
-            entry.projects.dedup();
-            ecus.insert(href, entry);
+            for ((bus, address), mut entry) in entries {
+                entry.projects.sort();
+                entry.projects.dedup();
+                let key = if bus == base.protocol && address == base.address {
+                    href.clone()
+                } else {
+                    let key = format!("targets/{bus:?}/{address}/{href}");
+                    shared.insert(key.clone(), href.clone());
+                    key
+                };
+                ecus.insert(key, entry);
+            }
         }
     }
-    Ok(())
+    Ok(shared)
 }
 
 impl Document {
@@ -164,16 +184,25 @@ impl<R: Read + Seek> Database<R> {
                 xml::layout(&text).map_err(problem)?,
             )
         } else {
+            let source = self.shared.get(href).map_or(href, String::as_str);
             let mut read = |path: &str| -> Result<Option<Value>, DbError> {
                 self.files
                     .read(path)?
                     .map(|v| serde_json::from_slice(&v).map_err(json_error(path)))
                     .transpose()
             };
-            (
-                read(href)?.ok_or_else(|| DbError::Missing(href.into()))?,
-                read(&format!("{href}.layout"))?,
-            )
+            let mut definition = read(source)?.ok_or_else(|| DbError::Missing(source.into()))?;
+            if source != href {
+                // Never reuse the original target's physical IDs or wake-up address.
+                // A CAN scan provides the actual route for the additional address.
+                let mut obd = json!({"funcaddr":entry.address,"funcname":entry.group,"protocol":entry.protocol});
+                if entry.protocol == Protocol::Can {
+                    obd["send_id"] = json!("");
+                    obd["recv_id"] = json!("");
+                }
+                definition["obd"] = obd;
+            }
+            (definition, read(&format!("{source}.layout"))?)
         };
         Ok(Document {
             entry,
@@ -268,6 +297,57 @@ mod tests {
     use super::*;
     use std::io::Cursor;
     #[test]
+    fn imports_shared_definitions_without_copying_the_original_can_route() {
+        let folder = std::env::temp_dir().join(format!("diagally-targets-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let definition = json!({"ecuname":"Example","obd":{"funcaddr":"26","protocol":"CAN",
+            "send_id":"745","recv_id":"765"},"data":{},"devices":[],"requests":[]});
+        let targets: Vec<_> = ["27", "26", "27"]
+            .into_iter()
+            .map(|address| {
+                json!({
+                    "address":address,"group":"Test","protocol":"CAN","projects":["Demo"],
+                    "supplier_code":"AB","diagnotic_version":"04","soft_version":"01","version":"02"
+                })
+            })
+            .collect();
+        fs::write(folder.join("sample.json"), definition.to_string()).unwrap();
+        fs::write(
+            folder.join("sample.json.targets"),
+            json!(targets).to_string(),
+        )
+        .unwrap();
+        fs::write(folder.join("sample.json.layout"), r#"{"screens":{"A":{}}}"#).unwrap();
+        let mut db = Database::open(&folder).unwrap();
+        assert_eq!(db.ecus.len(), 2);
+        let other = db
+            .ecus
+            .iter()
+            .find(|(_, e)| e.address == "27")
+            .unwrap()
+            .0
+            .clone();
+        assert_eq!(db.ecus[&other].autoidents.len(), 2);
+        assert_eq!(db.ecu_file("sample.json").unwrap().obd.send_id, "745");
+        assert_eq!(db.ecu_file(&other).unwrap().obd.send_id, "");
+        let mut archive = db.archive(Cursor::new(vec![])).unwrap();
+        archive.set_position(0);
+        let mut reopened = Database::from_reader(archive).unwrap();
+        let file = reopened.ecu_file(&other).unwrap();
+        assert_eq!(file.obd.address, "27");
+        assert!(file.obd.recv_id.is_empty());
+        assert!(
+            reopened
+                .layout(&other)
+                .unwrap()
+                .unwrap()
+                .screens
+                .contains_key("A")
+        );
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
     fn converts_user_files_with_graphics_and_keeps_unknown_metadata() {
         let folder = std::env::temp_dir().join(format!("diagally-export-{}", std::process::id()));
         let dir = folder.join("json");
@@ -303,6 +383,8 @@ mod tests {
         assert_eq!(saved.entry.autoidents, doc.entry.autoidents);
         assert_eq!(opened.picture("test/sample").unwrap().unwrap(), b"GIF89a");
         assert!(db.picture("../../other").is_err());
+        assert!(!relative("..\\sample.json"));
+        assert!(!relative("C:/other/file.json"));
         fs::remove_dir_all(folder).unwrap();
     }
 }

@@ -12,6 +12,10 @@ Choose **Demo**, connect and open **ECU Edit** to work without a vehicle. Keep a
 
 The edit view works on a copy. Export before closing it. A new definition with no identification records can be chosen manually. To simulate a matching ECU, include at least one identity and use a numeric diagnostic version.
 
+Use **Data editor** to search by reading, request or component name. Adjust scale and unit, edit descriptions, mark reference fields and set the minimum reply length. A field description appears when you hover over its name in Live. You can also search by description.
+
+A shared target list opens as separate entries for each address and protocol. Export writes the selected entry. Archive conversion includes them all. For additional CAN addresses, scan first or enter the correct request and reply IDs in a separate copy. The original target's IDs are specific to that address.
+
 ## Simulate replies
 
 Add a `simulation` object inside `definition`. Keys are uppercase request hex without spaces. Values are the entire reply as hex or an empty string for no reply. For example, a synthetic reading can use `"simulation": {"2101": "61 01 2A"}`. Demo checks exact matches before using the usual generated response. These overrides do not apply to hardware.

@@ -213,6 +213,7 @@ struct EcuView {
     card: Card,
     protocol: Protocol,
     layout: Option<Layout>,
+    descriptions: BTreeMap<String, String>,
     /// Unit of each data shown on a screen.
     units: BTreeMap<String, String>,
     /// The labels an input can choose from, for inputs that have them.
@@ -817,6 +818,18 @@ fn open_found(state: &mut State, app: &AppHandle, found: &Found) -> Result<EcuVi
     let layout = Some(layout);
     let card = card(db, found);
     let (units, choices) = field_details(&file, layout.as_ref());
+    let descriptions = file
+        .data
+        .iter()
+        .filter_map(|(name, data)| {
+            let text = if data.description.trim().is_empty() {
+                &data.comment
+            } else {
+                &data.description
+            };
+            (!text.trim().is_empty()).then(|| (name.clone(), text.clone()))
+        })
+        .collect();
     found.apply_can_route(&mut file);
     let protocol = file.obd.protocol;
     on_session(state, app, Job::Definition, |session| {
@@ -830,6 +843,7 @@ fn open_found(state: &mut State, app: &AppHandle, found: &Found) -> Result<EcuVi
     Ok(EcuView {
         second_line: session(state)?.can_line(),
         generation: session(state)?.generation(),
+        descriptions,
         card,
         protocol,
         layout,

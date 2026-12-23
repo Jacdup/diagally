@@ -199,6 +199,8 @@ impl From<ZipError> for DbError {
 
 pub struct Database<R = BufReader<File>> {
     files: Files<R>,
+    /// Target-specific names pointing at one shared user definition and layout.
+    shared: BTreeMap<String, String>,
     pub projects: BTreeMap<String, Project>,
     /// DDT2000's XML rather than ddt4all's JSON.
     ddt2000: bool,
@@ -220,7 +222,7 @@ impl Database {
             _ => path,
         };
         if folder.is_dir() {
-            return Self::from_files(Files::Folder(folder.to_owned()));
+            return Self::from_files(Files::Folder(folder.canonicalize()?));
         }
         Self::from_reader(BufReader::new(File::open(path)?))
     }
@@ -230,6 +232,7 @@ impl Database {
     pub fn empty() -> Self {
         Self {
             files: Files::None,
+            shared: BTreeMap::new(),
             projects: BTreeMap::new(),
             ddt2000: false,
             ecus: BTreeMap::new(),
@@ -253,12 +256,13 @@ impl<R: Read + Seek> Database<R> {
                 files,
                 projects,
                 ddt2000: false,
+                shared: BTreeMap::new(),
                 ecus,
             });
         }
         let mut ecus = ddt2000_index(&mut files)?;
         let ddt2000 = !ecus.is_empty();
-        authoring::add_targets(&mut files, &mut ecus)?;
+        let shared = authoring::add_targets(&mut files, &mut ecus)?;
         if ecus.is_empty() {
             return Err(DbError::Unrecognised);
         }
@@ -266,11 +270,20 @@ impl<R: Read + Seek> Database<R> {
             files,
             projects,
             ddt2000,
+            shared,
             ecus,
         })
     }
 
     pub fn ecu_file(&mut self, href: &str) -> Result<EcuFile, DbError> {
+        if self.shared.contains_key(href) {
+            return serde_json::from_value(self.document(href)?.definition).map_err(|source| {
+                DbError::Json {
+                    file: href.into(),
+                    source,
+                }
+            });
+        }
         if self.ddt2000 && href.to_ascii_lowercase().ends_with(".xml") {
             let (file, text) = self.ddt2000_file(href)?;
             let json = xml::ecu(&text).map_err(|source| DbError::Xml {
@@ -302,7 +315,8 @@ impl<R: Read + Seek> Database<R> {
                 .transpose()
                 .map_err(|source| DbError::Json { file, source });
         }
-        let file = format!("{href}.layout");
+        let source = self.shared.get(href).map_or(href, String::as_str);
+        let file = format!("{source}.layout");
         let Some(json) = self.files.read(&file)? else {
             return Ok(None);
         };
@@ -477,8 +491,11 @@ impl<R: Read + Seek> Files<R> {
                 Err(e) => Err(e.into()),
             },
             Self::Folder(_) if !authoring::relative(name) => Err(DbError::Unrecognised),
-            Self::Folder(root) => match File::open(root.join(name)) {
-                Ok(file) => Ok(Some(Box::new(BufReader::new(file)))),
+            Self::Folder(root) => match root.join(name).canonicalize() {
+                Ok(path) if path.starts_with(root) => {
+                    Ok(Some(Box::new(BufReader::new(File::open(path)?))))
+                }
+                Ok(_) => Err(DbError::Unrecognised),
                 Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
                 Err(e) => Err(e.into()),
             },

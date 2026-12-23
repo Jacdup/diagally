@@ -1,6 +1,16 @@
 import type { Card, Ident } from "./api";
 
 type Detail = Record<string, unknown>;
+type Data = Detail & {
+  unit?: string; description?: string; comment?: string; step?: number; offset?: number; divideby?: number;
+  format?: string; scaled?: boolean; signed?: boolean; byte?: boolean; binary?: boolean; bytesascii?: boolean;
+};
+type Request = Detail & {
+  name: string; minbytes?: number; manualsend?: boolean; deny_sds?: string[];
+  sendbyte_dataitems?: Record<string, Detail & { ref?: boolean }>;
+  receivebyte_dataitems?: Record<string, Detail & { ref?: boolean }>;
+};
+type Device = Detail & { name: string; dtctype?: number; devicedata?: Record<string, string> };
 export type Rect = { top: number; left: number; width: number; height: number };
 type Display = { text: string; rect: Rect };
 export type Design = {
@@ -33,10 +43,10 @@ export type Document = {
   entry: { ecuname: string; group: string; address: string; protocol: Card["bus"]; projects: string[]; autoidents: Ident[] };
   definition: {
     ecuname: string;
-    obd: { funcaddr: string; funcname: string; protocol: Card["bus"]; send_id?: string; recv_id?: string };
-    requests: (Detail & { name: string })[];
-    data: Record<string, Detail>;
-    devices: Detail[];
+    obd: { funcaddr: string; funcname: string; protocol: Card["bus"]; send_id?: string; recv_id?: string; kw1?: string; kw2?: string };
+    requests: Request[];
+    data: Record<string, Data>;
+    devices: Device[];
   };
   layout: { screens: Record<string, Design>; categories: Record<string, string[]> } | null;
 };
@@ -53,7 +63,8 @@ export function blank(): Document {
 export function parseDocument(text: string): Document {
   const doc: Document = JSON.parse(text);
   const { ecuname, obd, data, requests } = doc.definition;
-  if (!obd || !data || !Array.isArray(requests) || !Array.isArray(doc.entry.autoidents) ||
+  if (!obd || !data || !Array.isArray(requests) || !Array.isArray(doc.definition.devices) ||
+      !Array.isArray(doc.entry.autoidents) ||
       !Array.isArray(doc.entry.projects) || (doc.layout && (!doc.layout.screens || !doc.layout.categories))) throw Error();
   Object.assign(doc.entry, { ecuname, group: obd.funcname ?? "", address: obd.funcaddr, protocol: obd.protocol });
   return doc;
