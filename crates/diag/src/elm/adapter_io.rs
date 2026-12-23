@@ -121,6 +121,11 @@ impl<T: Transport> Elm<T> {
         self.last_command = Instant::now();
         let roundtrip = started.elapsed();
         let reply = String::from_utf8_lossy(&reply).into_owned();
+        self.activity.record(command, &reply);
+        if let Some(file) = &mut self.macro_log {
+            use std::io::Write;
+            let _ = writeln!(file, "> {command}\n< {reply}");
+        }
         if let Some(log) = &mut self.log {
             log.exchange(sent_at, command, roundtrip, &reply);
         }

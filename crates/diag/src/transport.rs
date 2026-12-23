@@ -32,6 +32,10 @@ pub struct Link<S> {
 }
 
 impl<S> Link<S> {
+    pub(crate) fn get_mut(&mut self) -> &mut S {
+        &mut self.stream
+    }
+
     pub fn get_ref(&self) -> &S {
         &self.stream
     }
@@ -83,7 +87,20 @@ impl<S: Read + Write> Transport for Link<S> {
 
 /// Opens a serial port: a USB adapter, or a paired Bluetooth adapter's serial port.
 pub fn open_serial(path: &str, baud_rate: u32) -> io::Result<Link<Box<dyn SerialPort>>> {
+    open_serial_with_flow(path, baud_rate, false)
+}
+
+pub fn open_serial_with_flow(
+    path: &str,
+    baud_rate: u32,
+    rts_cts: bool,
+) -> io::Result<Link<Box<dyn SerialPort>>> {
     let port = serialport::new(path, baud_rate)
+        .flow_control(if rts_cts {
+            serialport::FlowControl::Hardware
+        } else {
+            serialport::FlowControl::None
+        })
         .timeout(POLL)
         .open()
         .map_err(|e| {

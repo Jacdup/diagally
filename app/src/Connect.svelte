@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { api, type EthernetCar, type Port } from "./api";
+  import { api, type EthernetCar, type Port, type Profile, type GatewayStatus } from "./api";
   import { report } from "./notice.svelte";
   import { s } from "./strings";
   import Segmented from "./Segmented.svelte";
@@ -19,6 +19,11 @@
   let wifi = $state("192.168.0.10:35000");
   let cars = $state<EthernetCar[]>([]);
   let car = $state("");
+  let manual = $state("");
+  let profiles = $state<Record<string, Profile>>({});
+  let profile = $state<Profile>({ ethernet: false, second: false, timeout_ms: 0, speed: 0, rts_cts: false });
+  let status = $state<GatewayStatus>();
+  const serial = $derived(mode === "usb" || mode === "bluetooth");
   let looking = $state(false);
   let busy = $state(false);
 
@@ -27,7 +32,7 @@
   const target = $derived.by(() => {
     if (mode === "demo") return SIMULATOR;
     if (mode === "wifi") return wifi.trim();
-    if (mode === "ethernet") return cars.length ? car : "";
+    if (mode === "ethernet") return manual.trim() || (cars.length ? car : "");
     return port;
   });
 
@@ -39,13 +44,35 @@
     if (mode === "ethernet") lookForCars();
   });
 
+  $effect(() => {
+    const ethernet = mode === "ethernet";
+    const saved = profiles[target];
+    profile = saved && saved.ethernet === ethernet ? { ...saved }
+      : { ethernet, second: false, timeout_ms: 0, speed: 0, rts_cts: false };
+    status = undefined;
+  });
+
+  async function inspect() {
+    busy = true;
+    status = undefined;
+    try {
+      status = await api.gatewayStatus(target, profile.timeout_ms);
+    } catch {
+      report(s.connect.noStatus);
+    } finally {
+      busy = false;
+    }
+  }
+
   onMount(async () => {
     try {
       const [saved, found] = await Promise.all([api.settings(), api.adapters()]);
       ports = found;
+      profiles = saved.profiles ?? {};
       if (saved.adapter === SIMULATOR) {
         mode = "demo";
-      } else if (saved.adapter.endsWith(DOIP_PORT)) {
+      } else if (saved.adapter.endsWith(DOIP_PORT) || profiles[saved.adapter]?.ethernet) {
+        if (!saved.adapter.endsWith(DOIP_PORT)) manual = saved.adapter;
         car = saved.adapter;
         mode = "ethernet";
       } else if (saved.adapter.includes(":")) {
@@ -86,7 +113,7 @@
     busy = true;
     try {
       const automatic = mode === "demo" || mode === "ethernet" || speed === "auto";
-      onconnected(await api.connect(target, automatic ? null : speed === "fast" ? 500 : 250));
+      onconnected(await api.connect(target, automatic ? null : speed === "fast" ? 500 : 250, $state.snapshot(profile)));
     } catch (error) {
       report(error);
     } finally {
@@ -129,7 +156,7 @@
     <div class="field">
       <span>{s.connect.car}</span>
       <div class="row">
-        <select bind:value={car} disabled={busy} aria-label={s.connect.car}>
+        <select bind:value={car} disabled={busy || !!manual.trim()} aria-label={s.connect.car}>
           {#each cars as option (option.address)}
             <option value={option.address}>{option.vin ? `${option.vin} · ${option.address}` : option.address}</option>
           {/each}
@@ -156,6 +183,40 @@
       <span>{s.connect.canRate}</span>
       <Segmented label={s.connect.canRate} options={s.connect.rates} bind:value={speed} disabled={busy} />
     </div>
+  {/if}
+
+  {#if mode === "ethernet"}
+    <label class="field">{s.connect.gateway}
+      <input bind:value={manual} disabled={busy} spellcheck="false" placeholder={s.connect.gatewayHint} />
+    </label>
+    <button type="button" disabled={busy || !target} onclick={inspect}>{s.connect.inspect}</button>
+    {#if status}
+      <p role="status">{status.sockets ? s.connect.capacity(...status.sockets) : ""}
+        {status.power === 1 ? s.connect.ready : status.power === 0 ? s.connect.notReady : ""}
+        {status.max_bytes != null ? s.connect.limit(status.max_bytes) : ""}
+        {#if !status.sockets && status.power !== 1 && status.power !== 0}{s.connect.noStatus}{/if}
+      </p>
+    {/if}
+  {/if}
+  {#if mode !== "demo"}
+    <details class="field">
+      <summary>{s.connect.advanced}</summary>
+      <label class="field">{s.connect.timeout}
+        <input type="number" min="0" max={mode === "ethernet" ? 30000 : 1020} required bind:value={profile.timeout_ms} disabled={busy} />
+      </label>
+      {#if mode !== "ethernet"}
+        <label class="row"><input type="checkbox" disabled={busy} bind:checked={profile.second} />{s.connect.second}</label>
+      {/if}
+      {#if serial}
+        <label class="field">{s.connect.serial}
+          <select bind:value={profile.speed} disabled={busy}>
+            <option value={0}>{s.connect.rates.auto}</option>
+            {#each [57600,115200,230400,500000,1000000,2000000] as baud}<option value={baud}>{baud}</option>{/each}
+          </select>
+        </label>
+        <label class="row"><input type="checkbox" disabled={busy} bind:checked={profile.rts_cts} />{s.connect.flow}</label>
+      {/if}
+    </details>
   {/if}
 
   <button class="primary wide" disabled={busy || !target}>

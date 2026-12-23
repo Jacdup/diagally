@@ -56,41 +56,29 @@ the cable, and can't reach an ECU through it:
   positive acknowledgement and prompt at each step. A failure requires fresh setup. `AT ST` can't make it wait past
   0.5 s for a reply, so diagally sends `STPTO 1020`.
 
-Not ported:
+### Connection options
 
-| Feature | ddt4all | Where it goes in diagally |
-|---|---|---|
-| **STN basic check.** `STP 53` tests basic STN protocol support (`opt_stn_basic`). ddt4all uses it only for the second CAN line. | `ELM.__init__` | with the second CAN line |
-| **Second CAN line.** For STN adapters rewired for another bus: `STP 53` (11-bit) or `STP 54` (29-bit), `STPBR 500000` or `STPBR 250000`. It probes with `0210C0` and falls back to `AT SP` on `CAN ERROR`. Off by default (`opt_can2`). | `set_can_500`, `set_can_250` | `Elm::connect_can` |
-| **UART speed switch.** `ST SBR <baud>` after connecting, then reopening the port at that speed. Off by default (`maxspeed`). | `change_device_speed` | after `Elm::open_serial` |
+- The connection panel saves the serial speed, RTS/CTS, CAN timeout and second-line selection per port. The defaults preserve automatic speed detection, no flow control and the full CAN timeout. A successful speed change requires a new identity response. The ELM327 handshake also checks the banner and final acknowledgement. The Renolink cable keeps its verified speed and timing.
+- An explicitly selected second CAN line requires an identified STN and successful `STP 53`. CAN setup uses `STP 53` or `54` and `STPBR` for the selected speed. A failed setup stops the operation. There is no automatic fallback to a different physical bus. These options have scripted tests only.
+- Ethernet accepts a gateway address and optional port in addition to discovery. The timeout covers connection, activation and ordinary replies. The gateway check asks for entity status and diagnostic power over UDP.
+- The Command tab shows the last 100 adapter exchanges and error counters. CAN scan markers and named ECU opens are recorded in the session log. Expert mode allows individual adapter status queries. Free-form changes to framing and raw bus traffic remain excluded from this input.
 
-## Adapter: other omissions
+## Adapter omissions
 
-- **UART speed switch on ELM327:** `ATBRD 45/23/11/8` for 57600, 115200, 230400 and 500000 baud (`change_device_speed`).
-- **Adapter types and per-type serial settings:**
-  - ddt4all's adapter types: STD_USB, STD_BT, STD_WIFI, OBDLINK, VLINKER, VGATE, ELS27, DERLEK.
-  - It saves settings per port (RTS/CTS, DSR/DTR, timeouts) in `core/elm/device_manager.py` and `options.py`.
-  - ELS27 V5 also gets `ATSP6`, `ATSH81` at connect.
-  - diagally uses one setting for every adapter: 8N1, no flow control.
-- **CAN timeout option:** `cantimeout` sends `AT ST`. diagally keeps `AT ST FF`, the most an ELM327 waits (1.02 s), as ddt4all does by default. ddt4all's 1500 ms while clearing faults (`param_widget.py` `clearDTC`) comes to the same `FF`.
-- **Logging:** diagally writes `elm_ddt.txt`, `ecu_ddt.txt` and `screens.txt` in ddt4all's formats, with UTC times, and not in the demo, as ddt4all. It leaves out the `Connect to: [<ECU>]` markers, so `tools/elm_traces.py` cuts no scan cases from diagally's logs
-- **Error counters:** frame errors, `BUFFER FULL`, `?`, `NO DATA`, timeouts, RX and CAN errors. diagally only uses frame errors and `BUFFER FULL`, to switch to manual flow control.
-- **Custom USB-CAN device** (`core/usbdevice`).
-- **DoIP settings:** the gateway's address, port and timeout. diagally finds cars itself. Also the entity status and power mode requests, which ddt4all defines but doesn't send, and TLS connections.
+- DSR/DTR handshaking, adapter-specific presets including ELS27 V5, the custom USB-CAN and J2534 backends, and DoIP TLS.
+- The per-screen CAN switch. Select the line before connecting so a saved session cannot continue on another bus.
 
 ## Session omissions (scanning, screens, faults)
 
 - **Scanning:**
-  - other CAN lines (`ecu_scanner.py` `scan`, `canline`)
+  - CAN lines beyond the primary and second STN bus
   - ISO 9141 addresses, which ddt4all doesn't scan either
-- **Writing to the adapter:** raw ELM commands (ddt4all's manual command sends them unchecked), and per-request ELM logging in the UI log.
+- **Adapter commands:** unchecked manual commands remain intentionally excluded.
 - **Simulation mode:** ddt4all's canned replies (`param_widget.py`, `ecu_scanner.py`).
 
 ## App omissions
 
-- **Screen colours:** colours from the layout. diagally uses its own light and dark theme.
-- **Refresh settings:** the refresh-rate setting, and the CAN-line choice per screen (`setCanLine`).
-- **Translations:** diagally is in English only so far; adding a language is one file (see [translating.md](translating.md)). ddt4all's `.po` files weren't converted, as they cover few of diagally's texts.
+The fixed layout offers the original screen, label and field colours. Live refresh delay is selectable from 100 to 2000 ms. Both preferences persist locally. French covers the main controls with English fallback. The remaining translations are outstanding (see [translating.md](translating.md)).
 
 ## Deliberate differences from ddt4all
 
@@ -160,7 +148,7 @@ Not ported:
   - `init_can` and `init_iso` do nothing: `can500`, `slow` and the like set the adapter up as diagally connects to an ECU.
   - Adapter lines (`at …`, `_…`) go to the adapter as typed, after which it is set up again on the next connection.
   - The open ECU is connected again when a macro ends.
-  - Not ported: the folder browser and macro list, running a single named macro, and logging adapter traffic to a separate file. The adapter session log has it all.
+  - Open a folder to select a command file or run one named macro. Optional ELM traffic logging appends to `macros.txt` in the log folder.
 - **CAN sniffer** (*Utilities*, ddt4all's `ui/sniffer`, `init_can_sniffer`, `monitor_can_bus`): listens for one frame of a message list and shows its values.
   - 29-bit IDs are listened for as such (`AT SP 7`/`9`, the whole ID in `AT CRA`). ddt4all keeps their last 3 digits as an 11-bit ID.
   - Lists without frames, which only name a bus speed, are left out, and the vehicle's lists come first.

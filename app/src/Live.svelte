@@ -6,6 +6,10 @@
   import { s } from "./strings";
   import SearchDropdown from "./SearchDropdown.svelte";
   import ScreenView from "./ScreenView.svelte";
+  import { delays, refreshDelay } from "./presentation";
+
+  let delay = $state(refreshDelay(localStorage.getItem("screen-delay")));
+  $effect(() => localStorage.setItem("screen-delay", String(delay)));
 
   let { ecu, expert }: { ecu: EcuView; expert: boolean } = $props();
 
@@ -70,7 +74,7 @@
           values = read;
           if (recording) recording.readings++;
         });
-        await pause(250);
+        await pause(delay);
       }
     })();
     return () => {
@@ -142,6 +146,12 @@
         </nav>
       {/snippet}
     </SearchDropdown>
+    <label class="row small">
+      {s.live.refresh}
+      <select bind:value={delay}>
+        {#each delays as ms}<option value={ms}>{ms} ms</option>{/each}
+      </select>
+    </label>
     {#if ecu.layout.screens[current]}
       {#key current}
       <ScreenView

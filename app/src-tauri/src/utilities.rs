@@ -72,13 +72,61 @@ impl Console for AppConsole<'_> {
     }
 }
 
+fn library(folder: &Path) -> Result<Definitions> {
+    let mut definitions = Definitions::default();
+    for dir in folder
+        .ancestors()
+        .take(2)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+    {
+        for (name, contents) in text_files(dir) {
+            definitions.add(&contents, &name).map_err(text)?;
+        }
+    }
+    Ok(definitions)
+}
+
+#[derive(Serialize)]
+pub struct Catalog {
+    files: Vec<String>,
+    names: Vec<String>,
+}
+
+#[tauri::command]
+pub fn macro_catalog(folder: PathBuf) -> Result<Catalog> {
+    let mut files: Vec<_> = fs::read_dir(&folder)
+        .map_err(text)?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.is_file()
+                && path
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("cmd"))
+        })
+        .filter_map(|path| path.into_os_string().into_string().ok())
+        .collect();
+    files.sort();
+    Ok(Catalog {
+        files,
+        names: library(&folder)?.macros.into_keys().collect(),
+    })
+}
+
 /// Runs the DDT2000 command macro at `path` on the adapter, in Expert mode only:
 /// it sends requests as written. Macros and variables come from the `.txt`
 /// files beside it and in the folder above, where DDT2000 keeps `init.txt`;
 /// included files are found in the same two folders. Its output comes as
 /// "macro-output" events. The open ECU is connected again afterwards.
 #[tauri::command]
-pub async fn run_macro(app: AppHandle, path: String) -> Result<()> {
+pub async fn run_macro(
+    app: AppHandle,
+    path: String,
+    name: Option<String>,
+    trace: Option<bool>,
+) -> Result<()> {
     let control = app.state::<MacroControl>();
     control.stop.store(false, Ordering::Relaxed);
     *control.key.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -87,32 +135,71 @@ pub async fn run_macro(app: AppHandle, path: String) -> Result<()> {
             return Err("Expert mode needed".into());
         }
         let file = PathBuf::from(&path);
-        let folders: Vec<&Path> = file
-            .parent()
-            .into_iter()
-            .flat_map(Path::ancestors)
-            .take(2)
-            .collect();
-        let mut definitions = Definitions::default();
-        // The folder above first, so the macro's own folder can redefine.
-        for folder in folders.iter().rev() {
-            for (name, contents) in text_files(folder) {
-                definitions.add(&contents, &name).map_err(text)?;
-            }
-        }
-        let contents = read(&file).ok_or_else(|| format!("Cannot read {path}"))?;
-        let mut include = |name: &str| folders.iter().find_map(|folder| read(&folder.join(name)));
-        let lines = macros::expand(&contents, &mut include).map_err(text)?;
+        let folder = if name.is_some() {
+            file.as_path()
+        } else {
+            file.parent().ok_or("No folder")?
+        };
+        let definitions = library(folder)?;
+        let lines = if let Some(name) = name {
+            definitions
+                .macros
+                .get(&name)
+                .ok_or("Missing macro")?
+                .clone()
+        } else {
+            let contents = read(&file).ok_or_else(|| format!("Cannot read {path}"))?;
+            let mut include = |name: &str| {
+                folder
+                    .ancestors()
+                    .take(2)
+                    .find_map(|dir| read(&dir.join(name)))
+            };
+            macros::expand(&contents, &mut include).map_err(text)?
+        };
+        let log = if trace == Some(true) && session(state)?.activity().is_some() {
+            let dir = crate::log_dir(app).ok_or("Log folder unavailable")?;
+            fs::create_dir_all(&dir).map_err(text)?;
+            Some(
+                fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(dir.join("macros.txt"))
+                    .map_err(text)?,
+            )
+        } else {
+            None
+        };
         let control = app.state::<MacroControl>();
         let mut console = AppConsole {
             app,
             control: &control,
         };
         session(state)?
-            .run_on_adapter(|adapter| macros::run(adapter, &definitions, &lines, &mut console))
+            .run_on_adapter(|adapter| {
+                adapter.log_macro(log);
+                let result = macros::run(adapter, &definitions, &lines, &mut console);
+                adapter.log_macro(None);
+                result
+            })
             .map_err(text)
     })
     .await
+}
+
+#[test]
+fn lists_command_files_and_prefers_local_macros() {
+    let root = std::env::temp_dir().join(format!("diagally-macros-{}", std::process::id()));
+    let dir = root.join("scripts");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(root.join("init.txt"), "read {\nATI\n}\nvoltage {\nATRV\n}").unwrap();
+    fs::write(dir.join("local.TXT"), "read {\nATDP\n}").unwrap();
+    fs::write(dir.join("menu.CMD"), "read").unwrap();
+    let catalog = macro_catalog(dir.clone()).unwrap();
+    assert_eq!(catalog.files.len(), 1);
+    assert_eq!(catalog.names, ["read", "voltage"]);
+    assert_eq!(library(&dir).unwrap().macros["read"], ["ATDP"]);
+    fs::remove_dir_all(root).unwrap();
 }
 
 /// Hands a typed key to the running macro's `if_key` lines.

@@ -3,7 +3,10 @@ import { operations } from "./operations";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
-export type Settings = { adapter: string; database: string; vehicle: string };
+export type Profile = { ethernet: boolean; speed: number; rts_cts: boolean; second: boolean; timeout_ms: number };
+export type GatewayStatus = { node: number | null; sockets: [number, number] | null; power: number | null; max_bytes: number | null };
+export type Activity = { exchanges: [string, string][] } & Record<"frames" | "buffer_full" | "unknown" | "no_data" | "timeouts" | "receive" | "can", number>;
+export type Settings = { adapter: string; database: string; vehicle: string; profiles: Record<string, Profile> };
 export type Port = { name: string; kind: "usb" | "bluetooth" | "other"; description: string };
 /** A car found on Ethernet: `address` is what `connect` takes. */
 export type EthernetCar = { address: string; vin: string };
@@ -42,8 +45,9 @@ export type Card = {
 export type Vehicles = { vehicles: [string, string][]; vehicle: string };
 export type Rect = { left: number; top: number; width: number; height: number };
 export type Font = { name: string; size: number; bold: boolean; italic: boolean };
-export type Label = { text: string; alignment: string; rect: Rect; font: Font };
-export type Field = { data: string; request: string; width: number; rect: Rect; font: Font };
+type Paint = { color: string; font_color: string };
+export type Label = Paint & { text: string; alignment: string; rect: Rect; font: Font };
+export type Field = Paint & { data: string; request: string; width: number; rect: Rect; font: Font };
 export type Button = {
   text: string;
   rect: Rect;
@@ -52,6 +56,7 @@ export type Button = {
   send: { request: string; delay: string }[];
 };
 export type Screen = {
+  color: string;
   width: number;
   height: number;
   labels: Label[];
@@ -249,7 +254,8 @@ export const api = {
   /** The CRC some ECUs keep beside the VIN, low byte first. */
   vinCrc: (vin: string) => invoke<string>("vin_crc", { vin }),
   /** Runs a DDT2000 command macro; its output comes as `onMacroOutput`. */
-  runMacro: (path: string) => invoke<void>("run_macro", { path }),
+  macroCatalog: (folder: string) => invoke<{ files: string[]; names: string[] }>("macro_catalog", { folder }),
+  runMacro: (path: string, name?: string, trace = false) => invoke<void>("run_macro", { path, name, trace }),
   macroKey: (key: string) => invoke<void>("macro_key", { key }),
   stopMacro: () => invoke<void>("stop_macro"),
   onMacroOutput: (handle: (output: MacroOutput) => void): Promise<UnlistenFn> =>
@@ -273,7 +279,11 @@ export const api = {
   adapters: () => invoke<Port[]>("adapters"),
   carsOnEthernet: () => invoke<EthernetCar[]>("cars_on_ethernet"),
   /** Opens the adapter, on a CAN bus at `canRate` kbit/s or at the speed it finds; its identity. */
-  connect: (adapter: string, canRate: number | null) => operations.run(() => invoke<string>("connect", { adapter, canRate })),
+  connect: (adapter: string, canRate: number | null, profile?: Profile) =>
+    operations.run(() => invoke<string>("connect", { adapter, canRate, profile })),
+  gatewayStatus: (address: string, timeoutMs: number) => invoke<GatewayStatus>("gateway_status", { address, timeoutMs }),
+  adapterActivity: () => invoke<Activity | null>("adapter_activity"),
+  adapterQuery: (line: string) => invoke<string>("adapter_query", { line }),
   /** Opens the ECU database ECU Edit needs, forgetting the last scan. */
   openDatabase: (database: string) => invoke<Vehicles>("open_database", { database }),
   disconnect: () => invoke<void>("disconnect"),

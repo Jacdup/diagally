@@ -59,6 +59,27 @@ struct Settings {
     vehicle: String,
     /// Last successful speed per serial port.
     baud_rates: BTreeMap<String, u32>,
+    profiles: BTreeMap<String, Profile>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+struct Profile {
+    ethernet: bool,
+    timeout_ms: u16,
+    second: bool,
+    speed: u32,
+    rts_cts: bool,
+}
+
+impl Profile {
+    fn timeout(&self) -> Result<Option<Duration>> {
+        match self.timeout_ms {
+            0 => Ok(None),
+            1..=30000 => Ok(Some(Duration::from_millis(self.timeout_ms.into()))),
+            _ => Err("Invalid timeout".into()),
+        }
+    }
 }
 
 /// A car's ECUs, saved to open them again without scanning.
@@ -106,6 +127,7 @@ struct State {
     /// What `session` was opened on, to open it again.
     adapter: String,
     can_rate: Option<elm::CanBitRate>,
+    profile: Profile,
     session: Option<DiagSession>,
     fault_clears: diagnostics::FaultClears,
     db: Option<Database>,
@@ -267,6 +289,7 @@ fn session_log(app: &AppHandle) -> Option<SessionLog> {
 /// no ECUs until a database is opened), returning it and its identity. Port
 /// 13400 is a car's DoIP gateway.
 fn open_adapter(
+    profile: &Profile,
     can_rate: Option<elm::CanBitRate>,
     adapter: &str,
     app: &AppHandle,
@@ -275,11 +298,12 @@ fn open_adapter(
         let simulated = Simulator::new(Database::empty());
         return Ok((Box::new(simulated), SIMULATOR.to_owned()));
     }
-    if adapter
-        .rsplit_once(':')
-        .is_some_and(|(_, port)| port == doip::PORT.to_string())
+    if profile.ethernet
+        || adapter
+            .rsplit_once(':')
+            .is_some_and(|(_, port)| port == doip::PORT.to_string())
     {
-        let mut car = Doip::connect(adapter).map_err(text)?;
+        let mut car = Doip::connect_with_timeout(adapter, profile.timeout()?).map_err(text)?;
         if let Some(log) = session_log(app) {
             car.log_to(log);
         }
@@ -288,6 +312,8 @@ fn open_adapter(
     }
     if adapter.contains(':') {
         let mut elm = Elm::open_tcp(adapter, session_log(app)).map_err(text)?;
+        elm.set_can_options(profile.timeout_ms, profile.second)
+            .map_err(text)?;
         elm.set_can_rate(can_rate);
         let identity = elm.identity().to_owned();
         Ok((Box::new(elm), identity))
@@ -298,7 +324,16 @@ fn open_adapter(
             .get(adapter)
             .copied()
             .unwrap_or(BAUD_RATE);
-        let mut elm = Elm::open_serial(adapter, first, session_log(app)).map_err(text)?;
+        let mut elm = Elm::open_configured(
+            adapter,
+            first,
+            profile.speed,
+            profile.rts_cts,
+            session_log(app),
+        )
+        .map_err(text)?;
+        elm.set_can_options(profile.timeout_ms, profile.second)
+            .map_err(text)?;
         // Trying it first next time saves probing the other speeds.
         if let Some(rate) = elm.baud_rate() {
             settings.baud_rates.insert(adapter.into(), rate);
@@ -321,7 +356,7 @@ fn recover(state: &mut State, app: &AppHandle, error: Error) -> String {
     };
     invalidate_vehicle(state, app);
     let resume = old.release_adapter();
-    let reopened = open_adapter(state.can_rate, &state.adapter, app)
+    let reopened = open_adapter(&state.profile, state.can_rate, &state.adapter, app)
         .and_then(|(link, _)| resume(link).map_err(text));
     match reopened {
         Ok(session) => {
@@ -502,7 +537,12 @@ async fn cars_on_ethernet() -> Result<Vec<EthernetCar>> {
 /// Opens `adapter`, returning its identity. OBD needs nothing more; ECU Edit
 /// opens a database.
 #[tauri::command]
-async fn connect(app: AppHandle, adapter: String, can_rate: Option<u16>) -> Result<String> {
+async fn connect(
+    app: AppHandle,
+    adapter: String,
+    can_rate: Option<u16>,
+    profile: Option<Profile>,
+) -> Result<String> {
     work(app, move |state, app| {
         reset(state);
         state.can_rate = match can_rate {
@@ -511,9 +551,13 @@ async fn connect(app: AppHandle, adapter: String, can_rate: Option<u16>) -> Resu
             Some(500) => Some(elm::CanBitRate::Kbps500),
             _ => return Err("Invalid CAN speed".into()),
         };
-        let (link, identity) = open_adapter(state.can_rate, &adapter, app)?;
+        state.profile = profile.unwrap_or_default();
+        let (link, identity) = open_adapter(&state.profile, state.can_rate, &adapter, app)?;
         state.adapter = adapter.clone();
         let mut settings = load_settings(app);
+        settings
+            .profiles
+            .insert(adapter.clone(), state.profile.clone());
         settings.adapter = adapter;
         save_settings(app, &settings);
         let mut session = Session::new(link);
@@ -1000,6 +1044,44 @@ async fn clear_faults(app: AppHandle) -> Result<()> {
     .await
 }
 
+#[tauri::command]
+async fn gateway_status(address: String, timeout_ms: u16) -> Result<doip::Status> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let timeout = Profile {
+            timeout_ms,
+            ..Profile::default()
+        }
+        .timeout()?
+        .unwrap_or(DISCOVERY_WAIT);
+        doip::status(&address, timeout).map_err(text)
+    })
+    .await
+    .map_err(text)?
+}
+
+#[tauri::command]
+async fn adapter_activity(app: AppHandle) -> Result<serde_json::Value> {
+    work(app, |state, _| {
+        serde_json::to_value(session(state)?.activity()).map_err(text)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn adapter_query(app: AppHandle, line: String) -> Result<String> {
+    let query = elm::status_query(&line).ok_or("Unsupported query")?;
+    work(app, move |state, app| {
+        if !state.expert {
+            return Err("Expert mode needed".into());
+        }
+        on_session(state, app, Job::Definition, |s| {
+            s.run_on_adapter(|a| a.command(&query))
+                .map_err(Error::Adapter)
+        })
+    })
+    .await
+}
+
 /// Sends a request typed in hex by the user to the open ECU. Its reply, as hex.
 #[tauri::command]
 async fn send_command(app: AppHandle, command: String) -> Result<String> {
@@ -1047,6 +1129,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             utilities::vin_crc,
             utilities::run_macro,
+            utilities::macro_catalog,
             utilities::macro_key,
             utilities::stop_macro,
             plugin_windows::plugin_list,
@@ -1082,6 +1165,9 @@ fn main() {
             read_faults,
             clear_faults,
             send_command,
+            gateway_status,
+            adapter_activity,
+            adapter_query,
             tester_present,
             set_expert,
             diagnostics::list_systems,

@@ -3,8 +3,7 @@
 //! adapters (OBDLink and others) are found when opened and do ISO-TP themselves
 //! (`stn`).
 //!
-//! Not ported yet, notably the STN chip's second CAN line and UART speed
-//! switching: see docs/not-ported.md.
+//! Adapter-specific options and restrictions are listed in docs/not-ported.md.
 
 use std::fmt;
 use std::io;
@@ -17,9 +16,12 @@ use crate::proto::NegativeResponse;
 use crate::proto::isotp;
 use crate::transport::{self, Link, SerialPort, Tcp, Transport};
 
+mod activity;
+pub use activity::{Activity, status_query};
 mod adapter_io;
 mod command;
 pub(crate) mod log;
+mod options;
 mod transaction;
 pub(crate) use transaction::answers;
 pub use transaction::validate;
@@ -188,6 +190,10 @@ impl Rate {
 
 pub struct Elm<T> {
     transport: T,
+    pub(crate) activity: Activity,
+    pub(crate) macro_log: Option<std::fs::File>,
+    can_timeout: String,
+    second_line: bool,
     // Only opening a fresh transport can restore synchronization.
     synchronized: bool,
     identity: String,
@@ -364,6 +370,10 @@ impl<T: Transport> Elm<T> {
     fn new(transport: T) -> Self {
         Self {
             transport,
+            activity: Activity::default(),
+            macro_log: None,
+            can_timeout: command::NORMAL_REPLY_TIMEOUT.into(),
+            second_line: false,
             synchronized: true,
             identity: String::new(),
             bus: Bus::None,
@@ -391,21 +401,7 @@ impl<T: Transport> Elm<T> {
     pub fn command(&mut self, line: &str) -> Result<String, Error> {
         self.hold_flow_control(false)?;
         let reply = self.raw(line)?;
-        let query = line.replace(' ', "").to_ascii_uppercase();
-        if !matches!(
-            query.as_str(),
-            command::READ_FIRMWARE_ID
-                | command::READ_ADAPTER_DESCRIPTION
-                | command::READ_ADAPTER_IDENTIFIER
-                | command::DESCRIBE_PROTOCOL
-                | command::READ_PROTOCOL_NUMBER
-                | command::READ_SUPPLY_VOLTAGE
-                | command::DUMP_RECEIVE_BUFFER
-                | command::READ_CAN_STATUS
-                | command::READ_ACTIVITY_MONITOR_COUNT
-                | command::READ_STN_FIRMWARE_ID
-                | command::READ_STN_HARDWARE_ID
-        ) {
+        if status_query(line).is_none() {
             self.invalidate();
         }
         self.ensure_sync()?;
@@ -508,7 +504,7 @@ impl<T: Transport> Elm<T> {
             }
             _ => vec![format!("{} {tx}", command::SET_HEADER)],
         };
-        let protocol = can_protocol(rate.unwrap_or(self.car_rate.speed()), extended);
+        let speed = rate.unwrap_or(self.car_rate.speed());
         // An STN chip does ISO-TP itself: it adds and strips the frame headers
         // (CAF1), splits and joins messages (STCSEGT, STCSEGR) and answers the
         // ECU's first frames (STCFCPA). Plain ELMs get CAF0 again, as in ddt4all.
@@ -544,16 +540,14 @@ impl<T: Transport> Elm<T> {
                 command::USE_CUSTOM_FLOW_CONTROL_HEADER_AND_DATA.into(),
             ])
             .collect();
-        let protocol: Vec<String> = [
-            command::NORMAL_REPLY_TIMEOUT,
-            command::ADAPTIVE_TIMING_OFF,
-            protocol,
-        ]
-        .map(String::from)
-        .into();
+        let mut protocol = vec![
+            self.can_timeout.clone(),
+            command::ADAPTIVE_TIMING_OFF.into(),
+        ];
+        protocol.extend(self.protocol_commands(speed, extended));
         // The Renolink cable forgets the header on AT SP, so there the protocol goes
         // first. It forgets the filter and formatting too, which follow anyway.
-        let (first, then) = if self.is_renolink() {
+        let (first, then) = if self.is_renolink() || self.second_line {
             (protocol, addressing)
         } else {
             (addressing, protocol)
@@ -577,7 +571,7 @@ impl<T: Transport> Elm<T> {
         let mut refused = false;
         for command in commands.chain(pairing) {
             if !self.ack(&command)? {
-                if !command.starts_with("ST") {
+                if !command.starts_with("ST") || command.starts_with("STP") {
                     return Err(Error::Configuration(command));
                 }
                 refused = true;
@@ -655,18 +649,22 @@ impl<T: Transport> Elm<T> {
         self.bus = Bus::None;
         self.session = None;
         self.mark("Init CAN sniffer");
+        let protocols = self.protocol_commands(rate, extended);
         let setup = [
             command::WARM_START,
             command::ECHO_ON,
             command::LINEFEEDS_OFF,
             command::HEADERS_OFF,
             command::DISPLAY_CAN_DLC_OFF,
-            can_protocol(rate, extended),
+        ]
+        .into_iter()
+        .chain(protocols.iter().map(String::as_str))
+        .chain([
             command::SPACES_OFF,
             command::ALLOW_LONG_MESSAGES,
             command::CAN_FORMATTING_OFF,
             &filter,
-        ];
+        ]);
         for command in setup {
             self.configure(command)?;
         }
@@ -909,6 +907,9 @@ impl<T: Transport> Elm<T> {
                 .and_then(|reply| self.await_pending(&payload, reply)),
         };
         let outcome = outcome.and_then(|reply| validate(&payload, reply));
+        if matches!(outcome, Err(Error::Frames(ref e)) if !matches!(e, isotp::Error::NoReply)) {
+            self.activity.frames += 1;
+        }
         self.answered |= outcome.is_ok();
         if outcome.is_ok()
             && matches!(self.bus, Bus::Can { rate: None, .. })
@@ -942,12 +943,12 @@ impl<T: Transport> Elm<T> {
         let reply = self.request(request);
         self.ensure_sync()?;
         if quick && self.bus != Bus::None {
-            self.configure(command::NORMAL_REPLY_TIMEOUT)?;
+            self.configure(&self.can_timeout.clone())?;
         }
         reply
     }
 
-    fn mark(&mut self, what: &str) {
+    pub(crate) fn mark(&mut self, what: &str) {
         if let Some(log) = &mut self.log {
             log.mark(what);
         }

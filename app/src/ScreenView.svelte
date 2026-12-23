@@ -4,6 +4,11 @@
   import { confirm, report } from "./notice.svelte";
   import Segmented from "./Segmented.svelte";
   import { s } from "./strings";
+  import { layoutColor } from "./presentation";
+
+  let original = $state(localStorage.getItem("layout-colors") === "true");
+  $effect(() => localStorage.setItem("layout-colors", String(original)));
+  const paint = (color: string) => original ? layoutColor(color) : undefined;
 
   let {
     name,
@@ -162,6 +167,9 @@
           {recording === null ? s.live.record : s.live.stopRecording(recording)}
         </button>
       {/if}
+      {#if mode === "layout" && screen.width}
+        <label class="row small"><input type="checkbox" bind:checked={original} />{s.live.colors}</label>
+      {/if}
       <Segmented label={s.live.view} options={{ list: s.live.list, layout: s.live.layout }} bind:value={mode} />
     </div>
   </div>
@@ -192,7 +200,7 @@
   {:else}
     <div class="canvas-wrap" bind:clientWidth={width}>
       <div class="canvas-size" style="width:{px(screen.width) * scale}px;height:{px(screen.height) * scale}px">
-        <div class="canvas" style="width:{px(screen.width)}px;height:{px(screen.height)}px;transform:scale({scale})">
+        <div class="canvas" style:background-color={paint(screen.color)} style="width:{px(screen.width)}px;height:{px(screen.height)}px;transform:scale({scale})">
           {#each labels as label, i (i)}
             {@const picture = pictureName(label.text)}
             {#if picture !== null && pictures.has(picture)}
@@ -200,6 +208,7 @@
             {:else}
               <div
                 class="label"
+                style:background-color={paint(label.color)} style:color={paint(label.font_color)}
                 class:frame={picture !== null || !label.text.trim()}
                 style="{box(label.rect)};font-size:{fontSize(label.font.size)};font-weight:{label.font.bold
                   ? 600
@@ -210,14 +219,16 @@
             {/if}
           {/each}
           {#each screen.displays as field, i (i)}
-            <div class="display" style="{box(field.rect)};font-size:{fontSize(field.font.size)}" title={problem(field)}>
-              <span class="name" style="width:{px(field.width)}px">{field.data}</span>
+            <div class="display" style:background-color={paint(field.color)}
+              style="{box(field.rect)};font-size:{fontSize(field.font.size)}" title={problem(field)}>
+              <span class="name" style:color={paint(field.font_color)} style="width:{px(field.width)}px">{field.data}</span>
               <span class="value" class:missing={value(field) === null}>{shown(field)}</span>
             </div>
           {/each}
           {#each screen.inputs as field, i (i)}
-            <div class="display" style="{box(field.rect)};font-size:{fontSize(field.font.size)}">
-              <span class="name" style="width:{px(field.width)}px">{field.data}</span>
+            <div class="display" style:background-color={paint(field.color)}
+              style="{box(field.rect)};font-size:{fontSize(field.font.size)}">
+              <span class="name" style:color={paint(field.font_color)} style="width:{px(field.width)}px">{field.data}</span>
               {@render input(field)}
             </div>
           {/each}

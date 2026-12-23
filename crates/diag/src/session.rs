@@ -47,6 +47,11 @@ pub(crate) const TRANSFERS: [u8; 4] = [0x34, 0x35, 0x36, 0x37];
 /// What a session needs from an adapter: `Elm` provides it; tests and a
 /// simulator can stand in.
 pub trait Adapter {
+    fn activity(&self) -> Option<&elm::Activity> {
+        None
+    }
+    fn log_macro(&mut self, _file: Option<std::fs::File>) {}
+    fn mark_target(&mut self, _name: &str, _address: &str) {}
     /// Only transports with physical OBD CAN addressing may opt in.
     fn obd_rate(&self) -> Result<Option<CanBitRate>, elm::Error> {
         Err(elm::Error::Invalid(
@@ -121,6 +126,16 @@ pub trait Adapter {
 }
 
 impl<T: Transport> Adapter for Elm<T> {
+    fn activity(&self) -> Option<&elm::Activity> {
+        Some(&self.activity)
+    }
+    fn log_macro(&mut self, file: Option<std::fs::File>) {
+        self.macro_log = file;
+    }
+    fn mark_target(&mut self, name: &str, address: &str) {
+        let name = name.replace(['\r', '\n', ']'], " ");
+        self.mark(&format!("Connect to: [{name}] Addr: {address}"));
+    }
     fn obd_rate(&self) -> Result<Option<CanBitRate>, elm::Error> {
         Ok(self.known_rate())
     }
@@ -185,6 +200,15 @@ impl<T: Transport> Adapter for Elm<T> {
 
 /// So an app can pick the adapter at run time.
 impl<A: Adapter + ?Sized> Adapter for Box<A> {
+    fn activity(&self) -> Option<&elm::Activity> {
+        (**self).activity()
+    }
+    fn log_macro(&mut self, file: Option<std::fs::File>) {
+        (**self).log_macro(file);
+    }
+    fn mark_target(&mut self, name: &str, address: &str) {
+        (**self).mark_target(name, address);
+    }
     fn obd_rate(&self) -> Result<Option<CanBitRate>, elm::Error> {
         (**self).obd_rate()
     }
@@ -458,6 +482,10 @@ pub struct Session<A> {
 }
 
 impl<A: Adapter> Session<A> {
+    pub fn activity(&self) -> Option<&elm::Activity> {
+        self.adapter.activity()
+    }
+
     pub fn new(adapter: A) -> Self {
         Self {
             adapter,
@@ -749,6 +777,9 @@ impl<A: Adapter> Session<A> {
             return Ok(None);
         };
         let connected = self.adapter.connect_can(address, tx, rx, None);
+        if connected.is_ok() {
+            self.adapter.mark_target("SCAN", address);
+        }
         Ok(self.identify(connected)?.map(|ident| {
             (
                 ident,
@@ -883,6 +914,7 @@ impl<A: Adapter> Session<A> {
     pub fn open(&mut self, file: EcuFile) -> Result<(), Error> {
         self.ecu = None;
         self.connect(&file.obd)?;
+        self.adapter.mark_target(&file.name, &file.obd.address);
         let sessions = diagnostic_sessions(&file);
         let session = screens_session(&sessions);
         let tester_present = file
