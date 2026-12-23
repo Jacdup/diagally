@@ -1,0 +1,17 @@
+import type { Strings } from "../strings";
+
+export default {
+  back: "Voltar", settings: "Definições", cancel: "Cancelar", close: "Fechar", disconnect: "Desligar",
+  screens: { ecu: "Centralinas", diagnostics: "Diagnóstico", dashboards: "Painéis", logs: "Registos" },
+  connect: { title: "Ligar o adaptador", connect: "Ligar", connection: "Ligação", address: "Endereço", port: "Porta", refresh: "Procurar novamente", car: "Veículo" },
+  vehicle: { scan: "Analisar", rescan: "Analisar novamente", save: "Guardar veículo" },
+  ecu: { live: "Dados em tempo real", faults: "Avarias", info: "Informação", command: "Comando" },
+  live: { record: "Gravar", list: "Lista", layout: "Disposição" },
+  diagnostics: { tabs: { obd: "Avarias OBD", ecu: "Avarias das centralinas", readiness: "Estado dos monitores", systems: "Testes do sistema" } },
+  dashboards: { filter: "Procurar um valor", addValue: "Adicionar valor", add: "Adicionar" },
+  logs: { trips: "Estatísticas de viagem", now: "Agora", start: "Iniciar gravação", stop: "Parar gravação", date: "Data", distance: "Distância", export: "Exportar CSV" },
+  settingsPanel: { units: "Unidades", expert: "Modo avançado" },
+  utilities: { title: "Ferramentas" },
+  chooser: { search: "Procurar" },
+  editor: { title: "Editor de definições", folder: "Abrir pasta", create: "Nova centralina" },
+} satisfies Strings;

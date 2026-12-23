@@ -1,6 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { merge, pick } from "./i18n.ts";
+import { readdirSync } from "node:fs";
+
+test("each language offers the main navigation and recording controls", async () => {
+  const locales = new URL("./locales/", import.meta.url);
+  for (const file of readdirSync(locales).filter(name => name.endsWith(".ts"))) {
+    const { default: lang } = await import(new URL(file, locales).href);
+    for (const label of [lang.screens.ecu, lang.screens.diagnostics, lang.screens.dashboards,
+      lang.screens.logs, lang.logs.start, lang.logs.stop, lang.connect.connect, lang.disconnect]) {
+      assert.ok(label.trim(), file);
+    }
+    assert.notEqual(lang.logs.start, lang.logs.stop, file);
+  }
+});
 
 test("picks the first of the user's languages there is", () => {
   const have = ["en", "fr", "pt-BR"];

@@ -74,7 +74,7 @@ the cable, and can't reach an ECU through it:
 
 ## App omissions
 
-The fixed layout offers the original screen, label and field colours. Live refresh delay is selectable from 100 to 2000 ms. Both preferences persist locally. French covers the main controls with English fallback. The remaining translations are outstanding (see [translating.md](translating.md)).
+The fixed layout offers the original screen, label and field colours. Live refresh delay is selectable from 100 to 2000 ms. Both preferences persist locally. The main controls have partial translations in 15 languages. Untranslated text, including most readings, uses English (see [translating.md](translating.md)).
 
 ## Deliberate differences from ddt4all
 

@@ -17,6 +17,8 @@ export default {
 
 diagally uses the first language in the system's list that has a translation: the exact tag first ("pt-BR"), then the language alone ("pt"). If none of them has one, it uses English. A new file needs no other change.
 
+The main navigation, connection, scan, dashboard and recording controls have partial translations in Czech, Dutch, French, German, Hungarian, Italian, Polish, Portuguese, Romanian, Russian, Serbian, Simplified Chinese, Spanish, Turkish and Ukrainian. These translations use the labels in this app. Advanced options, warnings and many reading names still use English.
+
 ## What stays in English
 
 - Messages from the Rust side: errors and adapter replies.
