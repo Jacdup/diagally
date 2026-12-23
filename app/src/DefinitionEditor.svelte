@@ -7,7 +7,8 @@
   import SearchDropdown from "./SearchDropdown.svelte";
   import { s } from "./strings";
 
-  let { loaded }: { loaded: boolean } = $props();
+  let { database }: { database: string } = $props();
+  const loaded = $derived(!!database);
   const t = $derived(s.editor);
   let doc = $state(blank());
   let raw = $state<string>();
@@ -27,7 +28,7 @@
   let ident = $state<Ident>({ diagnostic_version: "", supplier_code: "", soft_version: "", version: "" });
   const fields = $derived(Object.keys(t.identity) as (keyof Ident)[]);
   const bus = ["CAN", "KWP2000", "ISO8", "DoIP"];
-  const list = $derived(loaded ? api.definitions(null, true) : Promise.resolve<Definition[]>([]));
+  const list = $derived(database ? api.definitions(null, true) : Promise.resolve<Definition[]>([]));
   const layout = $derived(doc.layout?.screens?.[screen]);
   const shown = $derived(doc.definition.obd);
   const json = () => JSON.stringify(doc, null, 2);

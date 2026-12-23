@@ -10,7 +10,9 @@ Choose **Demo**, connect and open **ECU Edit** to work without a vehicle. Keep a
 4. Drag labels, readings, inputs and buttons in the preview. Use arrow keys to move a selection one pixel or enter its position and size. **Selected item** also reaches objects hidden behind others. Use **Definition and layout** to edit scaling, labels, inputs and other fields. Raw layout coordinates use eighths of a pixel. Apply changes to preview them.
 5. **Export JSON** writes the definition, a `.targets` file and the layout if present. Choose a fresh filename ending in `.json`. Return to **Vehicle Config**, choose the database file and select the exported `.json.targets` file to load definitions in that folder.
 
-The edit view works on a copy. Export before closing it. A new definition with no identification records can be chosen manually. To simulate a matching ECU, include at least one identity and use a numeric diagnostic version.
+The editor works on a copy. Switching screens or opening another database keeps the current draft in memory. The list of definitions follows the open database. Export the draft before closing the app.
+
+A new definition with no identification records can be chosen manually. To simulate a matching ECU, include at least one identity and use a numeric diagnostic version.
 
 Use **Data editor** to search by reading, request or component name. Adjust scale and unit, edit descriptions, mark reference fields and set the minimum reply length. A field description appears when you hover over its name in Live. You can also search by description.
 

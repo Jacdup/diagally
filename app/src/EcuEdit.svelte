@@ -4,7 +4,6 @@
   import Utilities from "./Utilities.svelte";
   import Back from "./Back.svelte";
   import Database from "./Database.svelte";
-  import DefinitionEditor from "./DefinitionEditor.svelte";
   import { operating } from "./operations";
   import { s } from "./strings";
   import Ecu from "./Ecu.svelte";
@@ -20,6 +19,7 @@
     ecu = $bindable(),
     expert,
     scanOnly = false,
+    tab = $bindable("vehicle"),
   }: {
     /** The open database's path; empty until one is. */
     database: string;
@@ -31,10 +31,8 @@
     ecu: EcuView | null;
     expert: boolean;
     scanOnly?: boolean;
+    tab?: "vehicle" | "utilities" | "editor";
   } = $props();
-
-  let tab = $state<"vehicle" | "utilities" | "editor">("vehicle");
-  let visited = $state(false);
 
   /** Another database: the last scan's ECUs were the previous one's. */
   function opened(found: Vehicles) {
@@ -58,13 +56,8 @@
   <nav class="tabs" aria-label={s.screens.ecu}>
     <button aria-current={tab === "vehicle"} disabled={$operating} onclick={() => tab = "vehicle"}>{s.editor.vehicle}</button>
     <button aria-current={tab === "utilities"} disabled={$operating} onclick={() => tab = "utilities"}>{s.utilities.title}</button>
-    <button aria-current={tab === "editor"} disabled={$operating} onclick={() => { visited = true; tab = "editor"; }}>{s.editor.title}</button>
+    <button aria-current={tab === "editor"} disabled={$operating} onclick={() => tab = "editor"}>{s.editor.title}</button>
   </nav>
-  {#if visited}
-    <div hidden={tab !== "editor"}>
-      {#key database}<DefinitionEditor loaded={!!database} />{/key}
-    </div>
-  {/if}
 {/if}
 
 {#if tab === "utilities"}

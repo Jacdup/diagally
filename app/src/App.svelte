@@ -15,6 +15,7 @@
   import Dashboards from "./Dashboards.svelte";
   import Diagnostics, { type DiagnosticTab } from "./Diagnostics.svelte";
   import EcuEdit from "./EcuEdit.svelte";
+  import DefinitionEditor from "./DefinitionEditor.svelte";
   import Icon from "./Icon.svelte";
   import Logs from "./Logs.svelte";
   import Settings from "./Settings.svelte";
@@ -25,6 +26,11 @@
   const scans = setContext(FaultScans, new FaultScans());
   let diagnosticTab = $state<DiagnosticTab>("obd");
   let active = $state<ScreenId>(screens[0].id);
+  let ecuTab = $state<"vehicle" | "utilities" | "editor">("vehicle");
+  let editorVisited = $state(false);
+  $effect(() => {
+    if (ecuTab === "editor") editorVisited = true;
+  });
   /** The adapter's identity; empty while not connected. */
   let adapter = $state("");
   /** The open database's path; empty until one is opened. */
@@ -145,6 +151,7 @@
     scans.reset();
     diagnosticTab = "obd";
     adapter = identity;
+    ecuTab = "vehicle";
     database = "";
     vehicles = [];
     cards = [];
@@ -199,7 +206,7 @@
     {:else if screen.needs && !connected}
       <Connect {onconnected} />
     {:else if active === "ecu"}
-      <EcuEdit bind:database bind:vehicles bind:vehicle bind:cards bind:searched bind:ecu {expert} />
+      <EcuEdit bind:tab={ecuTab} bind:database bind:vehicles bind:vehicle bind:cards bind:searched bind:ecu {expert} />
     {:else if active === "diagnostics"}
       <Diagnostics bind:tab={diagnosticTab} {cards} {expert} {inventory}>
         <EcuEdit scanOnly bind:database bind:vehicles bind:vehicle bind:cards bind:searched bind:ecu {expert} />
@@ -209,6 +216,12 @@
     {:else if active === "logs"}
       <Logs {read} {units} {connected} {trip} {starting} {toggleRecording}
         onselection={(pids) => { if (trip) trip = { ...trip, pids }; }} />
+    {/if}
+    <!-- A draft belongs to the window. Only the available definitions follow the database. -->
+    {#if editorVisited}
+      <div hidden={!connected || active !== "ecu" || ecuTab !== "editor"}>
+        <DefinitionEditor {database} />
+      </div>
     {/if}
   </main>
 </div>
