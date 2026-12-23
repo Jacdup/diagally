@@ -56,3 +56,13 @@ export class TripSampler {
     return Promise.allSettled(this.pending);
   }
 }
+
+/** Keep columns aligned when the user changes selections between drives. */
+export function recordedIds(rows: TripRow[]) {
+  return [...new Set(rows.flatMap(({ day }) => Object.keys(day.readings ?? {}).map(Number)))].sort((a,b) => a-b);
+}
+
+/** Keep live choices in selection order, then include older recorded columns. */
+export function tableIds(selected: { id: number }[], groups: Map<string, TripRow[]>) {
+  return [...new Set([...selected.map((p) => p.id), ...recordedIds([...groups.values()].flat())])];
+}

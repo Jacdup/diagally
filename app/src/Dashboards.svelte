@@ -1,22 +1,33 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack, type Snippet } from "svelte";
   import { api, type Manufacturer, type ManufacturerSelection, type ObdPid } from "./api";
+  import SearchDropdown from "./SearchDropdown.svelte";
   import Segmented from "./Segmented.svelte";
-  import { availableGauges, savedGauges, savedStyle, trendSeconds, type Sample } from "./dashboards";
+  import { operating } from "./operations";
+  import { defaultGauges, availableGauges, savedGauges, savedStyle, trendSeconds, type Sample } from "./dashboards";
   import { interrupted, sample, visibleSample, type Live } from "./live";
   import { s } from "./strings";
   import { convert, type Units } from "./units";
   import Gauge from "./Gauge.svelte";
   import Icon from "./Icon.svelte";
 
-  let { units, read }: { units: Units; read: typeof api.obdRead } = $props();
+  let { units, read, logTable, onselection }: {
+    units: Units;
+    read: typeof api.obdRead;
+    logTable?: Snippet<[ObdPid[], Sample[], Record<number, number>, (id: number) => void]>;
+    onselection?: (pids: number[]) => void;
+  } = $props();
+
+  // Each screen has its own saved selection.
+  const key = untrack(() => logTable ? "logValues" : "gauges");
+  let search = $state("");
 
   /** The values the engine supports; null until it has said. */
   let pids = $state.raw<ObdPid[] | null>(null);
   /** Why the engine couldn't be found. */
   let failed = $state("");
   /** The gauges chosen, in order; kept for other cars where this one lacks some. */
-  let chosen = $state.raw(savedGauges(localStorage.getItem("gauges")));
+  let chosen = $state.raw(savedGauges(localStorage.getItem(key), key === "logValues" ? [] : defaultGauges));
   let style = $state(savedStyle(localStorage.getItem("dashboardStyle")));
   let samples = $state.raw<Sample[]>([]);
   $effect(() => localStorage.setItem("dashboardStyle", style));
@@ -24,21 +35,17 @@
   let live = $state.raw<Live>({ reading: null, last: null, error: "" });
   let now = $state(Date.now());
   const visible = $derived(visibleSample(live, now));
-  /** The value picked to add a gauge for. */
-  let adding = $state("");
   /** While the screen is shown. */
   let shown = true;
 
-  $effect(() => localStorage.setItem("gauges", JSON.stringify(chosen)));
+  $effect(() => localStorage.setItem(key, JSON.stringify(chosen)));
 
   const gauges = $derived(availableGauges(chosen, pids ?? []));
-  const addable = $derived(pids?.filter((pid) => !chosen.includes(pid.id)) ?? []);
+  const addable = $derived(pids?.filter((pid) => !chosen.includes(pid.id)
+    && name(pid.id).toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()))
+    .sort((a,b) => name(a.id).localeCompare(name(b.id))) ?? []);
 
-  // The first value left to add is the one picked, until another is.
-  $effect(() => {
-    if (!addable.some((pid) => String(pid.id) === adding)) adding = String(addable[0]?.id ?? "");
-  });
-  const name = (id: number) => (s.dashboards.pids as Record<number, string | undefined>)[id] ?? `PID ${id}`;
+  function name(id: number) { return s.dashboards.pids[id] ?? s.dashboards.unavailable; }
   const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
   /** A gauge's value and range in the user's units. */
@@ -75,11 +82,12 @@
     let generation: number;
     try {
       generation = await discover(selection);
-    } catch (error) {
-      failed = String(error);
+    } catch {
+      failed = s.dashboards.paused;
       return;
     }
     while (shown && hasPids) {
+      if ($operating || !gauges.length) { await pause(250); continue; }
       try {
         const reading = await read(gauges.map((pid) => pid.id));
         if (!shown) break;
@@ -91,29 +99,32 @@
         }
         const time = Date.now();
         samples = [
-          ...samples.filter((point) => point.time >= time - trendSeconds * 1000),
+          ...samples.filter((point) => point.time >= time - (logTable ? 300 : trendSeconds) * 1000),
           { time, values: reading.values },
         ];
         live = sample(reading, time);
-      } catch (error) {
+      } catch {
         if (!shown) break;
-        samples = [];
-        live = interrupted(live, error);
+        live = interrupted(live, s.dashboards.paused);
         await pause(1000);
         if (!shown) break;
         // A replacement may reject every PID selected on the previous car.
         try {
-          generation = await discover();
-        } catch (discoveryError) {
-          live = interrupted(live, discoveryError);
+          const next = await discover();
+          if (next !== generation) samples = [];
+          generation = next;
+        } catch {
+          live = interrupted(live, s.dashboards.none);
         }
       }
-      await pause(250);
+      await pause(logTable ? 1000 : 250);
     }
   }
 
-  function add() {
-    if (adding) chosen = [...chosen, Number(adding)];
+  function toggle(id: number) {
+    if ($operating) return;
+    chosen = chosen.includes(id) ? chosen.filter((v) => v !== id) : [...chosen, id];
+    onselection?.(availableGauges(chosen, pids ?? []).map((pid) => pid.id));
   }
 
   onMount(() => {
@@ -127,11 +138,13 @@
 </script>
 
 <section class="panel">
-  <div class="toolbar">
-    <h2>{s.screens.dashboards}</h2>
-    <span class="grow"></span>
-    <Segmented label={s.dashboards.style} options={s.dashboards.styles} bind:value={style} />
-  </div>
+  {#if !logTable}
+    <div class="toolbar">
+      <h2>{s.screens.dashboards}</h2>
+      <span class="grow"></span>
+      <Segmented label={s.dashboards.style} options={s.dashboards.styles} bind:value={style} />
+    </div>
+  {/if}
   {#if failed}
     <p class="problem">{failed}</p>
     <button onclick={() => start()}>{s.connect.refresh}</button>
@@ -156,15 +169,16 @@
     {/if}
   {:else}
     <div class="toolbar">
-      <label class="field inline">
-        <span>{s.dashboards.value}</span>
-        <select bind:value={adding} disabled={!addable.length}>
+      <SearchDropdown label={s.dashboards.addValue} placeholder={s.dashboards.filter}
+        bind:search disabled={$operating || !pids.some((pid) => !chosen.includes(pid.id))}>
+        {#snippet children(close)}
           {#each addable as pid (pid.id)}
-            <option value={String(pid.id)}>{name(pid.id)}</option>
+            <button onclick={() => { close(); toggle(pid.id); }}>{name(pid.id)}</button>
+          {:else}
+            <p class="muted small" role="status">{s.live.noneFound}</p>
           {/each}
-        </select>
-      </label>
-      <button class="primary" onclick={add} disabled={!addable.length}>{s.dashboards.add}</button>
+        {/snippet}
+      </SearchDropdown>
       {#if visible.reading}
         {@const reading = visible.reading}
         {#if reading.missing.length}
@@ -174,32 +188,36 @@
     </div>
     {#if live.error || (live.last !== null && !visible.reading)}
       <p class="problem" role="status">
-        {s.dashboards.paused} {live.error}
+        {live.error || s.dashboards.paused}
         {#if live.last !== null}{s.dashboards.age(Math.max(0, Math.floor((now - live.last) / 1000)))}{/if}
       </p>
     {/if}
-    <div class="gauges" class:digital={style === "digital"}>
-      {#each gauges as pid (pid.id)}
-        {@const dial = style === "instruments" && (pid.id === 12 || pid.id === 13)}
-        <div class="instrument" class:dial>
-          <Gauge label={name(pid.id)} id={pid.id} {dial} {samples} digital={style === "digital"} {...inUnits(pid)} />
-          <button
-            class="icon"
-            aria-label={s.dashboards.remove(name(pid.id))}
-            title={s.dashboards.remove(name(pid.id))}
-            onclick={() => (chosen = chosen.filter((id) => id !== pid.id))}
-          >
-            <Icon name="close" />
-          </button>
-        </div>
-      {:else}
-        <p class="muted">{s.dashboards.empty}</p>
-      {/each}
-    </div>
+    {#if !logTable}
+      <div class="gauges" class:digital={style === "digital"}>
+        {#each gauges as pid (pid.id)}
+          {@const dial = style === "instruments" && (pid.id === 12 || pid.id === 13)}
+          <div class="instrument" class:dial>
+            <Gauge label={name(pid.id)} id={pid.id} {dial} {samples} digital={style === "digital"} {...inUnits(pid)} />
+            <button
+              class="icon"
+              aria-label={s.dashboards.remove(name(pid.id))}
+              title={s.dashboards.remove(name(pid.id))}
+              onclick={() => toggle(pid.id)}
+            >
+              <Icon name="close" />
+            </button>
+          </div>
+        {:else}
+          <p class="muted">{s.dashboards.empty}</p>
+        {/each}
+      </div>
+    {/if}
   {/if}
+  {#if logTable}{@render logTable(gauges, samples, visible.reading?.values ?? {}, toggle)}{/if}
 </section>
 
 <style>
+  select { min-width: 0; max-width: min(54vw, 34rem); }
   .gauges {
     display: flex;
     flex-wrap: wrap;

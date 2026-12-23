@@ -2,6 +2,7 @@
   import { FaultScans } from "./faults";
   import { onMount, setContext } from "svelte";
   import { operations, operating } from "./operations";
+  import { availableGauges, savedGauges } from "./dashboards";
   import { TripSampler } from "./trips";
   import { reportVin } from "./diagnosticReport";
   import { api, type Card, type EcuView, type Trip } from "./api";
@@ -54,7 +55,7 @@
   async function read(pids: number[]) {
     const current = trip;
     const reading = await sampler.read(api.obdRead, pids, current);
-    if (current && current === trip) {
+    if (current && trip?.generation === current.generation) {
       if (reading.generation !== current.generation || reading.problem) {
         trip = undefined;
         report(reading.problem ? s.logs.saveFailed : s.logs.interrupted);
@@ -83,10 +84,16 @@
     starting = true;
     try {
       await sampler.finish();
-      const { generation } = await api.obdPids();
+      const { generation, pids: available } = await api.obdPids();
+      const chosen = savedGauges(localStorage.getItem("logValues"), []);
+      const pids = availableGauges(chosen, available).map((pid) => pid.id);
       const { value: vin } = reportVin(await api.vehicleInformation());
-      const next = { generation, vin };
+      const next = { generation, vin, pids };
       const first = await sampler.read(api.obdRead, [], { ...next, start: true });
+      if (first.problem) {
+        report(s.logs.saveFailed);
+        return;
+      }
       if (first.generation !== generation) {
         report(s.logs.unavailable);
         return;
@@ -212,7 +219,8 @@
     {:else if active === "dashboards"}
       <Dashboards {units} {read} />
     {:else if active === "logs"}
-      <Logs {units} {connected} {trip} {starting} {toggleRecording} />
+      <Logs {read} {units} {connected} {trip} {starting} {toggleRecording}
+        onselection={(pids) => { if (trip) trip = { ...trip, pids }; }} />
     {/if}
   </main>
 </div>

@@ -548,29 +548,14 @@ progress {
   font-weight: 600;
 }
 
-/* Only a narrow window needs it: see there. */
-.browse {
-  display: none;
-}
-
 .live {
   display: grid;
-  /* minmax(0, ...): wide screens scroll inside their pane, not the page. */
-  grid-template-columns: 230px minmax(0, 1fr);
-  gap: 1.25rem;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
   align-items: start;
 }
 
-.screens {
-  position: sticky;
-  top: 0;
-  max-height: calc(100dvh - 10.5rem);
-  overflow: hidden auto;
-}
-
-.screens input {
-  width: 100%;
-}
+.live > .drop { justify-self: start; }
 
 .screens summary {
   font-weight: 600;
@@ -1324,28 +1309,6 @@ dl.about dd {
   .toolbar .menu-list {
     left: 0;
     right: auto;
-  }
-
-  /* The list of screens or the open screen, not both. */
-  .browse {
-    display: block;
-    justify-self: start;
-  }
-
-  .live {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 0.75rem;
-  }
-
-  .live:not(.browsing) .screens,
-  .live.browsing .screen,
-  .live.browsing .browse {
-    display: none;
-  }
-
-  .screens {
-    position: static;
-    max-height: none;
   }
 
   .screen-head {

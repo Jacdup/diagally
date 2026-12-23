@@ -1,6 +1,6 @@
 <script lang="ts">
   import Icon, { type IconName } from "./Icon.svelte";
-  import { dialScale, trendPath, trendSeconds, type Sample } from "./dashboards";
+  import { readingText, dialScale, trendPath, trendSeconds, type Sample } from "./dashboards";
   import { s } from "./strings";
 
   let { id, label, value, unit, min, max, dial, digital, samples }: {
@@ -25,10 +25,7 @@
   const scale = $derived(dialScale(id, max));
   const limit = $derived(dial ? scale.max : max);
   const fraction = $derived(value === null ? 0 : Math.min(1, Math.max(0, (value - min) / (limit - min))));
-  const figure = $derived(value === null ? "\u2014" : value.toLocaleString(undefined, {
-    maximumFractionDigits: [0x14, 0x15, 0xf0].includes(id) ? 3 : id === 12 || id === 13 || Math.abs(value) >= 100 ? 0 : 1,
-    useGrouping: false,
-  }));
+  const figure = $derived(value === null ? "\u2014" : readingText(id, value, s.dashboards.states));
   const angle = (position: number) => -130 + 260 * position;
   const arc = "M-112.61 94.49 A147 147 0 1 1 112.61 94.49";
   const gradient = $props.id();
@@ -78,10 +75,10 @@
       {/if}
     </svg>
   {:else}
-    <div class="figure" aria-label={value === null ? s.dashboards.unavailable : undefined}>
+    <div class="figure" class:long={figure.length > 8} aria-label={value === null ? s.dashboards.unavailable : undefined}>
       {figure} <span>{unit}</span>
     </div>
-    {#if digital}
+    {#if digital && !s.dashboards.states[id]}
       <svg class="trend" viewBox="0 0 300 48" preserveAspectRatio="none" aria-hidden="true">
         <path d="M0 4H300 M0 24H300 M0 44H300" stroke="#354456" stroke-dasharray="3 4" />
         {#if value !== null}
@@ -156,6 +153,7 @@
     letter-spacing: -.035em;
   }
 
+  .long { font-size: 1.25rem; overflow-wrap: anywhere; }
   .figure span { font-size: 1.1rem; color: var(--ink); letter-spacing: normal; }
   .trend { display: block; width: 100%; height: 48px; }
   .period { display: block; text-align: right; color: #acbdd1; font-size: .8rem; }

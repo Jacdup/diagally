@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { defaultGauges, savedGauges, availableGauges, dialScale, savedStyle, trendPath } from "./dashboards.ts";
+import { defaultGauges, savedGauges, availableGauges, dialScale, savedStyle, trendPath, readingText } from "./dashboards.ts";
 
 test("keeps the gauges saved, none included", () => {
   assert.deepEqual(savedGauges("[13, 47]"), [13, 47]);
@@ -17,7 +17,7 @@ test("shows both Swift gauges by default and preserves saved choices across cars
 });
 
 test("falls back to the defaults when nothing usable is saved", () => {
-  for (const text of [null, "", "{", "42", '["0D"]', "[1.5]", "[300]", '{"0": 13}']) {
+  for (const text of [null, "", "{", "42", '["0D"]', "[1.5]", "[65536]", '{"0": 13}']) {
     assert.deepEqual(savedGauges(text), defaultGauges, String(text));
   }
 });
@@ -39,4 +39,16 @@ test("trends preserve time gaps and flat readings", () => {
   assert.ok(path.includes("L"));
   assert.ok(!path.includes("NaN"));
   assert.equal(trendPath(samples, 12), "");
+});
+
+test("keeps secondary sensors separate and never opts a new log into default gauges", () => {
+  assert.deepEqual(savedGauges("[20,276,20]"), [20,276]);
+  assert.deepEqual(savedGauges(null, []), []);
+  assert.deepEqual(availableGauges([276,20], [{id: 20}]), [{id: 20}]);
+});
+
+test("formats fault, switch and fractional sensor readings", () => {
+  assert.equal(readingText(2, 0xc123, {}), "U0123");
+  assert.equal(readingText(1, 0, {1: {0: "Off"}}), "Off");
+  assert.equal(readingText(0x124, 0.005, {}), (0.005).toLocaleString());
 });

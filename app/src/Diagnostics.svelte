@@ -6,7 +6,7 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
   import { operating } from "./operations";
-  import { type Card } from "./api";
+  import type { Card } from "./api";
   import { s } from "./strings";
   import DiagnosticReport from "./DiagnosticReport.svelte";
   import EcuFaults from "./EcuFaults.svelte";

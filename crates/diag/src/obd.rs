@@ -75,111 +75,16 @@ const fn ecu(request_id: &'static str, response_id: &'static str) -> Ecu {
     }
 }
 
-/// The fuel the engine runs on: a code (1 petrol, 4 diesel…), not a measure,
-/// so no gauge shows it.
+mod catalog;
+mod field;
+pub use field::{Pid, find, signal};
+use field::{field, record};
+
 pub const FUEL_TYPE: u8 = 0x51;
-
-/// A value of service 01, linear in its data bytes read as one big-endian number.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Pid {
-    pub id: u8,
-    pub unit: &'static str,
-    /// Data bytes in a reply.
-    len: usize,
-    scale: f64,
-    offset: f64,
-    /// The range a gauge shows.
-    pub min: f64,
-    pub max: f64,
-}
-
-const fn pid(
-    id: u8,
-    unit: &'static str,
-    len: usize,
-    scale: f64,
-    offset: f64,
-    range: (f64, f64),
-) -> Pid {
-    Pid {
-        id,
-        unit,
-        len,
-        scale,
-        offset,
-        min: range.0,
-        max: range.1,
-    }
-}
-
-/// The values diagally reads, with ISO 15031-5's formulas. Another is one more row.
-pub const PIDS: [Pid; 21] = [
-    // Calculated engine load.
-    pid(0x04, "%", 1, 100.0 / 255.0, 0.0, (0.0, 100.0)),
-    // Coolant temperature.
-    pid(0x05, "°C", 1, 1.0, -40.0, (-40.0, 130.0)),
-    // Short and long term fuel trims, bank 1.
-    pid(0x06, "%", 1, 100.0 / 128.0, -100.0, (-25.0, 25.0)),
-    pid(0x07, "%", 1, 100.0 / 128.0, -100.0, (-25.0, 25.0)),
-    // Intake manifold pressure.
-    pid(0x0B, "kPa", 1, 1.0, 0.0, (0.0, 255.0)),
-    // Engine speed.
-    pid(0x0C, "rpm", 2, 0.25, 0.0, (0.0, 7000.0)),
-    // Vehicle speed.
-    pid(0x0D, "km/h", 1, 1.0, 0.0, (0.0, 220.0)),
-    // Ignition timing advance.
-    pid(0x0E, "?", 1, 0.5, -64.0, (-64.0, 64.0)),
-    // Intake air temperature.
-    pid(0x0F, "°C", 1, 1.0, -40.0, (-40.0, 80.0)),
-    // Mass air flow.
-    pid(0x10, "g/s", 2, 0.01, 0.0, (0.0, 200.0)),
-    // Throttle position.
-    pid(0x11, "%", 1, 100.0 / 255.0, 0.0, (0.0, 100.0)),
-    // Engine run time since start, in seconds.
-    pid(0x1F, "s", 2, 1.0, 0.0, (0.0, 65535.0)),
-    // Fuel level.
-    pid(0x2F, "%", 1, 100.0 / 255.0, 0.0, (0.0, 100.0)),
-    // Distance since fault codes were cleared.
-    pid(0x31, "km", 2, 1.0, 0.0, (0.0, 65535.0)),
-    // Barometric pressure.
-    pid(0x33, "kPa", 1, 1.0, 0.0, (70.0, 110.0)),
-    // Control module voltage: the battery's, as the engine ECU sees it.
-    pid(0x42, "V", 2, 0.001, 0.0, (8.0, 16.0)),
-    // Ambient air temperature.
-    pid(0x46, "°C", 1, 1.0, -40.0, (-40.0, 50.0)),
-    pid(FUEL_TYPE, "", 1, 1.0, 0.0, (0.0, 255.0)),
-    // Engine oil temperature.
-    pid(0x5C, "°C", 1, 1.0, -40.0, (-40.0, 150.0)),
-    // Engine fuel rate.
-    pid(0x5E, "L/h", 2, 0.05, 0.0, (0.0, 30.0)),
-    // Odometer.
-    pid(0xA6, "km", 4, 0.1, 0.0, (0.0, 429496729.5)),
-];
-
-impl Pid {
-    pub fn decode(&self, data: &[u8]) -> f64 {
-        let raw = data.iter().fold(0u64, |n, &byte| n << 8 | u64::from(byte));
-        raw as f64 * self.scale + self.offset
-    }
-
-    /// The data bytes for `value`, within what they can hold: the simulator's replies.
-    pub(crate) fn encode(&self, value: f64) -> Vec<u8> {
-        let most = (1u64 << (8 * self.len)) - 1;
-        let raw = ((value - self.offset) / self.scale)
-            .round()
-            .clamp(0.0, most as f64) as u64;
-        raw.to_be_bytes()[8 - self.len..].to_vec()
-    }
-}
-
-pub const TRIP_COUNTERS: [u8; 3] = [0x1F, 0x31, 0xA6];
+pub const TRIP_COUNTERS: [u16; 3] = [0x1f, 0x31, 0xa6];
 
 fn is_dashboard_pid(id: u8) -> bool {
-    !TRIP_COUNTERS.contains(&id) && id != FUEL_TYPE && find(id).is_some()
-}
-
-pub fn find(id: u8) -> Option<&'static Pid> {
-    PIDS.iter().find(|pid| pid.id == id)
+    id != MONITOR_STATUS && find(id).is_some()
 }
 
 /// Evidence is scoped to this connection. A PID bitmap does not imply
@@ -188,6 +93,7 @@ pub fn find(id: u8) -> Option<&'static Pid> {
 struct Capabilities {
     pids: [Vec<u8>; 2],
     single_only: [bool; 2],
+    lengths: [BTreeMap<u8, usize>; 2],
     services: BTreeMap<u8, Availability>,
 }
 
@@ -199,6 +105,7 @@ pub(crate) struct Link {
     dashboard_manufacturer: Option<Manufacturer>,
     profiles: BTreeMap<&'static str, Capabilities>,
     pub supported: Vec<u8>,
+    fields: BTreeMap<u8, Vec<u16>>,
 }
 
 fn unavailable(error: &elm::Error) -> bool {
@@ -342,9 +249,11 @@ fn discover_pass<A: Adapter + ?Sized>(
                 for (uds, first) in bitmaps {
                     profile.pids[usize::from(uds)] = supported(adapter, uds, first)?;
                 }
-                let ids: Vec<_> = profile.pids.iter().flatten().copied().collect();
+                let mut ids: Vec<_> = profile.pids.iter().flatten().copied().collect();
+                ids.sort_unstable();
+                ids.dedup();
                 let score = ids.iter().filter(|&&id| is_dashboard_pid(id)).count() * 2
-                    + usize::from(ids.contains(&0x0c)) * 100
+                    + usize::from(ids.contains(&0x0c)) * 512
                     + usize::from(ids.contains(&MONITOR_STATUS));
                 if source.is_none() || score > best {
                     source = Some(ecu);
@@ -361,9 +270,9 @@ fn discover_pass<A: Adapter + ?Sized>(
         if rejected.contains(&rate) || (source.is_none() && !include_faults) {
             continue;
         }
-        let mut supported: Vec<_> = source
-            .into_iter()
-            .flat_map(|ecu| profiles[ecu.request_id].pids.iter().flatten().copied())
+        let mut supported: Vec<_> = profiles
+            .values()
+            .flat_map(|p| p.pids.iter().flatten().copied())
             .collect();
         supported.sort_unstable();
         supported.dedup();
@@ -372,6 +281,7 @@ fn discover_pass<A: Adapter + ?Sized>(
             rate,
             ecus,
             dashboard_manufacturer: None,
+            fields: BTreeMap::new(),
             source: source_ecu,
             profiles,
             supported,
@@ -586,6 +496,17 @@ const SUZUKI_STANDARD_SIGNALS: [(u8, usize); 12] = [
 
 // These gauge definitions are only offered by the Swift profile. The generic
 // PID decoder does not use them. F0 and F1 are local dashboard IDs.
+const fn pid(
+    id: u16,
+    unit: &'static str,
+    len: usize,
+    scale: f64,
+    offset: f64,
+    range: (f64, f64),
+) -> Pid {
+    field(id, unit, (0, len * 8), (scale, offset), range)
+}
+
 const SUZUKI_EXTRA_SIGNALS: [(Pid, usize); 4] = [
     (pid(0x14, "V", 1, 0.005, 0.0, (0.0, 1.275)), 76),
     (pid(0x15, "V", 1, 0.005, 0.0, (0.0, 1.275)), 77),
@@ -593,16 +514,21 @@ const SUZUKI_EXTRA_SIGNALS: [(Pid, usize); 4] = [
     (pid(0xF1, "%", 1, 100.0 / 128.0, -100.0, (-25.0, 25.0)), 23),
 ];
 
-/// Gauge definitions for standard and manufacturer-specific reads.
-pub fn dashboard_pids() -> impl Iterator<Item = &'static Pid> {
-    PIDS.iter()
-        .filter(|pid| !TRIP_COUNTERS.contains(&pid.id))
-        .chain(SUZUKI_EXTRA_SIGNALS.iter().map(|(pid, _)| pid))
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize, Serialize)]
 pub enum Manufacturer {
     Suzuki,
+}
+
+/// The unit is saved alongside each daily reading for offline history.
+pub fn unit(id: u16) -> &'static str {
+    signal(id)
+        .or_else(|| {
+            SUZUKI_EXTRA_SIGNALS
+                .iter()
+                .map(|(p, _)| p)
+                .find(|p| p.id == id)
+        })
+        .map_or("", |p| p.unit)
 }
 
 impl Manufacturer {
@@ -624,7 +550,7 @@ impl Manufacturer {
                 let mut ids: Vec<_> = SUZUKI_STANDARD_SIGNALS
                     .iter()
                     .map(|&(id, _)| id)
-                    .chain(SUZUKI_EXTRA_SIGNALS.iter().map(|(pid, _)| pid.id))
+                    .chain(SUZUKI_EXTRA_SIGNALS.iter().map(|(pid, _)| pid.id as u8))
                     .collect();
                 ids.sort_unstable();
                 ids
@@ -740,86 +666,213 @@ fn suzuki_values(reply: &[u8]) -> Result<BTreeMap<u8, f64>, elm::Error> {
     Ok(standard
         .chain(extra)
         .filter_map(|(pid, offset)| {
-            let field = &reply[offset..offset + pid.len];
+            let field = &reply[offset..offset + pid.len()];
             // The layout uses all-FF fields for unreported values.
-            (!field.iter().all(|&byte| byte == 0xff)).then(|| (pid.id, pid.decode(field)))
+            (!field.iter().all(|&byte| byte == 0xff)).then_some((pid.id as u8, pid.decode(field)?))
         })
         .collect())
 }
 
-/// Reads those of `pids` that the ECU supports, several to a request.
-pub(crate) fn read<A: Adapter + ?Sized>(
+/// Collect complete records before decoding. An absent optional sensor does
+/// not mean the ECU failed the batch or that another route should be tried.
+fn records<A: Adapter + ?Sized>(
     adapter: &mut A,
     link: &mut Link,
-    pids: &[u8],
-) -> Result<BTreeMap<u8, f64>, elm::Error> {
-    if link.supported.is_empty() {
-        return Err(elm::Error::UnsupportedService);
-    }
-    reach(adapter, link.rate, link.source)?;
-    if let Some(manufacturer) = link.dashboard_manufacturer {
-        let mut values = manufacturer.values(&query(adapter, manufacturer.request())?)?;
-        values.retain(|id, _| pids.contains(id));
-        return Ok(values);
-    }
-    let profile = link
-        .profiles
-        .get_mut(link.source.request_id)
-        .expect("discovered source");
+    ids: &[u8],
+) -> Result<BTreeMap<u8, Vec<u8>>, elm::Error> {
     let mut values = BTreeMap::new();
-    for uds in [false, true] {
-        let i = usize::from(uds);
-        let mut wanted: Vec<_> = pids
+    // Keep overlapping counters on the same ECU even across a failed read.
+    for ecu in
+        iter::once(link.source).chain(link.ecus.iter().copied().filter(|e| *e != link.source))
+    {
+        let wanted: Vec<_> = ids
             .iter()
             .copied()
-            .filter(|id| {
-                profile.pids[i].contains(id) && find(*id).is_some() && !values.contains_key(id)
-            })
+            .filter(|&id| link.owner(id) == Some(ecu))
             .collect();
-        wanted.sort_unstable();
-        wanted.dedup();
-        let limit = if uds {
-            UDS_PIDS_PER_REQUEST
-        } else {
-            PIDS_PER_REQUEST
-        };
-        for chunk in wanted.chunks(limit) {
-            if chunk.len() > 1 && !profile.single_only[i] {
-                let batch = query(adapter, &pid_request(uds, chunk))
-                    .and_then(|reply| parse(&reply, uds, chunk));
-                match batch {
-                    Ok(items) => values.extend(items),
-                    Err(e) if e.requires_reconnect() => return Err(e),
-                    Err(_) => {}
-                }
-                if chunk.iter().any(|id| !values.contains_key(id)) {
-                    profile.single_only[i] = true;
-                }
+        if wanted.is_empty() {
+            continue;
+        }
+        if let Err(error) = reach(adapter, link.rate, ecu) {
+            if error.requires_reconnect() {
+                return Err(error);
             }
-            for &id in chunk {
-                if values.contains_key(&id) {
-                    continue;
+            // The adapter may still be addressing the previous responder.
+            continue;
+        }
+        let profile = link
+            .profiles
+            .get_mut(ecu.request_id)
+            .expect("discovered source");
+        for uds in [false, true] {
+            let i = usize::from(uds);
+            let mut route: Vec<_> = wanted
+                .iter()
+                .copied()
+                .filter(|id| profile.pids[i].contains(id) && !values.contains_key(id))
+                .collect();
+            route.sort_unstable();
+            route.dedup();
+            let limit = if uds {
+                UDS_PIDS_PER_REQUEST
+            } else {
+                PIDS_PER_REQUEST
+            };
+            for chunk in route.chunks(limit) {
+                if chunk.len() > 1 && !profile.single_only[i] {
+                    match query(adapter, &pid_request(uds, chunk)).and_then(|reply| {
+                        parse_with_lengths(&reply, uds, chunk, &profile.lengths[i])
+                    }) {
+                        Ok(items) => values.extend(items),
+                        Err(e) if e.requires_reconnect() => return Err(e),
+                        Err(_) => {}
+                    }
+                    if chunk.iter().any(|id| !values.contains_key(id)) {
+                        profile.single_only[i] = true;
+                    }
                 }
-                match query(adapter, &pid_request(uds, &[id])).and_then(|r| parse(&r, uds, &[id])) {
-                    Ok(item) => values.extend(item),
-                    Err(e) if e.requires_reconnect() => return Err(e),
-                    // Leave this PID missing for the alternate route or the UI.
-                    Err(_) => {}
+                for &id in chunk {
+                    if values.contains_key(&id) {
+                        continue;
+                    }
+                    match query(adapter, &pid_request(uds, &[id]))
+                        .and_then(|r| parse(&r, uds, &[id]))
+                    {
+                        Ok(item) => {
+                            if variable(id) {
+                                profile.lengths[i].insert(id, item[&id].len());
+                            }
+                            values.extend(item);
+                        }
+                        Err(e) if e.requires_reconnect() => return Err(e),
+                        Err(_) => {}
+                    }
                 }
             }
         }
     }
-    if values.is_empty()
-        && pids
-            .iter()
-            .any(|id| link.supported.contains(id) && find(*id).is_some())
-    {
-        return Err(elm::Error::Adapter("NO DATA".into()));
-    }
     Ok(values)
 }
 
-fn parse(reply: &[u8], uds: bool, wanted: &[u8]) -> Result<BTreeMap<u8, f64>, elm::Error> {
+impl Link {
+    fn owner(&self, id: u8) -> Option<Ecu> {
+        iter::once(self.source)
+            .chain(self.ecus.iter().copied())
+            .find(|ecu| {
+                self.profiles
+                    .get(ecu.request_id)
+                    .is_some_and(|p| p.pids.iter().any(|route| route.contains(&id)))
+            })
+    }
+
+    pub(crate) fn signals<A: Adapter + ?Sized>(
+        &mut self,
+        adapter: &mut A,
+        ids: &[u8],
+    ) -> Result<Vec<Pid>, elm::Error> {
+        if self.dashboard_manufacturer.is_some() {
+            return Ok(ids
+                .iter()
+                .filter_map(|&id| {
+                    SUZUKI_EXTRA_SIGNALS
+                        .iter()
+                        .find(|(p, _)| p.id == u16::from(id))
+                        .map(|(p, _)| *p)
+                        .or_else(|| find(id).copied())
+                })
+                .collect());
+        }
+        // Probe only records with a field mask or optional banks. Remember
+        // support for this connection, never the actual sensor readings.
+        let optional: Vec<_> = ids
+            .iter()
+            .copied()
+            .filter(|id| {
+                !self.fields.contains_key(id)
+                    && record(*id).is_some_and(|(_, fields)| {
+                        fields.iter().any(Pid::optional) || variable(*id)
+                    })
+            })
+            .collect();
+        // Learn the wire length of optional banks before batching their reads.
+        let (variable, fixed): (Vec<_>, Vec<_>) =
+            optional.into_iter().partition(|&id| variable(id));
+        let mut replies = records(adapter, self, &fixed)?;
+        for id in variable {
+            replies.extend(records(adapter, self, &[id])?);
+        }
+        for (id, data) in replies {
+            let (_, fields) = record(id).expect("validated record");
+            self.fields.insert(
+                id,
+                fields
+                    .iter()
+                    .filter(|f| f.present(&data))
+                    .map(|f| f.id)
+                    .collect(),
+            );
+        }
+        Ok(ids
+            .iter()
+            .filter_map(|&id| record(id))
+            .flat_map(|(_, fields)| fields)
+            .filter(|f| {
+                self.fields
+                    .get(&(f.id as u8))
+                    .is_none_or(|known| known.contains(&f.id))
+            })
+            .copied()
+            .collect())
+    }
+}
+
+pub(crate) fn read<A: Adapter + ?Sized>(
+    adapter: &mut A,
+    link: &mut Link,
+    pids: &[u16],
+) -> Result<BTreeMap<u16, f64>, elm::Error> {
+    if link.supported.is_empty() {
+        return Err(elm::Error::UnsupportedService);
+    }
+    if let Some(manufacturer) = link.dashboard_manufacturer {
+        reach(adapter, link.rate, link.source)?;
+        let values = manufacturer.values(&query(adapter, manufacturer.request())?)?;
+        return Ok(values
+            .into_iter()
+            .map(|(id, v)| (u16::from(id), v))
+            .filter(|(id, _)| pids.contains(id))
+            .collect());
+    }
+    let fields: Vec<_> = pids
+        .iter()
+        .filter_map(|&id| signal(id))
+        .filter(|p| link.supported.contains(&(p.id as u8)))
+        .collect();
+    let wanted: Vec<_> = fields.iter().map(|p| p.id as u8).collect();
+    let data = records(adapter, link, &wanted)?;
+    if data.is_empty() && !wanted.is_empty() {
+        return Err(elm::Error::Adapter("NO DATA".into()));
+    }
+    Ok(fields
+        .into_iter()
+        .filter_map(|p| Some((p.id, p.decode(data.get(&(p.id as u8))?)?)))
+        .collect())
+}
+
+fn variable(id: u8) -> bool {
+    matches!(id, 6..=9 | 0x55..=0x58 | 0xa9)
+}
+
+fn parse(reply: &[u8], uds: bool, wanted: &[u8]) -> Result<BTreeMap<u8, Vec<u8>>, elm::Error> {
+    parse_with_lengths(reply, uds, wanted, &BTreeMap::new())
+}
+
+fn parse_with_lengths(
+    reply: &[u8],
+    uds: bool,
+    wanted: &[u8],
+    lengths: &BTreeMap<u8, usize>,
+) -> Result<BTreeMap<u8, Vec<u8>>, elm::Error> {
     let (answer, before_id): (u8, &[u8]) = if uds {
         (READ_DATA + REPLY, &[PID_IDENTIFIER])
     } else {
@@ -840,11 +893,21 @@ fn parse(reply: &[u8], uds: bool, wanted: &[u8]) -> Result<BTreeMap<u8, f64>, el
         if !wanted.contains(&id) || values.contains_key(&id) {
             return Err(unexpected(reply));
         }
-        let pid = find(id)
-            .filter(|pid| data.len() >= pid.len)
+        let (len, _) = record(id).ok_or_else(|| unexpected(reply))?;
+        // Older cars omit the second trim bank. Only accept a short form
+        // when the record boundary is known, otherwise retry individually.
+        let len = match (id, data.len(), wanted.len()) {
+            (6..=9 | 0x55..=0x58, 1, 1) => 1,
+            (0xa9, 2, 1) => 2,
+            (_, _, 2..) if lengths.contains_key(&id) => lengths[&id],
+            (6..=9, _, 2..) => 1,
+            _ => len,
+        };
+        let (bytes, tail) = data
+            .split_at_checked(len)
             .ok_or_else(|| unexpected(reply))?;
-        values.insert(id, pid.decode(&data[..pid.len]));
-        rest = &data[pid.len..];
+        values.insert(id, bytes.to_vec());
+        rest = tail;
     }
     Ok(values)
 }
@@ -1342,6 +1405,7 @@ mod tests {
         rate: CanBitRate,
         ecus: BTreeMap<&'static str, Replies>,
         on: Option<(CanBitRate, String)>,
+        route_failure: Option<(&'static str, elm::Error)>,
         log: Vec<String>,
     }
 
@@ -1352,6 +1416,7 @@ mod tests {
                 rate: bus.0,
                 ecus: BTreeMap::from([(bus.1, replies.iter().copied().collect())]),
                 on: None,
+                route_failure: None,
                 log: Vec::new(),
             }
         }
@@ -1375,6 +1440,9 @@ mod tests {
             rate: Option<CanBitRate>,
         ) -> Result<(), elm::Error> {
             self.log.push(format!("can {request_id} {rate:?}"));
+            if let Some((_, error)) = self.route_failure.take_if(|(id, _)| *id == request_id) {
+                return Err(error);
+            }
             self.on = rate.map(|rate| (rate, request_id.to_owned()));
             Ok(())
         }
@@ -1414,6 +1482,7 @@ mod tests {
         Link {
             rate: ENGINE.0,
             dashboard_manufacturer: None,
+            fields: BTreeMap::new(),
             source: ELEVEN_BIT[0],
             ecus: ELEVEN_BIT.to_vec(),
             profiles: BTreeMap::from([(
@@ -1485,8 +1554,105 @@ mod tests {
     }
 
     #[test]
+    fn learns_optional_bank_lengths_before_batching_with_speed() {
+        let mut car = Car::on(ENGINE, &[("0106", "4106800D"), ("01060D", "4106800D0D32")]);
+        let mut link = link(&[6, 13]);
+        assert_eq!(link.signals(&mut car, &[6, 13]).unwrap().len(), 3);
+        let values = read(&mut car, &mut link, &[6, 0x106, 13]).unwrap();
+        assert_eq!(values[&0x106], -89.84375);
+        assert_eq!(values[&13], 50.);
+        assert_eq!(car.log.last().unwrap(), "01060D");
+    }
+
+    #[test]
+    fn offers_only_present_sensors_and_does_not_cache_the_reading() {
+        let mut car = Car::on(ENGINE, &[("0167", "4167020078"), ("0101", "410181084040")]);
+        let mut link = link(&[1, 0x67]);
+        let signals = link.signals(&mut car, &[1, 0x67]).unwrap();
+        assert_eq!(
+            signals.iter().map(|p| p.id).collect::<Vec<_>>(),
+            [1, 0x101, 0x1101, 0x167]
+        );
+        let probes = car.log.len();
+        assert_eq!(link.signals(&mut car, &[1, 0x67]).unwrap(), signals);
+        assert_eq!(car.log.len(), probes);
+        assert_eq!(read(&mut car, &mut link, &[0x167]).unwrap()[&0x167], 80.);
+        assert_eq!(car.log.last().unwrap(), "0167");
+    }
+
+    #[test]
+    fn decodes_signed_values_and_optional_fields_without_shifting_the_next_pid() {
+        let decode = |reply: &[u8], uds, ids: &[u8]| -> Result<BTreeMap<u16, f64>, elm::Error> {
+            let data = parse(reply, uds, ids)?;
+            let mut values = BTreeMap::new();
+            for (id, bytes) in data {
+                for p in record(id).unwrap().1 {
+                    if let Some(value) = p.decode(&bytes) {
+                        values.insert(p.id, value);
+                    }
+                }
+            }
+            Ok(values)
+        };
+        let values = decode(
+            &[0x41, 0x32, 0xff, 0xfc, 0x24, 0x80, 0, 0x40, 0, 0x0d, 50],
+            false,
+            &[0x32, 0x24, 13],
+        )
+        .unwrap();
+        assert_eq!(values[&0x32], -1.);
+        assert_eq!(values[&0x24], 1.);
+        assert_eq!(values[&0x124], 2.);
+        assert_eq!(values[&13], 50.);
+        let values = decode(&[0x62, 0xf4, 0x67, 2, 0, 100], true, &[0x67]).unwrap();
+        assert_eq!(values, BTreeMap::from([(0x167, 60.)]));
+        assert!(parse(&[0x41, 0x67, 2, 0], false, &[0x67]).is_err());
+        let values = decode(&[0x41, 0x14, 50, 255], false, &[0x14]).unwrap();
+        assert_eq!(values, BTreeMap::from([(0x14, 0.25)]));
+    }
+
+    #[test]
+    fn uses_the_second_responder_for_values_only_it_advertises() {
+        let mut car = Car::on(ENGINE, &[("0100", "410000100000"), ("010C", "410C1000")]).with(
+            "7E1",
+            &[("22F400", "62F40000080000"), ("22F40D", "62F40D23")],
+        );
+        let mut link = connect(&mut car, None).unwrap();
+        assert_eq!(link.dashboard_ids(&mut car, None).unwrap(), [12, 13]);
+        assert_eq!(
+            read(&mut car, &mut link, &[12, 13]).unwrap(),
+            BTreeMap::from([(12, 1024.), (13, 35.)])
+        );
+    }
+
+    #[test]
+    fn keeps_engine_readings_when_routing_to_the_second_responder_fails() {
+        let mut car = Car::on(ENGINE, &[("0100", "410000100000"), ("010C", "410C1000")]).with(
+            "7E1",
+            &[("22F400", "62F40000080000"), ("22F40D", "62F40D23")],
+        );
+        let mut link = connect(&mut car, None).unwrap();
+        car.log.clear();
+        car.route_failure = Some(("7E1", elm::Error::Adapter("CAN ERROR".into())));
+        assert_eq!(
+            read(&mut car, &mut link, &[12, 13]).unwrap(),
+            BTreeMap::from([(12, 1024.)])
+        );
+        assert_eq!(
+            car.log,
+            ["can 7E0 Some(Kbps500)", "010C", "can 7E1 Some(Kbps500)"]
+        );
+
+        car.route_failure = Some(("7E1", elm::Error::Desynchronized));
+        assert!(matches!(
+            read(&mut car, &mut link, &[12, 13]),
+            Err(elm::Error::Desynchronized)
+        ));
+    }
+
+    #[test]
     fn decodes_with_the_standard_formulas() {
-        let value = |id, data: &[u8]| find(id).unwrap().decode(data);
+        let value = |id, data: &[u8]| find(id).unwrap().decode(data).unwrap();
         assert_eq!(value(0x0C, &[0x1A, 0xF8]), 1726.0);
         assert_eq!(value(0x05, &[0x7B]), 83.0);
         assert_eq!(value(0x42, &[0x37, 0x6E]), 14.19);
@@ -1495,24 +1661,6 @@ mod tests {
         assert_eq!(value(0x31, &[0x01, 0x2C]), 300.0);
         assert_eq!(value(0xA6, &[0, 1, 0x86, 0xA5]), 10000.5);
         assert_eq!(value(0x5E, &[0x00, 0x50]), 4.0);
-    }
-
-    #[test]
-    fn encodes_what_it_decodes() {
-        for pid in PIDS {
-            let middle = (pid.min + pid.max) / 2.0;
-            let back = pid.decode(&pid.encode(middle));
-            assert!(
-                (back - middle).abs() <= pid.scale,
-                "{:02X}: {back} for {middle}",
-                pid.id
-            );
-        }
-        assert_eq!(
-            find(0x05).unwrap().encode(-100.0),
-            [0],
-            "clamped to what fits"
-        );
     }
 
     #[test]
@@ -1745,13 +1893,17 @@ mod tests {
     }
 
     #[test]
-    fn swift_only_gauges_are_excluded_from_standard_bitmaps() {
-        let mut car = Car::on(ENGINE, &[("0100", "410000100800")]);
+    fn reads_the_standard_oxygen_sensor_without_requesting_a_swift_block() {
+        let mut car = Car::on(ENGINE, &[("0100", "410000100800"), ("0115", "41156480")]);
         // The standard bitmap has engine speed and PID 15, whose generic
         // response would be a different layout from the Swift voltage field.
         let mut link = connect(&mut car, None).unwrap();
         assert_eq!(link.supported, [0x0c, 0x15]);
-        assert_eq!(link.dashboard_ids(&mut car, None).unwrap(), [0x0c]);
+        assert_eq!(link.dashboard_ids(&mut car, None).unwrap(), [0x0c, 0x15]);
+        assert_eq!(
+            read(&mut car, &mut link, &[0x15, 0x115]).unwrap(),
+            BTreeMap::from([(0x15, 0.5), (0x115, 0.)])
+        );
         assert!(!car.log.iter().any(|r| r == "2100"));
     }
 
