@@ -27,6 +27,10 @@ Try **Demo → Connect → Scan** without a car. With [an adapter](docs/user-gui
 
 Standard OBD-II features require CAN. Vehicle-specific scans and system checks require [your own ECU database](docs/user-guide.md#check-individual-control-units).
 
+<img width="946" height="522" alt="image" src="https://github.com/user-attachments/assets/2fdab3c8-d517-40cc-a272-747e37f04a31" />
+<img width="941" height="533" alt="image" src="https://github.com/user-attachments/assets/6935114a-7739-44ee-85f9-87972940958c" />
+
+
 ## Compatibility
 
 **Adapters** — ELM327-compatible USB, Bluetooth serial or Wi-Fi. Serial presets include OBDLink, VLinker, VGate, ELS27 V5 and Derlek. Ethernet uses DoIP.
