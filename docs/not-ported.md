@@ -232,25 +232,22 @@ ECUs and reuses confirmed KWP routing. A positive reply must contain the adverti
 number of two-byte codes and their status bytes. The app shows these raw values
 per ECU and never uses them to authorize a clear.
 
-If OBD and UDS offer no dashboard values, Dashboards tries the 21 00 engine
-block on a 500 kbit/s KWP engine at 7E0. It distinguishes a 146-byte Suzuki Swift layout and
-a 210-byte Baleno layout by length, unused regions and plausible sensor values.
-Manual selection still checks the reply echo, length, RPM and voltage.
-A profile lasts only for the current connection.
+If standard OBD and UDS offer no dashboard values, Dashboards tries the
+21 00 engine block on a 500 kbit/s KWP engine at 7E0. A single Suzuki
+profile detects 146-byte and 210-byte layouts using the reply echo, unused
+regions and sensor ranges. Selecting Suzuki manually relaxes the signature
+check. Length, echo, RPM and voltage checks still apply. A change in block
+length during polling invalidates that sample.
 
-The Swift's RPM and voltage were checked on the car. Other fields share
-offsets and scales with the [Jimny ECM data block](https://www.bigjimny.com/mediawiki/index.php/ECU_diagnostic_CAN_addresses#ECM_data_block_(21_00)_layout).
-All-FF fields are unavailable for that sample. The dashboard still offers every
-mapped Swift gauge.
+The two layouts share 16 gauge definitions. The [Jimny engine data reference](https://www.bigjimny.com/mediawiki/index.php/ECU_diagnostic_CAN_addresses#ECM_data_block_(21_00)_layout)
+documents these sensor positions in the longer block. The shorter block's
+RPM and voltage were checked on a Swift. Longer blocks have been replayed
+from a Baleno, but the individual readings still need live verification.
+An all-FF field is unavailable for that sample and can appear later.
 
-The Baleno support is experimental. The longer block supplies provisional
-RPM, road speed, coolant and intake temperatures, manifold and atmospheric
-pressure, and voltage. Its fuel level and other unknown fields are omitted.
-These offsets still need live comparison with independent readings.
-
-The Baleno profile also probes 21 01, 03, 04, 05, 06, 51, 82 and 85 on
-7E0. Manual selection can use 21 01 alone when 21 00 is unavailable.
-A group is polled once per sample only when a chosen field needs it.
+The profile also checks groups 21 01, 03, 04, 05, 06, 51, 82 and 85.
+Manual selection can use 21 01 when 21 00 is unavailable. Each connection
+keeps its own list of supported readings. A group is polled once per sample only when a chosen field needs it.
 The fault lamp and timers in 21 06 are dashboard readings only. They
 never authorize a clear or populate a diagnostic readiness report.
 These groups need confirmation on a car. Field references include

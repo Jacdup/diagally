@@ -334,7 +334,7 @@ const en = {
     none: "The engine reports none of these values.",
     manufacturer: "Vehicle manufacturer",
     chooseManufacturer: "Select manufacturer",
-    manufacturers: { Suzuki: "Suzuki Swift", SuzukiBaleno: "Suzuki Baleno" },
+    manufacturers: { Suzuki: "Suzuki" },
     loadGauges: "Load gauges",
     add: "Add",
     style: "Display style",

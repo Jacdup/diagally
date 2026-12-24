@@ -2,8 +2,8 @@
 
 The catalogue covers 211 current-data PIDs and 700 selectable measurements and
 states. The wire IDs run from 01 through DC except the support bitmaps, AD,
-CA and DB. There are no definitions here for DD through FF. The Swift and Baleno profiles
-have separate local measurements. The list has been checked against the public
+CA and DB. There are no definitions here for DD through FF. The Suzuki profile
+has its own local measurements. The list has been checked against the public
 sources below. Completeness against the current licensed SAE Digital Annex
 has not been verified.
 
@@ -16,7 +16,7 @@ has not been verified.
 - ISO 15765-2 and ISO 15765-4 carry the requests on CAN. When physical discovery yields no gauges,
   service 01 can also use 7DF for single-frame readings from 7E8. Generic reads over
   ISO 14230-4 K-line, SAE J1850 and DoIP are outside this implementation.
-  KWP2000 fault reads and Suzuki dashboard profiles remain separate.
+  KWP2000 fault reads and the Suzuki dashboard profile remain separate.
 - [SAE J2012](https://saemobilus.sae.org/standards/supplements) defines trouble
   codes. A freeze-frame cause is displayed as a trouble code. Stored fault
   lists, other freeze-frame services, test results, vehicle identification

@@ -79,9 +79,9 @@ const fn ecu(request_id: &'static str, response_id: &'static str) -> Ecu {
 // ecus or profiles, which also drive identification, diagnostics and clears.
 const FUNCTIONAL_ENGINE: Ecu = ecu("7DF", "7E8");
 
-mod baleno;
 mod catalog;
 mod field;
+mod suzuki;
 pub use field::{Pid, find, signal};
 use field::{field, record};
 
@@ -108,7 +108,7 @@ pub(crate) struct Link {
     ecus: Vec<Ecu>,
     source: Ecu,
     functional: bool,
-    dashboard: Option<Dashboard>,
+    dashboard: Option<suzuki::Layout>,
     profiles: BTreeMap<&'static str, Capabilities>,
     pub supported: Vec<u8>,
     fields: BTreeMap<u8, Vec<u16>>,
@@ -516,92 +516,16 @@ pub(crate) fn vehicle_information<A: Adapter>(
 // A local identifier is specific to the manufacturer and the ECU.
 const SUZUKI_BLOCK: [u8; 2] = [0x21, 0];
 
-// Byte positions count from the positive service byte (61). Where a field
-// has standard PID scaling, reuse the existing decoder.
-const SUZUKI_STANDARD_SIGNALS: [(u8, usize); 12] = [
-    (0x05, 44),  // Coolant temperature
-    (0x06, 19),  // Short-term fuel trim
-    (0x07, 20),  // Long-term fuel trim
-    (0x0B, 43),  // Manifold pressure
-    (0x0C, 37),  // RPM
-    (0x0D, 42),  // Vehicle speed
-    (0x0E, 29),  // Ignition timing
-    (0x0F, 45),  // Intake air temperature
-    (0x11, 66),  // Throttle position
-    (0x2F, 101), // Fuel level
-    (0x33, 46),  // Barometric pressure
-    (0x42, 99),  // Module voltage
-];
-
-// These gauge definitions are only offered by the Swift profile. The generic
-// PID decoder does not use them. F0 and F1 are local dashboard IDs.
-const fn pid(
-    id: u16,
-    unit: &'static str,
-    len: usize,
-    scale: f64,
-    offset: f64,
-    range: (f64, f64),
-) -> Pid {
-    field(id, unit, (0, len * 8), (scale, offset), range)
-}
-
-const SUZUKI_EXTRA_SIGNALS: [(Pid, usize); 4] = [
-    (pid(0x14, "V", 1, 0.005, 0.0, (0.0, 1.275)), 76),
-    (pid(0x15, "V", 1, 0.005, 0.0, (0.0, 1.275)), 77),
-    (pid(0xF0, "ms", 2, 0.001, 0.0, (0.0, 20.0)), 25),
-    (pid(0xF1, "%", 1, 100.0 / 128.0, -100.0, (-25.0, 25.0)), 23),
-];
-
 #[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize, Serialize)]
 pub enum Manufacturer {
     Suzuki,
-    SuzukiBaleno,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-enum Dashboard {
-    Swift,
-    Baleno(baleno::Layout),
 }
 
 /// The unit is saved alongside each daily reading for offline history.
 pub fn unit(id: u16) -> &'static str {
     signal(id)
-        .or_else(|| baleno::extra(id))
-        .or_else(|| {
-            SUZUKI_EXTRA_SIGNALS
-                .iter()
-                .map(|(p, _)| p)
-                .find(|p| p.id == id)
-        })
+        .or_else(|| suzuki::extra(id))
         .map_or("", |p| p.unit)
-}
-
-fn swift_ids() -> Vec<u8> {
-    let mut ids: Vec<_> = SUZUKI_STANDARD_SIGNALS
-        .iter()
-        .map(|&(id, _)| id)
-        .chain(SUZUKI_EXTRA_SIGNALS.iter().map(|(pid, _)| pid.id as u8))
-        .collect();
-    ids.sort_unstable();
-    ids
-}
-
-fn recognizes_swift(reply: &[u8], values: &BTreeMap<u8, f64>) -> bool {
-    // Match unused regions of the verified 146-byte layout, as
-    // well as decoded sensor values. Length and echo alone can
-    // match a different manufacturer's packet.
-    [2..17, 30..36, 52..60, 104..115]
-        .into_iter()
-        .all(|range| reply[range].iter().all(|&byte| byte == 0xff))
-        && [
-            (0x05, -40.0..=150.0),
-            (0x0F, -40.0..=150.0),
-            (0x33, 35.0..=115.0),
-        ]
-        .into_iter()
-        .all(|(id, range)| values.get(&id).is_some_and(|value| range.contains(value)))
 }
 
 impl Link {
@@ -614,7 +538,7 @@ impl Link {
                 .get(ELEVEN_BIT[0].request_id)
                 .is_some_and(|p| p.supports(KWP_FAULTS[0]))
         {
-            &[Manufacturer::Suzuki, Manufacturer::SuzukiBaleno]
+            &[Manufacturer::Suzuki]
         } else {
             &[]
         }
@@ -650,21 +574,12 @@ impl Link {
         let reply = match query(adapter, &SUZUKI_BLOCK) {
             Ok(reply) => reply,
             Err(error) if error.requires_reconnect() => return Err(error),
-            Err(_) if selection == Some(Manufacturer::SuzukiBaleno) => Vec::new(),
-            Err(error) if selection.is_some() => return Err(error),
+            Err(_) if selection.is_some() => Vec::new(),
             Err(_) => return Ok(()),
         };
-        if selection != Some(Manufacturer::SuzukiBaleno)
-            && let Ok(values) = suzuki_values(&reply)
-            && (selection.is_some() || recognizes_swift(&reply, &values))
-        {
-            self.dashboard = Some(Dashboard::Swift);
-            self.supported = swift_ids();
-        } else if selection != Some(Manufacturer::Suzuki)
-            && let Some(layout) = baleno::Layout::discover(adapter, &reply, selection.is_some())?
-        {
+        if let Some(layout) = suzuki::Layout::discover(adapter, &reply, selection.is_some())? {
             self.supported = layout.ids();
-            self.dashboard = Some(Dashboard::Baleno(layout));
+            self.dashboard = Some(layout);
         } else if selection.is_some() {
             return Err(elm::Error::Invalid("Unrecognized live data layout".into()));
         } else {
@@ -673,33 +588,6 @@ impl Link {
         self.source = engine;
         Ok(())
     }
-}
-
-fn suzuki_values(reply: &[u8]) -> Result<BTreeMap<u8, f64>, elm::Error> {
-    let invalid = || elm::Error::Invalid("Unrecognized live data layout".into());
-    if reply.len() != 146 || !reply.starts_with(&[0x61, 0]) {
-        return Err(invalid());
-    }
-    let rpm = u16::from_be_bytes([reply[37], reply[38]]);
-    let mv = u16::from_be_bytes([reply[99], reply[100]]);
-    if rpm > 40000 || !(5000..=20000).contains(&mv) {
-        return Err(invalid());
-    }
-
-    let standard = SUZUKI_STANDARD_SIGNALS
-        .iter()
-        .map(|&(id, offset)| (find(id).expect("mapped standard PID"), offset));
-    let extra = SUZUKI_EXTRA_SIGNALS
-        .iter()
-        .map(|(pid, offset)| (pid, *offset));
-    Ok(standard
-        .chain(extra)
-        .filter_map(|(pid, offset)| {
-            let field = &reply[offset..offset + pid.len()];
-            // The layout uses all-FF fields for unreported values.
-            (!field.iter().all(|&byte| byte == 0xff)).then_some((pid.id as u8, pid.decode(field)?))
-        })
-        .collect())
 }
 
 /// Collect complete records before decoding. An absent optional sensor does
@@ -817,20 +705,8 @@ impl Link {
         adapter: &mut A,
         ids: &[u8],
     ) -> Result<Vec<Pid>, elm::Error> {
-        if let Some(Dashboard::Baleno(layout)) = &self.dashboard {
+        if let Some(layout) = &self.dashboard {
             return Ok(ids.iter().filter_map(|&id| layout.gauge(id)).collect());
-        }
-        if self.dashboard.is_some() {
-            return Ok(ids
-                .iter()
-                .filter_map(|&id| {
-                    SUZUKI_EXTRA_SIGNALS
-                        .iter()
-                        .find(|(p, _)| p.id == u16::from(id))
-                        .map(|(p, _)| *p)
-                        .or_else(|| find(id).copied())
-                })
-                .collect());
         }
         // Probe only records with a field mask or optional banks. Remember
         // support for this connection, never the actual sensor readings.
@@ -886,15 +762,7 @@ pub(crate) fn read<A: Adapter + ?Sized>(
     }
     if let Some(dashboard) = &link.dashboard {
         reach(adapter, link.rate, link.source)?;
-        if let Dashboard::Baleno(layout) = dashboard {
-            return layout.read(adapter, pids);
-        }
-        let values = suzuki_values(&query(adapter, &SUZUKI_BLOCK)?)?;
-        return Ok(values
-            .into_iter()
-            .map(|(id, v)| (u16::from(id), v))
-            .filter(|(id, _)| pids.contains(id))
-            .collect());
+        return dashboard.read(adapter, pids);
     }
     let fields: Vec<_> = pids
         .iter()
@@ -1889,7 +1757,30 @@ mod tests {
         assert!(session.obd_read(&[13]).unwrap().1.is_none());
     }
 
-    fn baleno_block() -> Vec<u8> {
+    #[test]
+    fn one_suzuki_choice_handles_both_block_lengths() {
+        for len in [146, 210] {
+            let mut block = suzuki_dashboard_block().to_vec();
+            block.resize(len, 0xff);
+            block[6] = 1; // Different unused region, request manual identification.
+            block[66] = 51;
+            block[101] = 153;
+            let reply = hex::upper(&block).leak();
+            let mut car = Car::on(ENGINE, &[("1800FF00", "5800"), ("2100", reply)]);
+            let mut link = connect(&mut car, None).unwrap();
+            assert!(link.dashboard_ids(&mut car, None).unwrap().is_empty());
+            assert_eq!(link.dashboard_manufacturers(), [Manufacturer::Suzuki]);
+            let ids = link
+                .dashboard_ids(&mut car, Some(Manufacturer::Suzuki))
+                .unwrap();
+            assert!(ids.contains(&0x2f));
+            let sample = read(&mut car, &mut link, &[0x11, 0x2f]).unwrap();
+            assert!((sample[&0x11] - 20.).abs() < 1e-9);
+            assert!((sample[&0x2f] - 60.).abs() < 1e-9);
+        }
+    }
+
+    fn long_suzuki_block() -> Vec<u8> {
         let mut block = vec![0xff; 210];
         block[..2].copy_from_slice(&[0x61, 0]);
         block[2..6].copy_from_slice(&[0, 1, 2, 0]);
@@ -1900,8 +1791,8 @@ mod tests {
     }
 
     #[test]
-    fn baleno_uses_the_long_block_when_smaller_groups_are_unsupported() {
-        let reply = hex::upper(&baleno_block()).leak();
+    fn suzuki_uses_the_long_block_when_smaller_groups_are_unsupported() {
+        let reply = hex::upper(&long_suzuki_block()).leak();
         let mut car = Car::on(
             ENGINE,
             &[
@@ -1914,7 +1805,7 @@ mod tests {
         );
         let mut link = connect(&mut car, None).unwrap();
         let ids = link.dashboard_ids(&mut car, None).unwrap();
-        assert!(ids.contains(&12) && ids.contains(&13) && !ids.contains(&0x2f));
+        assert!(ids.contains(&12) && ids.contains(&13) && ids.contains(&0x2f));
         car.log.clear();
         assert_eq!(
             read(&mut car, &mut link, &[5, 12, 13, 66]).unwrap(),
@@ -1927,7 +1818,7 @@ mod tests {
     }
 
     #[test]
-    fn baleno_groups_poll_once_each_and_tolerate_an_optional_dropout() {
+    fn suzuki_groups_poll_once_each_and_tolerate_an_optional_dropout() {
         let mut small = vec![0; 30];
         small[..2].copy_from_slice(&[0x61, 1]);
         small[10..15].copy_from_slice(&[96, 120, 0x05, 0xdc, 50]);
@@ -1947,7 +1838,7 @@ mod tests {
         );
         let mut link = connect(&mut car, None).unwrap();
         let ids = link
-            .dashboard_ids(&mut car, Some(Manufacturer::SuzukiBaleno))
+            .dashboard_ids(&mut car, Some(Manufacturer::Suzuki))
             .unwrap();
         assert!(ids.contains(&0x06) && !ids.contains(&0x15));
         let gauges = link.signals(&mut car, &ids).unwrap();
@@ -1991,7 +1882,7 @@ mod tests {
         let car = Car::on(ENGINE, &[("1800FF00", "5800"), ("2100", reply)]);
         let mut session = crate::session::Session::new(car);
         session.obd_faults().unwrap();
-        assert_eq!(session.obd_pids().unwrap(), swift_ids());
+        assert_eq!(session.obd_pids().unwrap(), suzuki::block_ids());
         assert!(session.dashboard_manufacturers().is_empty());
         assert_eq!(
             session.obd_read(&[12, 13, 66]).unwrap().0,
@@ -2030,15 +1921,12 @@ mod tests {
         let mut session = crate::session::Session::new(car());
         let generation = session.generation();
         assert!(session.obd_pids().unwrap().is_empty());
-        assert_eq!(
-            session.dashboard_manufacturers(),
-            [Manufacturer::Suzuki, Manufacturer::SuzukiBaleno]
-        );
+        assert_eq!(session.dashboard_manufacturers(), [Manufacturer::Suzuki]);
         assert_eq!(
             session
                 .select_dashboard_manufacturer(generation, Manufacturer::Suzuki)
                 .unwrap(),
-            swift_ids()
+            suzuki::block_ids()
         );
         session.replace_adapter(car()).unwrap();
         assert!(session.obd_pids().unwrap().is_empty());
@@ -2061,10 +1949,10 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_standard_oxygen_sensor_without_requesting_a_swift_block() {
+    fn reads_the_standard_oxygen_sensor_without_requesting_a_suzuki_block() {
         let mut car = Car::on(ENGINE, &[("0100", "410000100800"), ("0115", "41156480")]);
         // The standard bitmap has engine speed and PID 15, whose generic
-        // response would be a different layout from the Swift voltage field.
+        // response would be a different layout from the Suzuki voltage field.
         let mut link = connect(&mut car, None).unwrap();
         assert_eq!(link.supported, [0x0c, 0x15]);
         assert_eq!(link.dashboard_ids(&mut car, None).unwrap(), [0x0c, 0x15]);
@@ -2076,7 +1964,7 @@ mod tests {
     }
 
     #[test]
-    fn decodes_swift_sensors_and_omits_unavailable_bytes() {
+    fn decodes_suzuki_sensors_and_omits_unavailable_bytes() {
         let mut block = [0xff; 146];
         block[..2].copy_from_slice(&[0x61, 0]);
         for (offset, byte) in [
@@ -2117,7 +2005,7 @@ mod tests {
             (0xf0, 2.75),
             (0xf1, 12.5),
         ];
-        let values = suzuki_values(&block).unwrap();
+        let values = suzuki::block_values(&block).unwrap();
         assert_eq!(values.len(), expected.len());
         for (id, value) in expected {
             assert!((values[&id] - value).abs() < 1e-9, "PID {id:02X}");
@@ -2125,23 +2013,23 @@ mod tests {
 
         block[25..27].fill(0xff);
         block[44] = 0xff;
-        let values = suzuki_values(&block).unwrap();
+        let values = suzuki::block_values(&block).unwrap();
         assert!(!values.contains_key(&0xf0));
         assert!(!values.contains_key(&0x05));
         assert_eq!(values[&0x0c], 2000.);
     }
 
     #[test]
-    fn refuses_wrong_swift_layout_and_out_of_range_values() {
+    fn refuses_wrong_suzuki_layout_and_out_of_range_values() {
         let mut block = [0xff; 146];
         block[..2].copy_from_slice(&[0x61, 0]);
-        assert!(suzuki_values(&block).is_err());
+        assert!(suzuki::block_values(&block).is_err());
         block[37..39].fill(0);
         block[99..101].copy_from_slice(&12000u16.to_be_bytes());
-        assert_eq!(suzuki_values(&block).unwrap()[&12], 0.);
-        assert!(suzuki_values(&block[..145]).is_err());
+        assert_eq!(suzuki::block_values(&block).unwrap()[&12], 0.);
+        assert!(suzuki::block_values(&block[..145]).is_err());
         block[1] = 1;
-        assert!(suzuki_values(&block).is_err());
+        assert!(suzuki::block_values(&block).is_err());
         let mut car = Car::on(ENGINE, &[("0100", "410000180000"), ("1800FF00", "5800")]);
         let mut link = connect(&mut car, None).unwrap();
         assert!(
