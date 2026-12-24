@@ -3,7 +3,15 @@ import { operations } from "./operations";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
-export type Settings = { adapter: string; database: string; vehicle: string };
+export type Profile = {
+  kind: keyof typeof import("./connection").presets;
+  ethernet: boolean; tls: boolean; manual: boolean;
+  speed: number; rts_cts: boolean; dsr_dtr: boolean;
+  second: boolean; timeout_ms: number; prompt_ms: number; host_frames: boolean;
+};
+export type GatewayStatus = { node: number | null; sockets: [number, number] | null; power: number | null; max_bytes: number | null };
+export type Activity = { exchanges: [string, string][] } & Record<"frames" | "buffer_full" | "unknown" | "no_data" | "timeouts" | "receive" | "can", number>;
+export type Settings = { adapter: string; database: string; vehicle: string; profiles: Record<string, Profile> };
 export type Port = { name: string; kind: "usb" | "bluetooth" | "other"; description: string };
 /** A car found on Ethernet: `address` is what `connect` takes. */
 export type EthernetCar = { address: string; vin: string };
@@ -27,7 +35,7 @@ export type Definition = {
 export type Card = {
   address: string;
   /** Some addresses answer on both CAN and K-line. "DoIP": on the car's Ethernet. */
-  bus: "CAN" | "KWP2000" | "DoIP";
+  bus: "CAN" | "KWP2000" | "ISO8" | "DoIP";
   name: string;
   group: string;
   /** "tested": the ECU answers every read of a definition found by testing. */
@@ -42,8 +50,9 @@ export type Card = {
 export type Vehicles = { vehicles: [string, string][]; vehicle: string };
 export type Rect = { left: number; top: number; width: number; height: number };
 export type Font = { name: string; size: number; bold: boolean; italic: boolean };
-export type Label = { text: string; alignment: string; rect: Rect; font: Font };
-export type Field = { data: string; request: string; width: number; rect: Rect; font: Font };
+type Paint = { color: string; font_color: string };
+export type Label = Paint & { text: string; alignment: string; rect: Rect; font: Font };
+export type Field = Paint & { data: string; request: string; width: number; rect: Rect; font: Font };
 export type Button = {
   text: string;
   rect: Rect;
@@ -52,6 +61,7 @@ export type Button = {
   send: { request: string; delay: string }[];
 };
 export type Screen = {
+  color: string;
   width: number;
   height: number;
   labels: Label[];
@@ -61,6 +71,9 @@ export type Screen = {
 };
 export type Layout = { categories: Record<string, string[]>; screens: Record<string, Screen> };
 export type EcuView = {
+  second_line: boolean | null;
+  descriptions: Record<string, string>;
+  generation: number;
   card: Card;
   protocol: string;
   layout: Layout | null;
@@ -130,7 +143,7 @@ export type MessageList = { href: string; name: string };
 /** A frame of a message list: its CAN ID, and the values it carries. */
 export type MessageFrame = { name: string; id: string; values: { name: string; unit: string }[] };
 
-/** A plugin as the Utilities menu lists it. */
+/** A plugin as the Utilities tab lists it. */
 export type Plugin = { id: string; name: string; group: string };
 export type PluginAction = {
   id: string;
@@ -249,7 +262,8 @@ export const api = {
   /** The CRC some ECUs keep beside the VIN, low byte first. */
   vinCrc: (vin: string) => invoke<string>("vin_crc", { vin }),
   /** Runs a DDT2000 command macro; its output comes as `onMacroOutput`. */
-  runMacro: (path: string) => invoke<void>("run_macro", { path }),
+  macroCatalog: (folder: string) => invoke<{ files: string[]; names: string[] }>("macro_catalog", { folder }),
+  runMacro: (path: string, name?: string, trace = false) => invoke<void>("run_macro", { path, name, trace }),
   macroKey: (key: string) => invoke<void>("macro_key", { key }),
   stopMacro: () => invoke<void>("stop_macro"),
   onMacroOutput: (handle: (output: MacroOutput) => void): Promise<UnlistenFn> =>
@@ -273,9 +287,21 @@ export const api = {
   adapters: () => invoke<Port[]>("adapters"),
   carsOnEthernet: () => invoke<EthernetCar[]>("cars_on_ethernet"),
   /** Opens the adapter, on a CAN bus at `canRate` kbit/s or at the speed it finds; its identity. */
-  connect: (adapter: string, canRate: number | null) => operations.run(() => invoke<string>("connect", { adapter, canRate })),
+  connect: (adapter: string, canRate: number | null, profile?: Profile) =>
+    operations.run(() => invoke<string>("connect", { adapter, canRate, profile })),
+  gatewayStatus: (address: string, timeoutMs: number) => invoke<GatewayStatus>("gateway_status", { address, timeoutMs }),
+  adapterActivity: () => invoke<Activity | null>("adapter_activity"),
+  writeTemplates: () => invoke<Record<string,string[]>>("write_templates"),
+  previewWrite: (name: string, inputs: Record<string,string>) => invoke<string>("preview_write", { name, inputs }),
+  adapterQuery: (line: string) => invoke<string>("adapter_query", { line }),
   /** Opens the ECU database ECU Edit needs, forgetting the last scan. */
   openDatabase: (database: string) => invoke<Vehicles>("open_database", { database }),
+  document: (href: string) => invoke<import("./authoring").Document>("document", { href }),
+  identify: (address: string, bus: Card["bus"], ident: Ident) =>
+    invoke<[string, boolean] | null>("identify", { address, bus, ident }),
+  addresses: (id: string, project: string) => invoke<string[]>("reverse_address", { id, project }),
+  exportDefinition: (doc: import("./authoring").Document) => invoke<boolean>("export_definition", { doc }),
+  buildDatabase: () => invoke<boolean>("build_database"),
   disconnect: () => invoke<void>("disconnect"),
   scan: (vehicle: string, request: number) => invoke<Card[]>("scan", { vehicle, request }),
   onInventoryInvalidated: (handle: () => void) => listen("inventory-invalidated", handle),
@@ -298,6 +324,8 @@ export const api = {
     invoke<Definition[]>("definitions", { address: card?.address ?? null, bus: card?.bus ?? null, every }),
   /** Opens a definition on its ECU; returns it and the cards, with the ECU's own. */
   chooseDefinition: (href: string) => operations.run(() => invoke<{ ecu: EcuView; cards: Card[] }>("choose_definition", { href })),
+  switchCanLine: (generation: number, second: boolean) =>
+    operations.run(() => invoke<void>("switch_can_line", { generation, second })),
   openScreen: (screen: string) => operations.run(() => invoke<void>("open_screen", { screen })),
   /** The picture a screen's label shows, as a data URL. Rejects if the database has none. */
   picture: async (name: string) => {

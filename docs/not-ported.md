@@ -13,16 +13,12 @@ opened (`elm/stn.rs`):
 - **Detection:** `STI` gives the chip and firmware (`STN1110 v4.2.0`), and `STDI` the
   device (`OBDLink SX r4.2`), which the app shows. ddt4all asks `STI` only of adapter
   types the user says can be STN, because some PIC clones misbehave on unknown
-  commands. diagally asks every adapter it opens, since it has no adapter types; a
-  plain ELM327 answers `?`.
+  commands. diagally checks the actual adapter regardless of the selected preset to avoid sending a length byte to a Renolink cable.
 - **Chip-side ISO-TP** (ddt4all's `opt_caf`), from firmware 4.2 as ddt4all's STPX:
   `AT CAF1`, `STCSEGR 1` and `STCSEGT 1` at CAN init, `STCFCPA <tx>, <rx>` after
   addressing, and one `STPX D:<payload>,R:1` per request, or `STPX L:<length>,R:1`
   then the data when the command exceeds the chip's UART buffer (STN1xxx 0x1FF,
-  STN2xxx 0x3FF). ddt4all uses this only on request; its default STN path frames
-  requests itself and paces them with STPX (`send_can_cfc`), which diagally doesn't
-  port. If the chip refuses any of these commands, diagally goes back to plain
-  ELM327 handling for good.
+  STN2xxx 0x3FF). This is the default for supported STNs. An explicit host framing option uses `AT CAF0` and sends individual frames with STPX. It waits for flow control before the next block and honours separation times. A failed host-framed request is never replayed with plain framing.
 - **Full fault lists:** with STPX, `19 02 <mask>` goes out unchanged, as in ddt4all.
 
 Differences from ddt4all:
@@ -56,41 +52,29 @@ the cable, and can't reach an ECU through it:
   positive acknowledgement and prompt at each step. A failure requires fresh setup. `AT ST` can't make it wait past
   0.5 s for a reply, so diagally sends `STPTO 1020`.
 
-Not ported:
+### Connection options
 
-| Feature | ddt4all | Where it goes in diagally |
-|---|---|---|
-| **STN basic check.** `STP 53` tests basic STN protocol support (`opt_stn_basic`). ddt4all uses it only for the second CAN line. | `ELM.__init__` | with the second CAN line |
-| **Second CAN line.** For STN adapters rewired for another bus: `STP 53` (11-bit) or `STP 54` (29-bit), `STPBR 500000` or `STPBR 250000`. It probes with `0210C0` and falls back to `AT SP` on `CAN ERROR`. Off by default (`opt_can2`). | `set_can_500`, `set_can_250` | `Elm::connect_can` |
-| **UART speed switch.** `ST SBR <baud>` after connecting, then reopening the port at that speed. Off by default (`maxspeed`). | `change_device_speed` | after `Elm::open_serial` |
+- The connection panel saves the serial speed, RTS/CTS, DSR/DTR, prompt timeout, CAN timeout and second-line selection per port. Presets cover standard ELM327, OBDLink, VLinker, VGate, ELS27 V5 and Derlek serial settings. Only ELS27 V5 requests `ATSP6` and `ATSH81` at startup. Defaults preserve automatic speed detection, no flow control and the full CAN timeout. A successful speed change requires a new identity response. The ELM327 handshake also checks the banner and final acknowledgement. The Renolink cable keeps its verified speed and timing.
+- An explicitly selected second CAN line requires an identified STN and successful `STP 53`. CAN setup uses `STP 53` or `54` and `STPBR` for the selected speed. A failed setup stops the operation. There is no automatic fallback to a different physical bus. These options have scripted tests only.
+- Ethernet accepts a gateway address and optional port in addition to discovery. The timeout covers connection, activation and ordinary replies. The gateway check asks for entity status and diagnostic power over UDP.
+- The Command tab shows the last 100 adapter exchanges and error counters. CAN scan markers and named ECU opens are recorded in the session log. Expert mode allows individual adapter status queries. Free-form changes to framing and raw bus traffic remain excluded from this input.
 
-## Adapter: other omissions
+## Adapter omissions
 
-- **UART speed switch on ELM327:** `ATBRD 45/23/11/8` for 57600, 115200, 230400 and 500000 baud (`change_device_speed`).
-- **Adapter types and per-type serial settings:**
-  - ddt4all's adapter types: STD_USB, STD_BT, STD_WIFI, OBDLINK, VLINKER, VGATE, ELS27, DERLEK.
-  - It saves settings per port (RTS/CTS, DSR/DTR, timeouts) in `core/elm/device_manager.py` and `options.py`.
-  - ELS27 V5 also gets `ATSP6`, `ATSH81` at connect.
-  - diagally uses one setting for every adapter: 8N1, no flow control.
-- **CAN timeout option:** `cantimeout` sends `AT ST`. diagally keeps `AT ST FF`, the most an ELM327 waits (1.02 s), as ddt4all does by default. ddt4all's 1500 ms while clearing faults (`param_widget.py` `clearDTC`) comes to the same `FF`.
-- **Logging:** diagally writes `elm_ddt.txt`, `ecu_ddt.txt` and `screens.txt` in ddt4all's formats, with UTC times, and not in the demo, as ddt4all. It leaves out the `Connect to: [<ECU>]` markers, so `tools/elm_traces.py` cuts no scan cases from diagally's logs
-- **Error counters:** frame errors, `BUFFER FULL`, `?`, `NO DATA`, timeouts, RX and CAN errors. diagally only uses frame errors and `BUFFER FULL`, to switch to manual flow control.
-- **Custom USB-CAN device** (`core/usbdevice`).
-- **DoIP settings:** the gateway's address, port and timeout. diagally finds cars itself. Also the entity status and power mode requests, which ddt4all defines but doesn't send, and TLS connections.
+- The custom USB-CAN device and J2534 backends. The Derlek preset configures a serial connection only.
+- On a compatible STN the Live screen can switch lines. The selection applies to the adapter until changed. Switching discards the open ECU, confirmed speed, scan, sample generation and fault-clear approvals even on setup failure. Select the ECU again on the new line. There is no automatic switching when a saved layout opens.
 
 ## Session omissions (scanning, screens, faults)
 
 - **Scanning:**
-  - other CAN lines (`ecu_scanner.py` `scan`, `canline`)
-  - ISO 9141 addresses, which ddt4all doesn't scan either
-- **Writing to the adapter:** raw ELM commands (ddt4all's manual command sends them unchecked), and per-request ELM logging in the UI log.
-- **Simulation mode:** ddt4all's canned replies (`param_widget.py`, `ecu_scanner.py`).
+  - CAN lines beyond the primary and second STN bus
+  - ISO 9141 targets now use the diagnostic address for 5-baud initialization and a `21 80` identification read without a session start. Other identification formats and alternate scan wake-up addresses are still missing.
+- **Adapter commands:** unchecked manual commands remain intentionally excluded.
+- **Simulation mode:** Demo reads custom request/reply pairs for identification and live values. A manual definition without an identity can supply values without inventing an identity. Demo uses synthetic data instead of bundling vehicle records from ddt4all.
 
 ## App omissions
 
-- **Screen colours:** colours from the layout. diagally uses its own light and dark theme.
-- **Refresh settings:** the refresh-rate setting, and the CAN-line choice per screen (`setCanLine`).
-- **Translations:** diagally is in English only so far; adding a language is one file (see [translating.md](translating.md)). ddt4all's `.po` files weren't converted, as they cover few of diagally's texts.
+Live uses the supplied layout colours automatically. Settings stores the refresh delay from 100 to 2000 ms. Pick a language in the top right before connecting or in Settings after connecting. The main controls have partial translations in 15 languages. Untranslated text, including most readings, uses English (see [translating.md](translating.md)).
 
 ## Deliberate differences from ddt4all
 
@@ -116,7 +100,7 @@ Not ported:
 - **Reply cache** Every request reaches the ECU. Plugin actions check the reply service and echoed identifier before reporting success.
 
 **Ethernet (DoIP)** (`doip.rs`; ddt4all's `core/doip` is marked experimental and off by default)
-- **Finding cars:** a vehicle identification request goes to the network the system prefers for broadcasts and to link-local ones (a cable straight to the car). ddt4all asks one address it is given (192.168.0.12 by default). An address ending in `:13400`, typed as a WiFi adapter's, connects to a gateway too.
+- **Finding cars:** identification broadcasts cover the preferred network and link-local interfaces. Enter a host and optional port to override discovery. TLS verifies the supplied hostname using the system trust store and never retries in plain text. Discovery and optional gateway status checks use UDP.
 - **ECU addresses:** CAN ECUs are reached through the gateway at logical address 0x1000 + their address, and Ethernet ECUs at their address, as DDT2000's vehicle list (`vehicles/projects.xml`) gives them for every car with a DoIP gateway. ddt4all sends a CAN ECU's requests to the Ethernet ECU it reached last.
 - **Scanning:** a DoIP car's CAN ECUs are scanned through the gateway along with its Ethernet ECUs. ddt4all scans the Ethernet ones only.
 - **Database:** definitions without a protocol are Ethernet ECUs: ddt4all's converter writes no protocol for them, and ddt4all can't open them.
@@ -135,6 +119,7 @@ Not ported:
 - **CAN scan routes** Diagally keeps the CAN IDs that reached each ECU, including vehicle project overrides, when opening its definition or reconnecting to it. Saved scans include the route when known.
 - **CAN speed** Auto starts at 500 kbit/s. Two CAN transmission errors trigger a 250 kbit/s probe. Silence at that point allows another provisional attempt. A matching reply confirms the speed for the connection. Other probe failures discard the provisional speed. Fixed 250 and 500 kbit/s overrides take priority over ECU file metadata, including the 10400 placeholder.
 - **Tester present:** if an ECU refuses its definition's tester present as an unsupported sub-function (3E 01 to a UDS ECU), diagally sends the standard 3E 00 from then on. ddt4all keeps sending the refused one, and the ECU's session can lapse.
+- **Changing screens** Live waits for the last read before opening another screen. A mismatched single-identifier read (21 or 22) is retried once, with full reply validation. A failed opening sequence requires an explicit retry. Demo checks sample replies against the requested identifier.
 - **Opening screens:** a screen's opening requests ("presend") go out once, when the screen opens. ddt4all sends them on every manual refresh and never in continuous refresh.
 - **Buttons:** a button's requests stop at the first one the ECU refuses. ddt4all carries on.
 - **Faults refused in the session:** an ECU that refuses a fault read or clear because of its session (codes 7E, 7F) gets it again in the default session (`10 01`). Some UDS ECUs ignore the after-sales session (`10 C0`) and keep their faults to the default one. ddt4all shows the refusal.
@@ -142,7 +127,7 @@ Not ported:
 - **ECU files with address 00:** these are CAN message lists, not ECUs, and are refused as ECUs; the CAN sniffer reads them. ddt4all also shows their screens without connecting.
 
 **App**
-- **Utilities:** ddt4all's plugins are in the *Utilities* menu (the wrench in the top bar), in sections, each opening in its own window, as ddt4all's do. Closing a macro's window stops it.
+- **Utilities:** ddt4all's plugins are in sections on the *Utilities* tab of *ECU Edit*, each opening in its own window, as ddt4all's do. Closing a macro's window stops it.
 - **ECU plugins** (`crates/plugins`, one module each: UCH, airbag and EPS resets, Megane/Scenic II card programming, ZOE water pump counters):
   - They need a connection, and writes need Expert mode, as everywhere in diagally. ddt4all's plugins write without it.
   - Each loads its ECU definition by name from the database, `.json` or DDT2000 `.xml`. The Clio IV EPS definition isn't in DDT2000 data.
@@ -160,7 +145,7 @@ Not ported:
   - `init_can` and `init_iso` do nothing: `can500`, `slow` and the like set the adapter up as diagally connects to an ECU.
   - Adapter lines (`at …`, `_…`) go to the adapter as typed, after which it is set up again on the next connection.
   - The open ECU is connected again when a macro ends.
-  - Not ported: the folder browser and macro list, running a single named macro, and logging adapter traffic to a separate file. The adapter session log has it all.
+  - Open a folder to select a command file or run one named macro. Selecting a macro runs its definition even if its name matches a built-in command such as `can500`. The usual macro recursion checks and jump rules apply. Command files retain their own command precedence. Optional ELM traffic logging appends to `macros.txt` in the log folder.
 - **CAN sniffer** (*Utilities*, ddt4all's `ui/sniffer`, `init_can_sniffer`, `monitor_can_bus`): listens for one frame of a message list and shows its values.
   - 29-bit IDs are listened for as such (`AT SP 7`/`9`, the whole ID in `AT CRA`). ddt4all keeps their last 3 digits as an 11-bit ID.
   - Lists without frames, which only name a bus speed, are left out, and the vehicle's lists come first.
@@ -170,13 +155,13 @@ Not ported:
 - **Recording:** a Live screen's *Record* button records each reading to a CSV file the user names, in ddt4all's format (`prepare_recording`, `export_record`): `;`-separated, a `Time (ms)` column, then `<data>(<unit>)` per value the screen reads. Rows are written as they come, where ddt4all keeps them in memory until exported. A value with no reading is `N/A` in its own column (ddt4all leaves it out, shifting the row), and fields holding `;`, a quote or a line break are quoted. Leaving the screen ends the recording.
 - **Reconnecting:** when the adapter's connection fails (unplugged, say), the app opens it again and reconnects to the open ECU. Reads are retried at once; writes, routines and clears are left for the user to send again. ddt4all reconnects too (`reconnect_elm`).
 - **Button notices:** a button's notices can be cancelled. ddt4all only shows them.
-- **Values on no screen:** the Live tab's search also finds the values the database's screens leave out, up to 200 per category. Those the ECU can read back get a write box if one request writes just that value. ddt4all lists every request in its "Manual request" window instead. Left out here: writes of several values at once, which would send zeros for boxes left empty, and writes of a fixed value. Output controls (`2F`, `30`) are found as "Control: …", each with a button that returns control to the ECU (the identifier, then `00`), added where the definition has none.
+- **Values on no screen:** Live search lists values missing from the original screens and offers single-field writes with readback. The Expert Command tab also prepares fixed and multi-field writes from the definition. All declared inputs are required. The bytes are previewed before the usual confirmation. Controls (`2F`, `30`) still include a button to return control.
 - **Manual commands:** an open ECU's *Command* tab, in Expert mode only, sends a request typed in hex (ddt4all's "Manual command"). It goes through the session like a screen's request:
   - It is sent in the ECU's session; a typed session start becomes that session, which replaces ddt4all's session selector.
   - Anything but a read or a session start asks for confirmation, showing the bytes.
-  - Programming sessions (`10 02`, `10 85`) and data transfers (`34` to `37`) are refused: diagally doesn't reprogram ECUs.
+  - Programming sessions (`10 02`, `10 82`, `10 85`) and transfers (`34` to `37`) are refused, including in session templates and screen actions. Fault clearing requires Expert mode. KWP fault reads (`18`) work outside Expert mode.
 - **Text values:** control characters in text values show as `·`.
-- **Screens:** shown as a list by default, with ddt4all's fixed layout one click away. In the list, each value has its write box and Send button on its own row. The layout is scaled to fit the window.
+- **Screens:** Live lists all screens as tabs grouped by category, including generated controls and individual values. Search filters tabs by name, category, field or description without changing the active screen. Arrow keys move focus and Enter activates a tab. Each screen shows a list of values by default with the fixed layout one click away.
 - **Empty notices:** a button's empty notices are skipped, as ddt4all does for DDT2000 XML screens. Most notices in real layouts are empty.
 
 **Database**
@@ -192,22 +177,14 @@ Not ported:
 - **DDT2000 index:** built from the header of each ECU file, as ddt4all's converter builds `db.json`, not from `eculist.xml` as its XML mode does: `eculist.xml` leaves out files added later (909 of 3,083 in one archive). Each file is converted to the JSON `ecu.zip` holds exactly as ddt4all's converter does, when it is opened.
 - **Malformed DDT2000 files:** a value that won't read (a number that isn't one, a missing rectangle) reads as missing. ddt4all's converter stops with an error.
 
-## ECU database omissions
+## ECU database and authoring
 
-- **Other database sources:**
-  - user-made ECUs (`json/*.json.targets`)
-  - converting `vehicles/projects.xml`
-  - building `ecu.zip` with its graphics (`core/parameters/helpers.py`)
-- **Addressing:** finding an address from a CAN ID (ambiguous in the tables). ddt4all's DoIP address table isn't needed: the database has definitions at all of its addresses, and Ethernet ECUs are scanned at those.
-- **Unused fields:**
-  - request `minbytes`, `deny_sds`
-  - data item `ref`
-  - ECU `kw1`/`kw2`
-  - device `dtctype`/`devicedata`
-  - data `byte`/`binary`/`description`
-- **"MoreDTC" follow-up fault reads:** these never worked in ddt4all (`param_widget.py` `readDTC` sends the Python list's text).
-- **Editing:** the data editor, screen designer, JSON export, "Create new ECU" and "Identify ECU".
-- **Simulation mode:** canned replies.
+- Open a directory containing `json/*.json.targets` or the JSON files directly. Each target list refers to its sibling definition and optional layout. The legacy `diagnotic_version` spelling is accepted. Multiple addresses or protocols in one list produce separate entries sharing a layout. Extra CAN addresses require a scanned route or their own edited IDs.
+- DDT2000 import converts vehicle names, CAN addressing overrides, 29-bit preferences and Ethernet identifiers from `vehicles/projects.xml`. CAN scans skip explicitly excluded addresses and use the built-in project table when presence is unknown. Reverse lookup lists every matching address for a request or reply ID.
+- The definition editor creates and edits copies, adds identities and read fields, arranges labels, displays, inputs and buttons by dragging or keyboard, and exposes the complete JSON for advanced changes. Export creates new sibling files. Archive conversion with nested GIF graphics is available in the core library. The app uses one picker for archives, DDT2000 lists and user target lists. A source file is never replaced. See [database tools](database-tools.md).
+- The data editor exposes request `minbytes` and `deny_sds`, item `ref`, ECU `kw1`/`kw2`, device `dtctype`/`devicedata`, and data `byte`/`binary`/`description`. Live checks minimum reply lengths and searches and displays field descriptions. The editor retains the other flags as metadata. They do not override diagnostic sessions, adapter initialization or display formats.
+- Count-based fault reads with a `MoreDTC` input fetch missing records using a byte set to FF. Missing or repeated pages and incomplete results after 50 continuations fail explicitly. No pagination is inferred for UDS service 19.
+
 
 ## Generic CAN diagnostics and dashboards
 

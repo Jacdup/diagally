@@ -14,8 +14,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::db::{
-    Addressing, AutoIdent, Button, Database, EcuEntry, EcuFile, EncodeError, Fault, Match, Obd,
-    Protocol, Request, Screen,
+    AutoIdent, Button, Database, EcuEntry, EcuFile, EncodeError, Fault, Match, Obd, Protocol,
+    Request, Screen,
 };
 use crate::elm::{self, CanBitRate, Elm, KLineInit};
 use crate::hex;
@@ -25,9 +25,8 @@ use crate::transport::Transport;
 mod log;
 pub use log::ScreenLog;
 
-/// Services allowed outside Expert mode, as in ddt4all: sessions, reads, fault
-/// reads and clears, tester present. Everything else can change the ECU.
-const SAFE_SERVICES: [u8; 10] = [0x10, 0x12, 0x14, 0x17, 0x19, 0x1A, 0x21, 0x22, 0x23, 0x3E];
+/// Non-programming sessions, reads, fault reads and tester present.
+const SAFE_SERVICES: [u8; 10] = [0x10, 0x12, 0x17, 0x18, 0x19, 0x1A, 0x21, 0x22, 0x23, 0x3E];
 const AFTER_SALES: [u8; 2] = [0x10, 0xC0];
 const UDS_TESTER_PRESENT: [u8; 2] = [0x3E, 0x00];
 /// UDS default session, where UDS ECUs must take fault requests.
@@ -41,12 +40,26 @@ const CLEAR_DELAY: Duration = Duration::from_millis(500);
 /// (34 to 37).
 /// Sessions and services diagally never sends, even in Expert mode: it doesn't
 /// reprogram ECUs.
-pub(crate) const PROGRAMMING_SESSIONS: [u8; 2] = [0x02, 0x85];
+// 82 is the UDS programming session with positive response suppressed.
+pub(crate) const PROGRAMMING_SESSIONS: [u8; 3] = [0x02, 0x82, 0x85];
 pub(crate) const TRANSFERS: [u8; 4] = [0x34, 0x35, 0x36, 0x37];
 
 /// What a session needs from an adapter: `Elm` provides it; tests and a
 /// simulator can stand in.
 pub trait Adapter {
+    /// Some(true) on the secondary CAN line, Some(false) on primary.
+    /// None on adapters that cannot switch.
+    fn can_line(&self) -> Option<bool> {
+        None
+    }
+    fn select_can_line(&mut self, _second: bool) -> Result<(), elm::Error> {
+        Err(elm::Error::UnsupportedService)
+    }
+    fn activity(&self) -> Option<&elm::Activity> {
+        None
+    }
+    fn log_macro(&mut self, _file: Option<std::fs::File>) {}
+    fn mark_target(&mut self, _name: &str, _address: &str) {}
     /// Only transports with physical OBD CAN addressing may opt in.
     fn obd_rate(&self) -> Result<Option<CanBitRate>, elm::Error> {
         Err(elm::Error::Invalid(
@@ -121,6 +134,22 @@ pub trait Adapter {
 }
 
 impl<T: Transport> Adapter for Elm<T> {
+    fn can_line(&self) -> Option<bool> {
+        self.switchable_line()
+    }
+    fn select_can_line(&mut self, second: bool) -> Result<(), elm::Error> {
+        self.switch_line(second)
+    }
+    fn activity(&self) -> Option<&elm::Activity> {
+        Some(&self.activity)
+    }
+    fn log_macro(&mut self, file: Option<std::fs::File>) {
+        self.macro_log = file;
+    }
+    fn mark_target(&mut self, name: &str, address: &str) {
+        let name = name.replace(['\r', '\n', ']'], " ");
+        self.mark(&format!("Connect to: [{name}] Addr: {address}"));
+    }
     fn obd_rate(&self) -> Result<Option<CanBitRate>, elm::Error> {
         Ok(self.known_rate())
     }
@@ -185,6 +214,21 @@ impl<T: Transport> Adapter for Elm<T> {
 
 /// So an app can pick the adapter at run time.
 impl<A: Adapter + ?Sized> Adapter for Box<A> {
+    fn can_line(&self) -> Option<bool> {
+        (**self).can_line()
+    }
+    fn select_can_line(&mut self, second: bool) -> Result<(), elm::Error> {
+        (**self).select_can_line(second)
+    }
+    fn activity(&self) -> Option<&elm::Activity> {
+        (**self).activity()
+    }
+    fn log_macro(&mut self, file: Option<std::fs::File>) {
+        (**self).log_macro(file);
+    }
+    fn mark_target(&mut self, name: &str, address: &str) {
+        (**self).mark_target(name, address);
+    }
     fn obd_rate(&self) -> Result<Option<CanBitRate>, elm::Error> {
         (**self).obd_rate()
     }
@@ -458,6 +502,24 @@ pub struct Session<A> {
 }
 
 impl<A: Adapter> Session<A> {
+    pub fn can_line(&self) -> Option<bool> {
+        self.adapter.can_line()
+    }
+
+    /// The old routes and clear permits are unsafe even if switching fails.
+    pub fn select_can_line(&mut self, second: bool) -> Result<(), Error> {
+        if self.can_line() != Some(!second) {
+            return Err(Error::Adapter(elm::Error::UnsupportedService));
+        }
+        self.connection = Default::default();
+        self.ecu = None;
+        Ok(self.adapter.select_can_line(second)?)
+    }
+
+    pub fn activity(&self) -> Option<&elm::Activity> {
+        self.adapter.activity()
+    }
+
     pub fn new(adapter: A) -> Self {
         Self {
             adapter,
@@ -561,13 +623,15 @@ impl<A: Adapter> Session<A> {
         for (done, (bus, address)) in targets.iter().enumerate() {
             let identified = match bus {
                 Protocol::Can => self
-                    .identify_on_can(address, project)?
+                    .identify_on_can(db, address, project)?
                     .map(|(ident, route)| (ident, Some(route))),
                 Protocol::Doip => {
                     let connected = self.adapter.connect_doip(address);
                     self.identify(connected)?.map(|ident| (ident, None))
                 }
-                _ => self.identify_on_kline(address)?.map(|ident| (ident, None)),
+                _ => self
+                    .identify_on_kline(address, *bus)?
+                    .map(|ident| (ident, None)),
             };
             let ecu = identified.map(|(ident, can_route)| Found {
                 can_route,
@@ -739,16 +803,19 @@ impl<A: Adapter> Session<A> {
         Ok(true)
     }
 
-    fn identify_on_can(
+    fn identify_on_can<R>(
         &mut self,
+        db: &Database<R>,
         address: &str,
         project: Option<&str>,
     ) -> Result<Option<(AutoIdent, CanRoute)>, Error> {
-        let addressing = Addressing::builtin();
-        let Some((tx, rx)) = addressing.scan_ids(project, address) else {
+        let Some((tx, rx)) = db.scan_ids(project, address) else {
             return Ok(None);
         };
         let connected = self.adapter.connect_can(address, tx, rx, None);
+        if connected.is_ok() {
+            self.adapter.mark_target("SCAN", address);
+        }
         Ok(self.identify(connected)?.map(|ident| {
             (
                 ident,
@@ -821,16 +888,27 @@ impl<A: Adapter> Session<A> {
     }
 
     /// 5-baud init, then the KWP2000 identification record (ddt4all `scan_kwp`).
-    fn identify_on_kline(&mut self, address: &str) -> Result<Option<AutoIdent>, Error> {
-        match self.adapter.connect_kline(address, KLineInit::Slow) {
+    fn identify_on_kline(
+        &mut self,
+        address: &str,
+        bus: Protocol,
+    ) -> Result<Option<AutoIdent>, Error> {
+        let init = if bus == Protocol::Iso8 {
+            KLineInit::Iso9141
+        } else {
+            KLineInit::Slow
+        };
+        match self.adapter.connect_kline(address, init) {
             Err(e) if e.requires_reconnect() => {
                 return Err(Error::Adapter(e));
             }
             Err(_) => return Ok(None),
             Ok(()) => {}
         }
-        // Like ddt4all, asks for the record whatever the session reply.
-        self.opens_session(&AFTER_SALES)?;
+        self.adapter.mark_target("SCAN", address);
+        if has_sessions(bus) {
+            self.opens_session(&AFTER_SALES)?;
+        }
         Ok(self.probe(&[0x21, 0x80])?.as_deref().and_then(kwp_ident))
     }
 
@@ -883,6 +961,7 @@ impl<A: Adapter> Session<A> {
     pub fn open(&mut self, file: EcuFile) -> Result<(), Error> {
         self.ecu = None;
         self.connect(&file.obd)?;
+        self.adapter.mark_target(&file.name, &file.obd.address);
         let sessions = diagnostic_sessions(&file);
         let session = screens_session(&sessions);
         let tester_present = file
@@ -893,6 +972,7 @@ impl<A: Adapter> Session<A> {
                 name.contains("tester") && name.contains("present")
             })
             .and_then(|r| hex::parse(&r.sent_bytes))
+            .filter(|bytes| bytes.first() == Some(&0x3e))
             .unwrap_or_else(|| vec![0x3E]);
         self.ecu = Some(OpenEcu {
             file,
@@ -922,6 +1002,7 @@ impl<A: Adapter> Session<A> {
 
     /// Makes `request` the session screens are read in, and enters it.
     pub fn set_session(&mut self, request: &[u8]) -> Result<(), Error> {
+        check_session(request)?;
         if matches!(self.open_ecu()?.state, SessionState::Unconfirmed(_)) {
             self.open_ecu_mut()?.state = SessionState::Unknown;
         }
@@ -936,14 +1017,8 @@ impl<A: Adapter> Session<A> {
     /// transfers are refused: diagally doesn't reprogram ECUs.
     pub fn send_command(&mut self, request: &[u8]) -> Result<Vec<u8>, Error> {
         self.open_ecu()?;
+        self.check_request(request)?;
         match *request {
-            [] => Err(Error::Missing("request bytes".into())),
-            [0x10, kind, ..] if PROGRAMMING_SESSIONS.contains(&kind) => {
-                Err(Error::Unsupported("reprogramming".into()))
-            }
-            [service, ..] if TRANSFERS.contains(&service) => {
-                Err(Error::Unsupported("reprogramming".into()))
-            }
             [0x10, ..] => {
                 self.reconnect()?;
                 // Through the adapter's session start, so it keeps this session alive.
@@ -986,13 +1061,26 @@ impl<A: Adapter> Session<A> {
         }
     }
 
+    // A late reply to the previous screen can arrive first. Retry only a single
+    // identifier read, never the opening sequence or a mutating request.
+    fn screen_request(&mut self, request: &[u8]) -> Result<Vec<u8>, Error> {
+        match self.send(request) {
+            Err(Error::Adapter(elm::Error::Mismatch))
+                if matches!(request, [0x21, _] | [0x22, _, _]) =>
+            {
+                self.send(request)
+            }
+            reply => reply,
+        }
+    }
+
     /// Sends a screen's opening requests, each after its delay.
     pub fn open_screen(&mut self, screen: &Screen) -> Result<(), Error> {
         self.enter_session(None)?;
         for send in &screen.presend {
             let request = self.request_bytes(&send.request, &BTreeMap::new())?;
             thread::sleep(delay(&send.delay));
-            self.send(&request)?;
+            self.screen_request(&request)?;
         }
         Ok(())
     }
@@ -1025,7 +1113,7 @@ impl<A: Adapter> Session<A> {
             let bytes = file.build_request(request, &[]);
             let reply = bytes
                 .map_err(Error::from)
-                .and_then(|bytes| self.send(&bytes));
+                .and_then(|bytes| self.screen_request(&bytes));
             read.insert(name.to_owned(), self.decode(name, reply)?);
         }
         Ok(read)
@@ -1080,9 +1168,47 @@ impl<A: Adapter> Session<A> {
         let request = file
             .fault_read_request()
             .ok_or_else(|| Error::Missing("request to read faults".into()))?;
-        let (name, bytes) = (request.name.clone(), file.build_request(request, &[])?);
+        let (name, mut bytes) = (request.name.clone(), file.build_request(request, &[])?);
+        let more = request.inputs.get("MoreDTC").map(|item| item.first_byte);
+        let record_len = request.shift_bytes_count;
         self.enter_session(Some(&AFTER_SALES))?;
-        let reply = self.send_for_faults(&bytes)?;
+        let mut reply = self.send_for_faults(&bytes)?;
+        // Only the count-based read has a two-byte page header. Never
+        // overwrite a service byte or infer a continuation for UDS 19 02.
+        if let (Some(position), [0x17 | 0x18, ..], [service, count, ..]) =
+            (more, bytes.as_slice(), reply.as_slice())
+        {
+            let service = *service;
+            let needed = usize::from(*count)
+                .checked_mul(record_len)
+                .and_then(|len| len.checked_add(2))
+                .ok_or(Error::Undecodable)?;
+            if reply.len() < needed {
+                if position < 2 || record_len == 0 {
+                    return Err(Error::Undecodable);
+                }
+                *bytes.get_mut(position - 1).ok_or(Error::Undecodable)? = 0xff;
+                let mut seen = BTreeSet::from([reply[2..].to_vec()]);
+                for _ in 0..50 {
+                    let page = self.send_for_faults(&bytes)?;
+                    let records = page.get(2..).ok_or(Error::Undecodable)?;
+                    if page[0] != service
+                        || records.is_empty()
+                        || records.len() % record_len != 0
+                        || !seen.insert(records.to_vec())
+                    {
+                        return Err(Error::Undecodable);
+                    }
+                    reply.extend_from_slice(records);
+                    if reply.len() >= needed {
+                        break;
+                    }
+                }
+                if reply.len() != needed {
+                    return Err(Error::Undecodable);
+                }
+            }
+        }
         let file = &self.open_ecu()?.file;
         let request = file.request(&name).expect("still there");
         file.decode_faults(request, &reply)
@@ -1092,6 +1218,7 @@ impl<A: Adapter> Session<A> {
     /// Clears all of the ECU's faults, in its screens' session as ddt4all does.
     pub fn clear_faults(&mut self) -> Result<(), Error> {
         let request = self.open_ecu()?.file.fault_clear_request()?;
+        allowed(&request, self.expert)?;
         self.enter_session(None)?;
         thread::sleep(CLEAR_DELAY);
         self.send_for_faults(&request).map(drop)
@@ -1122,6 +1249,7 @@ impl<A: Adapter> Session<A> {
             return Ok(());
         }
         // Some legacy ECUs allow reads even when they refuse session control.
+        check_session(&wanted)?;
         self.open_ecu_mut()?.state = SessionState::Unconfirmed(wanted.clone());
         match self.adapter.start_session(&wanted) {
             Err(e) if e.requires_reconnect() => return Err(Error::Adapter(e)),
@@ -1167,14 +1295,19 @@ impl<A: Adapter> Session<A> {
         })
     }
 
+    fn check_request(&self, request: &[u8]) -> Result<(), Error> {
+        // Safir ISO8 uses 33 xx for live data. Other protocols use 33 for routines.
+        if matches!(request, [0x33, _]) && self.open_ecu()?.file.obd.protocol == Protocol::Iso8 {
+            return Ok(());
+        }
+        allowed(request, self.expert)
+    }
+
     /// Sends a request, refusing services that can change the ECU outside Expert
     /// mode, and turning a negative reply into an error. An ECU that doesn't answer
     /// may have lost its session with the ignition: the next request starts it again.
     fn send(&mut self, request: &[u8]) -> Result<Vec<u8>, Error> {
-        // Safir ISO8 uses 33 xx for live data. Other protocols use 33 for routines.
-        if !matches!(request, [0x33, _]) || self.open_ecu()?.file.obd.protocol != Protocol::Iso8 {
-            allowed(request, self.expert)?;
-        }
+        self.check_request(request)?;
         self.reconnect()?;
         let reply = self.adapter.request(request);
         if let (Err(error), Some(ecu)) = (&reply, &mut self.ecu)
@@ -1211,7 +1344,9 @@ pub fn diagnostic_sessions(file: &EcuFile) -> Vec<(String, Vec<u8>)> {
         AFTER_SALES.to_vec(),
     )];
     let mut add = |name: &str, bytes: Vec<u8>| {
-        sessions.push((format!("{name} [{}]", hex::upper(&bytes)), bytes))
+        if check_session(&bytes).is_ok() {
+            sessions.push((format!("{name} [{}]", hex::upper(&bytes)), bytes));
+        }
     };
     for request in &file.requests {
         let upper = request.name.to_uppercase();
@@ -1250,6 +1385,9 @@ pub fn connect<A: Adapter + ?Sized>(adapter: &mut A, obd: &Obd) -> Result<(), Er
     }
     match obd.protocol {
         Protocol::Can => {
+            if obd.send_id.is_empty() || obd.recv_id.is_empty() {
+                return Err(Error::Missing("CAN route. Scan this ECU first".into()));
+            }
             // At the car's own speed: the definition's is that of the cars it was
             // written for, and often a placeholder (10400). Sending at a wrong one
             // fills the bus with errors.
@@ -1290,10 +1428,24 @@ pub fn allowed(request: &[u8], expert: bool) -> Result<(), Error> {
     let service = *request
         .first()
         .ok_or_else(|| Error::Missing("request bytes".into()))?;
+    if service == 0x10 {
+        return check_session(request);
+    }
+    if TRANSFERS.contains(&service) {
+        return Err(Error::Unsupported("reprogramming".into()));
+    }
     if !expert && !SAFE_SERVICES.contains(&service) {
         return Err(Error::Blocked(service));
     }
     Ok(())
+}
+
+fn check_session(request: &[u8]) -> Result<(), Error> {
+    match request {
+        [0x10, kind, ..] if !PROGRAMMING_SESSIONS.contains(kind) => Ok(()),
+        [0x10, _, ..] => Err(Error::Unsupported("reprogramming".into())),
+        _ => Err(Error::Unsupported("invalid session".into())),
+    }
 }
 
 fn has_sessions(protocol: Protocol) -> bool {
@@ -1333,8 +1485,10 @@ fn scan_targets<R>(db: &Database<R>, project: Option<&str>) -> Vec<(Protocol, St
     };
     all.into_iter()
         .filter(|(bus, address)| {
-            matches!(bus, Protocol::Can | Protocol::Kwp2000 | Protocol::Doip)
-                && !matches!(*address, "00" | "FF")
+            matches!(
+                bus,
+                Protocol::Can | Protocol::Kwp2000 | Protocol::Iso8 | Protocol::Doip
+            ) && !matches!(*address, "00" | "FF")
         })
         .map(|(bus, address)| (bus, address.to_owned()))
         .collect()

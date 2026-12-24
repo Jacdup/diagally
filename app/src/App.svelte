@@ -11,21 +11,26 @@
   import { s } from "./strings";
   import type { Units } from "./units";
   import Connect from "./Connect.svelte";
+  import LanguageSelector from "./LanguageSelector.svelte";
   import Dashboards from "./Dashboards.svelte";
   import Diagnostics, { type DiagnosticTab } from "./Diagnostics.svelte";
   import EcuEdit from "./EcuEdit.svelte";
+  import DefinitionEditor from "./DefinitionEditor.svelte";
   import Icon from "./Icon.svelte";
   import Logs from "./Logs.svelte";
-  import Menu from "./Menu.svelte";
   import Settings from "./Settings.svelte";
   import Toast from "./Toast.svelte";
-  import { allUtilities, bySection, openUtility, utilities } from "./utilities";
 
   // What the screens share: the connection, the database, the last scan, the ECU
   // open, and settings.
   const scans = setContext(FaultScans, new FaultScans());
   let diagnosticTab = $state<DiagnosticTab>("obd");
   let active = $state<ScreenId>(screens[0].id);
+  let ecuTab = $state<"vehicle" | "utilities" | "editor">("vehicle");
+  let editorVisited = $state(false);
+  $effect(() => {
+    if (ecuTab === "editor") editorVisited = true;
+  });
   /** The adapter's identity; empty while not connected. */
   let adapter = $state("");
   /** The open database's path; empty until one is opened. */
@@ -39,8 +44,6 @@
   let units = $state<Units>(localStorage.getItem("units") === "imperial" ? "imperial" : "metric");
   let showSettings = $state(false);
   let main: HTMLElement;
-  let menu = $state.raw(utilities);
-  allUtilities().then((all) => (menu = all), report);
 
   $effect(() => localStorage.setItem("units", units));
 
@@ -148,6 +151,7 @@
     scans.reset();
     diagnosticTab = "obd";
     adapter = identity;
+    ecuTab = "vehicle";
     database = "";
     vehicles = [];
     cards = [];
@@ -170,17 +174,6 @@
 
 <header class="bar">
   <nav class="menus">
-    <Menu disabled={$operating}>
-      {#snippet label()}<Icon name="tools" />{s.utilities.title}{/snippet}
-      {#each bySection(menu) as [group, items] (group)}
-        <div role="group" aria-label={group || undefined}>
-          {#if group}<span class="menu-group" aria-hidden="true">{group}</span>{/if}
-          {#each items as utility (utility.id)}
-            <button disabled={$operating} onclick={() => openUtility(utility).catch(report)}>{utility.name}</button>
-          {/each}
-        </div>
-      {/each}
-    </Menu>
     <button disabled={$operating} onclick={() => (showSettings = true)}>
       <Icon name="settings" />{s.settings}
     </button>
@@ -193,6 +186,8 @@
   {#if connected}
     <span class="connection" title={adapter}>{s.connectedTo(adapter)}</span>
     <button disabled={$operating} onclick={disconnect}>{s.disconnect}</button>
+  {:else}
+    <LanguageSelector compact />
   {/if}
 </header>
 
@@ -211,7 +206,7 @@
     {:else if screen.needs && !connected}
       <Connect {onconnected} />
     {:else if active === "ecu"}
-      <EcuEdit bind:database bind:vehicles bind:vehicle bind:cards bind:searched bind:ecu {expert} />
+      <EcuEdit bind:tab={ecuTab} bind:database bind:vehicles bind:vehicle bind:cards bind:searched bind:ecu {expert} />
     {:else if active === "diagnostics"}
       <Diagnostics bind:tab={diagnosticTab} {cards} {expert} {inventory}>
         <EcuEdit scanOnly bind:database bind:vehicles bind:vehicle bind:cards bind:searched bind:ecu {expert} />
@@ -222,11 +217,17 @@
       <Logs {read} {units} {connected} {trip} {starting} {toggleRecording}
         onselection={(pids) => { if (trip) trip = { ...trip, pids }; }} />
     {/if}
+    <!-- A draft belongs to the window. Only the available definitions follow the database. -->
+    {#if editorVisited}
+      <div hidden={!connected || active !== "ecu" || ecuTab !== "editor"}>
+        <DefinitionEditor {database} />
+      </div>
+    {/if}
   </main>
 </div>
 
 <Toast />
 
 {#if showSettings}
-  <Settings bind:expert bind:units onclose={() => (showSettings = false)} />
+  <Settings {connected} bind:expert bind:units onclose={() => (showSettings = false)} />
 {/if}

@@ -1,8 +1,9 @@
 <script lang="ts">
   import { api, type Card, type Definition } from "./api";
-  import SearchDropdown from "./SearchDropdown.svelte";
+  import { onMount } from "svelte";
   import Dialog from "./Dialog.svelte";
   import { explain } from "./glossary";
+  import { identity, filterDefinitions } from "./chooser";
   import { report } from "./notice.svelte";
   import { s } from "./strings";
 
@@ -17,37 +18,52 @@
     onclose: () => void;
   } = $props();
 
-  /** Rows drawn at once: a whole database has thousands. */
-  const SHOWN = 200;
+  let definitions = $state.raw<Definition[] | null>(null);
+  let input: HTMLInputElement;
+  let results: HTMLDivElement;
+  onMount(() => input.focus());
 
-  let definitions = $state<Definition[] | null>(null);
   let search = $state("");
   /** Lists every vehicle's definitions, not only the chosen vehicle's. */
   let every = $state(false);
 
   $effect(() => {
-    const all = every;
+    let current = true;
     definitions = null;
-    api.definitions(card, all).then((list) => {
-      if (all === every) definitions = list;
-    }, report);
+    api.definitions(card, every).then((list) => {
+      if (current) definitions = list;
+    }, (error) => {
+      if (current) {
+        definitions = [];
+        report(error);
+      }
+    });
+    return () => { current = false; };
   });
 
-  // What a search looks in, worked out once: the whole database has thousands.
-  const searchable = $derived(
-    (definitions ?? []).map((d) => ({
-      definition: d,
-      text: `${d.name} ${d.group} ${explain(`${d.group} ${d.name}`)} ${d.address}`.toLowerCase(),
-    })),
-  );
+  // Cache the glossary lookup for both filtering and rendering.
+  const searchable = $derived((definitions ?? []).map(definition => {
+    const { group, name, address, ident } = definition;
+    const meaning = explain(`${group} ${name}`);
+    const details = ident ? identity(ident) : "";
+    return { definition, meaning, details, text: [name, group, meaning, address, details].join(" ").toLowerCase() };
+  }));
+  const matching = $derived(filterDefinitions(searchable, search));
 
-  const matching = $derived.by(() => {
-    const words = search.toLowerCase().split(/\s+/).filter(Boolean);
-    return searchable.filter(({ text }) => words.every((word) => text.includes(word))).map((d) => d.definition);
-  });
-
-  const identity = (ident: Card["ident"]) =>
-    [ident.supplier_code, ident.soft_version, ident.version].map((part) => part.trim()).filter(Boolean).join(" · ");
+  function navigate(event: KeyboardEvent) {
+    if (event.isComposing) return;
+    if (event.target === input) {
+      if (event.key === "Enter") results.querySelector("button")?.click();
+      else if (event.key === "ArrowDown") results.querySelector("button")?.focus();
+      else return;
+    } else if (event.target instanceof HTMLButtonElement) {
+      const row = event.target;
+      if (event.key === "ArrowUp") (row.previousElementSibling instanceof HTMLButtonElement ? row.previousElementSibling : input).focus();
+      else if (event.key === "ArrowDown" && row.nextElementSibling instanceof HTMLButtonElement) row.nextElementSibling.focus();
+      else return;
+    } else return;
+    event.preventDefault();
+  }
 </script>
 
 <Dialog title={card ? s.chooser.titleFor(card) : s.chooser.title} wide {onclose}>
@@ -60,30 +76,24 @@
       {s.chooser.every}
     </label>
   {/if}
-  <SearchDropdown label={s.chooser.title} placeholder={s.chooser.search} bind:search>
-    {#snippet children(close)}
-      <div class="choices">
-        {#if definitions === null}
-          <p class="muted">{s.chooser.loading}</p>
-        {:else if !matching.length}
-          <p class="muted">{s.chooser.none}</p>
-        {/if}
-        {#each matching.slice(0, SHOWN) as definition (definition.href)}
-          {@const meaning = explain(`${definition.group} ${definition.name}`)}
-          <button class="choice" onclick={() => { close(); onchoose(definition); }}>
-            <span class="title">{definition.name}</span>
-            {#if meaning}<span class="small">{meaning}</span>{/if}
-            <span class="muted small">
-              {definition.group} · {definition.address}{definition.bus === "CAN" ? "" : ` · ${s.vehicle.buses[definition.bus]}`}
-              {#if definition.ident && identity(definition.ident)}· {identity(definition.ident)}{/if}
-            </span>
-            {#if (card || every) && definition.fitted}<span class="tag exact">{s.chooser.fitted}</span>{/if}
-          </button>
-        {/each}
-        {#if matching.length > SHOWN}
-          <p class="muted small">{s.chooser.more(matching.length - SHOWN)}</p>
-        {/if}
-      </div>
-    {/snippet}
-  </SearchDropdown>
+  <input type="search" bind:this={input} bind:value={search} placeholder={s.chooser.search}
+    aria-label={s.chooser.search} oninput={() => results.scrollTop = 0} onkeydown={navigate} />
+  <div class="choices" bind:this={results}>
+    {#if definitions === null}
+      <p class="muted" role="status">{s.chooser.loading}</p>
+    {:else if !matching.length}
+      <p class="muted" role="status">{s.chooser.none}</p>
+    {/if}
+    {#each matching as { definition, meaning, details } (definition.href)}
+      <button class="choice" onclick={() => onchoose(definition)} onkeydown={navigate}>
+        <span class="title">{definition.name}</span>
+        {#if meaning}<span class="small">{meaning}</span>{/if}
+        <span class="muted small">
+          {definition.group} · {definition.address}{definition.bus === "CAN" ? "" : ` · ${s.vehicle.buses[definition.bus]}`}
+          {#if details}· {details}{/if}
+        </span>
+        {#if (card || every) && definition.fitted}<span class="tag exact">{s.chooser.fitted}</span>{/if}
+      </button>
+    {/each}
+  </div>
 </Dialog>

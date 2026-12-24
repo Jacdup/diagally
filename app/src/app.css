@@ -210,13 +210,6 @@ h3 {
   white-space: nowrap;
 }
 
-.menu-group {
-  padding: 0.6rem 0.75rem 0.2rem;
-  font-size: 0.75rem;
-  font-weight: 600;
-  color: var(--muted);
-}
-
 /* The far end of a toolbar. */
 .toolbar .menu {
   margin-left: auto;
@@ -555,23 +548,57 @@ progress {
   align-items: start;
 }
 
-.live > .drop { justify-self: start; }
+.screen-picker {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 0.5rem;
+  max-height: 32vh;
+}
 
-.screens summary {
+.screen-picker input {
+  width: 100%;
+  min-width: 0;
+}
+
+.screens {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.screens .category {
   font-weight: 600;
   font-size: 0.85rem;
   color: var(--muted);
-  padding: 0.35rem 0.25rem;
-  cursor: pointer;
+  padding: 0.6rem 0.4rem 0.25rem;
+  overflow-wrap: anywhere;
 }
 
 .screens button {
   display: block;
   width: 100%;
   text-align: left;
-  padding: 0.3rem 0.6rem;
+  padding: 0.45rem 0.6rem;
   font-size: 0.9rem;
   overflow-wrap: anywhere;
+  border-radius: 0;
+  border-left: 3px solid transparent;
+  content-visibility: auto;
+  contain-intrinsic-height: auto 1.5rem;
+}
+
+@media (min-width: 961px) {
+  .live {
+    grid-template-columns: minmax(14rem, 24%) minmax(0, 1fr);
+    gap: 1.25rem;
+  }
+
+  .screen-picker {
+    position: sticky;
+    top: 0;
+    max-height: max(15rem, 100vh - 19rem);
+    padding-right: 0.5rem;
+    border-right: 1px solid var(--border);
+  }
 }
 
 /* A name's meaning, from the glossary, under the name. */
@@ -586,7 +613,8 @@ progress {
   margin: 0.15rem 0 0;
 }
 
-.screens button[aria-current="true"] {
+.screens button[aria-selected="true"] {
+  border-left-color: var(--accent);
   background: var(--selected);
   font-weight: 600;
   color: var(--accent);
@@ -841,8 +869,21 @@ dialog p {
   margin: 0;
 }
 
-/* Definitions to choose from, scrolling inside the dialog. */
+/* Keep the search, vehicle filter and close button in place while browsing. */
+dialog:has(> .choices) {
+  height: min(46rem, 85dvh);
+  gap: 0.75rem;
+  padding: clamp(0.75rem, 3vh, 1.5rem);
+}
+
+dialog:has(> .choices) > :not(.choices) {
+  flex-shrink: 0;
+}
+
+
 .choices {
+  flex: 1;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 0.35rem;
@@ -850,7 +891,14 @@ dialog p {
   min-height: 0;
 }
 
+/* Always paint the first page immediately after narrowing a long list. */
+.choices > .choice:nth-child(n + 21):not(:focus) {
+  content-visibility: auto;
+  contain-intrinsic-height: auto 4rem;
+}
+
 .choice {
+  overflow-wrap: anywhere;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -1350,7 +1398,7 @@ dl.about dd {
     flex: none;
   }
 
-  .screens summary {
+  .screens button {
     padding: 0.7rem 0.25rem;
   }
 

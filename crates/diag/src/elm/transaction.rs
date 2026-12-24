@@ -29,6 +29,14 @@ impl<T: Transport> Elm<T> {
             if index > 0 {
                 thread::sleep(gap);
             }
+            let paced;
+            let frame = if self.host_frames {
+                let wait = if !last && boundary { ",R:1" } else { "" };
+                paced = format!("STPX D:{frame}{wait}");
+                &paced
+            } else {
+                frame
+            };
             if muted {
                 let response = self.raw(frame)?;
                 if !response.trim_end().ends_with('>')

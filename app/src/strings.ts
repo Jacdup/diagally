@@ -1,5 +1,6 @@
 import type { Card } from "./api";
-import { merge, pick, type Translation } from "./i18n";
+import type { Translation } from "./i18n";
+import { createLanguage } from "./language.svelte";
 
 /** A count with thousands separators: searches run to tens of thousands. */
 const count = (n: number) => n.toLocaleString();
@@ -8,6 +9,8 @@ const count = (n: number) => n.toLocaleString();
 const en = {
   back: "Back",
   settings: "Settings",
+  language: "Language",
+  systemLanguage: "System default",
   dismiss: "Dismiss",
   cancel: "Cancel",
   proceed: "Continue",
@@ -24,6 +27,18 @@ const en = {
   },
   connect: {
     canRate: "CAN speed",
+    gateway: "Manual gateway address", gatewayHint: "192.168.0.12:13400",
+    secure: "Require a secure diagnostic connection (TLS)",
+    inspect: "Check gateway", noStatus: "Gateway status unavailable.",
+    ready: "Ready for diagnostics.", notReady: "Not ready for diagnostics.",
+    capacity: (used: number, max: number) => `${used} of ${max} connections in use.`,
+    limit: (bytes: number) => `Message limit ${bytes} bytes.`,
+    advanced: "Connection settings", timeout: "Reply timeout in ms (0 for automatic)",
+    second: "Use the second CAN line on a compatible adapter",
+    types: { auto: "Automatic", elm327: "ELM327", obdlink: "OBDLink", vlinker: "VLinker", vgate: "VGate", els27: "ELS27 V5", derlek: "Derlek" },
+    profile: "Adapter preset", readyFlow: "Wait for the adapter to be ready (DSR/DTR)",
+    hostFrames: "Use software framing on compatible STN adapters", prompt: "Adapter timeout",
+    serial: "Serial speed after connection", flow: "Hardware flow control (RTS/CTS)",
     rates: { auto: "Automatic", fast: "500 kbit/s", slow: "250 kbit/s" },
     title: "Connect your adapter",
     hint: "Plug in the adapter and switch the ignition on.",
@@ -41,8 +56,35 @@ const en = {
     connect: "Connect",
     connecting: "Connecting…",
   },
+  editor: {
+    vehicle: "Vehicle Config",
+    title: "Definition editor", folder: "Open folder", create: "New ECU", load: "Edit definition", search: "Find a definition",
+    export: "Export JSON", build: "Build ecu.zip", done: "Saved.", failed: "Couldn’t save. Check the definition and choose a new filename.",
+    invalid: "Check the fields and the definition. Use unique names and a valid read request.",
+    help: "Edit a copy. Choose a new filename to save the definition, its targets and any screens.",
+    name: "ECU name", group: "Group", address: "Address", bus: "Connection", tx: "Request ID", rx: "Reply ID",
+    add: "Add reading", field: "Reading name", request: "Read request", first: "First byte", size: "Bits",
+    unit: "Unit", screen: "Screen", left: "Left", top: "Top", source: "Definition and layout", update: "Apply changes",
+    designer: "Screen designer", identify: "Identify ECU", lookup: "Look up CAN ID", project: "Project code (optional)",
+    match: "Match", approximate: "Closest match", none: "No match", keywords: "Identification",
+    move: "Drag an item or use the arrow keys. Sizes and positions are in pixels.",
+    objects: { labels: "Label", displays: "Reading", buttons: "Button", inputs: "Input" },
+    item: "Selected item", width: "Width", height: "Height",
+    discardButton: "Discard edits",
+    dataEditor: "Data editor", select: "Choose an item", find: "Find a reading, request or component",
+    kinds: { data: "Reading", requests: "Request", devices: "Component" },
+    description: "Description", comment: "Note", format: "Format", step: "Step", offset: "Offset", divideby: "Divisor",
+    scaled: "Scaled", signed: "Signed", byte: "Byte", binary: "Binary", bytesascii: "Text",
+    minimum: "Minimum reply length", manual: "Manual only", denied: "Excluded sessions",
+    sessions: { nosds: "No session", plant: "Factory", aftersales: "After sales", engineering: "Engineering", supplier: "Supplier" },
+    reference: "Reference fields", sent: "Sent", received: "Received", type: "Fault type", flags: "Failure flags",
+    kw1: "Keyword 1", kw2: "Keyword 2",
+    identity: { diagnostic_version: "Diagnostic version", supplier_code: "Supplier", soft_version: "Software", version: "Version" },
+    addTarget: "Add identity", discard: "Discard the current edits?", badSource: "Correct the definition before editing the fields.",
+  },
   database: {
     label: "ECU database",
+    targets: "User definitions (*.json.targets)",
     hint: "ecu.zip or DDT2000 data",
     need: "Choose one to scan the car's ECUs.",
     opening: "Opening…",
@@ -75,7 +117,7 @@ const en = {
       `Closest match: ${answered} of ${total} reads`,
     unknown: "Unknown: choose definition",
     /** How ECUs not on CAN are reached. */
-    buses: { KWP2000: "K-line", DoIP: "Ethernet" },
+    buses: { KWP2000: "K-line", ISO8: "K-line", DoIP: "Ethernet" },
     openSaved: "Open saved car",
     opening: "Opening…",
     save: "Save car",
@@ -86,6 +128,12 @@ const en = {
   },
   ecu: { live: "Live", faults: "Faults", info: "Info", command: "Command" },
   command: {
+    templates: "Prepare a write", choose: "Choose a request", preview: "Fill request",
+    badValues: "Check the request and enter a valid value in every field.",
+    adapter: "Adapter status query", queryHint: "ATI, ATRV, ATDP, ATDPN, ATCS, ATBD, ATAMC, AT@1, AT@2, STI, STDI",
+    activity: "Recent adapter activity", refresh: "Refresh", unavailable: "Adapter information unavailable.",
+    counts: { frames: "Frame errors", buffer_full: "Buffer full", unknown: "Unknown commands", no_data: "No data",
+      timeouts: "Timeouts", receive: "Receive errors", can: "CAN errors" },
     request: "Request",
     placeholder: "e.g. 22 21 6E",
     send: "Send",
@@ -95,6 +143,13 @@ const en = {
       `Send ${request} to ${ecu}? It may change the ECU.`,
   },
   live: {
+    refresh: "Refresh delay",
+    reopen: "Open screen again",
+    primary: "Use first CAN line", secondary: "Use second CAN line",
+    switchLine: "Switch lines? This closes the ECU, stops trip recording and clears the scan. Scan again on the new line.",
+    switched: "Line changed. Scan again to find the control units.",
+    failedLine: "Couldn’t change lines. Check the adapter and reconnect.",
+
     screens: "Screens",
     search: "Search screens and values",
     noneFound: "Nothing found.",
@@ -140,7 +195,6 @@ const en = {
     loading: "Loading…",
     none: "No definition matches.",
     fitted: "This vehicle",
-    more: (count: number) => `${count} more. Refine the search.`,
   },
   obd: {
     reading: "Reading…",
@@ -1188,7 +1242,8 @@ const en = {
     vin: "VIN",
     crcIs: "CRC",
     macros: "Command macros",
-    macroFiles: "Macros",
+    macroFiles: "Macros", folder: "Open folder", named: "Named macros", commands: "Command files",
+    trace: "Save adapter traffic to macros.txt",
     open: "Choose macro…",
     noMacro: "No macro chosen",
     run: "Run",
@@ -1223,11 +1278,8 @@ const translations = Object.fromEntries(
   ),
 );
 
-/** The user's language, as the system ranks them, if there is a translation; else English. */
-export const language = pick(navigator.languages, ["en", ...Object.keys(translations)]) ?? "en";
-
-/** Every piece of UI text, in `language`: English where its translation has none. */
-export const s = merge(en, translations[language]);
+export const locale = createLanguage<typeof en>(en, translations);
+export const s = locale.strings;
 
 /** How a card's definition was found, as its tag and Info show it. */
 export const matchText = (card: Card) =>

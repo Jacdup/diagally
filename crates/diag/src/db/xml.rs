@@ -429,6 +429,13 @@ fn data(data: Node) -> Value {
     put("signed", signed, true.into());
     put("byte", byte, true.into());
     put("binary", binary, true.into());
+    if let Some(description) = descendants(data, "Description").next().map(first_text) {
+        put(
+            "description",
+            !description.is_empty(),
+            without_tags(&description).into(),
+        );
+    }
     put("bytescount", bytes != 1, bytes.into());
     put("bytesascii", ascii, true.into());
     put("step", step != 1.0, step.into());

@@ -5,7 +5,6 @@
   import { api, type Vehicles } from "./api";
   import { report } from "./notice.svelte";
   import { s } from "./strings";
-
   /** The open database's path, empty until one is. The last one used opens by itself. */
   let {
     path = $bindable(),
@@ -46,6 +45,7 @@
     const chosen = await open({
       filters: [
         { name: s.database.label, extensions: ["zip"] },
+        { name: s.database.targets, extensions: ["targets"] },
         { name: s.database.ddt2000Folder, extensions: ["xml"] },
       ],
     });

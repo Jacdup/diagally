@@ -32,7 +32,7 @@
   {#if tab === "live"}
     <Live {ecu} {expert} />
   {:else if tab === "faults"}
-    <Faults />
+    <Faults {expert} />
   {:else if tab === "command"}
     <Command ecu={ecu.card.name} />
   {:else}

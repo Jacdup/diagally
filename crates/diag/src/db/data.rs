@@ -76,6 +76,7 @@ pub struct EcuData {
     pub format: String,
     pub unit: String,
     pub comment: String,
+    pub description: String,
     /// Labels for raw values of unscaled data.
     pub lists: BTreeMap<i128, String>,
 }
@@ -94,6 +95,7 @@ impl Default for EcuData {
             format: String::new(),
             unit: String::new(),
             comment: String::new(),
+            description: String::new(),
             lists: BTreeMap::new(),
         }
     }

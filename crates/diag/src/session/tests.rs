@@ -5,7 +5,7 @@ use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
 use super::*;
-use crate::db::Layout;
+use crate::db::{Addressing, Layout};
 use crate::elm::log::tests::Captured;
 
 /// ECUs answering by connection and request; logs what it is asked. A request
@@ -13,6 +13,7 @@ use crate::elm::log::tests::Captured;
 #[derive(Default)]
 struct Fake {
     fail_setup: bool,
+    stale: Option<Vec<u8>>,
     replies: BTreeMap<(String, String), String>,
     target: String,
     session: String,
@@ -30,6 +31,17 @@ impl Fake {
 }
 
 impl Adapter for Fake {
+    fn can_line(&self) -> Option<bool> {
+        Some(false)
+    }
+    fn select_can_line(&mut self, second: bool) -> Result<(), elm::Error> {
+        self.log.push(format!("second {second}"));
+        if self.fail_setup {
+            Err(elm::Error::Configuration("STP 53".into()))
+        } else {
+            Ok(())
+        }
+    }
     fn connect_can(
         &mut self,
         _: &str,
@@ -64,6 +76,9 @@ impl Adapter for Fake {
     fn request(&mut self, payload: &[u8]) -> Result<Vec<u8>, elm::Error> {
         let request = hex::upper(payload);
         self.log.push(request.clone());
+        if let Some(stale) = self.stale.take() {
+            return Ok(stale);
+        }
         let in_session = format!("{}:{request}", self.session);
         let reply = [in_session, request.clone()]
             .into_iter()
@@ -189,7 +204,10 @@ fn closes_uds_and_tries_legacy_identification_after_a_refusal() {
             ("1081", "5081"),
         ],
     ));
-    let (ident, _) = session.identify_on_can("26", Some("X84")).unwrap().unwrap();
+    let (ident, _) = session
+        .identify_on_can(&database(), "26", Some("X84"))
+        .unwrap()
+        .unwrap();
     assert_eq!(ident.supplier_code, "ABCD");
     assert_eq!(
         session.adapter.log[1..],
@@ -287,6 +305,17 @@ fn scans_a_vehicle_like_ddt4all() {
         "2180",
     ];
     assert_eq!(session.adapter.log, expected);
+}
+
+#[test]
+fn scans_iso9141_without_starting_a_diagnostic_session() {
+    let mut db = database();
+    db.ecus.retain(|name, _| name == "INJ.json");
+    db.ecus.get_mut("INJ.json").unwrap().protocol = Protocol::Iso8;
+    let mut session = Session::new(vehicle());
+    let found = session.scan(&db, None, |_, _, _| {}).unwrap();
+    assert_eq!(found[0].definition, Some(("INJ.json".into(), Match::Exact)));
+    assert_eq!(session.adapter.log, ["kline 7A Iso9141", "2180"]);
 }
 
 #[test]
@@ -693,6 +722,27 @@ fn opens_in_the_extended_session_at_the_scans_speed() {
 }
 
 #[test]
+fn screen_switch_discards_a_stale_echo_and_only_retries_reads() {
+    let mut session = opened();
+    session.adapter.stale = Some(vec![0x61, 1, 42]);
+    session.open_screen(&screen()).unwrap();
+    assert_eq!(session.adapter.log[2..], ["2102", "2102"]);
+    session.expert = true;
+    session.adapter.stale = Some(vec![0x61, 2, 42]);
+    assert!(matches!(
+        session.screen_request(&[0x2e, 1, 0, 0x82]),
+        Err(Error::Adapter(elm::Error::Mismatch))
+    ));
+    assert_eq!(session.adapter.log[4..], ["2E010082"]);
+    session
+        .adapter
+        .replies
+        .insert(("745".into(), "2102".into()), "610144".into());
+    assert!(session.open_screen(&screen()).is_err());
+    assert_eq!(session.adapter.log[5..], ["2102", "2102"]);
+}
+
+#[test]
 fn reads_a_screen() {
     let mut session = opened();
     let screen = screen();
@@ -766,6 +816,45 @@ fn logs_what_buttons_write() {
 }
 
 #[test]
+fn follows_more_dtc_until_all_reported_records_arrive() {
+    let mut session = opened();
+    let file = &mut session.ecu.as_mut().unwrap().file;
+    let request = file
+        .requests
+        .iter_mut()
+        .find(|r| r.sent_bytes == "1902FF")
+        .unwrap();
+    request.sent_bytes = "170000".into();
+    request.inputs.insert(
+        "MoreDTC".into(),
+        crate::db::DataItem {
+            first_byte: 3,
+            ..Default::default()
+        },
+    );
+    request.shift_bytes_count = 4;
+    for item in request.outputs.values_mut() {
+        item.first_byte -= 1;
+    }
+    session.adapter = Fake::default().answers(
+        "745",
+        &[
+            ("10C0", "50C0"),
+            ("170000", "570290121609"),
+            ("1700FF", "570190131609"),
+        ],
+    );
+    session.adapter.target = "745".into();
+    assert_eq!(session.read_faults().unwrap().len(), 2);
+    assert_eq!(session.adapter.log, ["10C0", "170000", "1700FF"]);
+    session
+        .adapter
+        .replies
+        .insert(("745".into(), "1700FF".into()), "570290121609".into());
+    assert!(matches!(session.read_faults(), Err(Error::Undecodable)));
+}
+
+#[test]
 fn reads_faults_in_the_after_sales_session() {
     let mut session = opened();
     let faults = session.read_faults().unwrap();
@@ -800,8 +889,36 @@ fn reads_faults_in_the_default_session_if_refused_in_the_current_one() {
 }
 
 #[test]
+fn definitions_cannot_disguise_programming_as_a_session_or_read() {
+    let mut session = opened();
+    session.expert = true;
+    let sent = session.adapter.log.len();
+    for bytes in [&[0x10, 2][..], &[0x10, 0x82], &[0x10, 0x85], &[0x36, 1]] {
+        assert!(session.send(bytes).is_err());
+        assert!(session.set_session(bytes).is_err());
+    }
+    assert!(session.set_session(&[0x14, 0xff]).is_err());
+    assert_eq!(session.adapter.log.len(), sent);
+    let mut file = EcuFile::from_json(UCH.as_bytes()).unwrap();
+    file.requests.truncate(1);
+    file.requests[0].inputs.clear();
+    file.requests[0].name = "Start Diagnostic Session Extended".into();
+    for bytes in ["1002", "1001", "10", "14FFFFFF", "3400"] {
+        file.requests[0].sent_bytes = bytes.into();
+        assert_eq!(
+            diagnostic_sessions(&file).len(),
+            if bytes == "1001" { 2 } else { 1 }
+        );
+    }
+}
+
+#[test]
 fn clearing_faults_reports_a_refusal() {
     let mut session = opened();
+    let sent = session.adapter.log.len();
+    assert!(matches!(session.clear_faults(), Err(Error::Blocked(0x14))));
+    assert_eq!(session.adapter.log.len(), sent);
+    session.expert = true;
     assert!(matches!(session.clear_faults(), Err(Error::Refused(n)) if n.code == 0x22));
     assert_eq!(session.adapter.log.last().unwrap(), "14FFFFFF");
 }
@@ -876,6 +993,20 @@ fn sends_commands_typed_by_the_user() {
         ));
     }
     assert_eq!(session.adapter.log.len(), sent);
+}
+
+#[test]
+fn changing_can_line_discards_the_ecu_and_generation_even_when_setup_fails() {
+    for fail in [true, false] {
+        let mut session = opened();
+        let generation = session.generation();
+        session.adapter.fail_setup = fail;
+        assert_eq!(session.select_can_line(true).is_err(), fail);
+        assert_ne!(session.generation(), generation);
+        assert!(session.ecu().is_none());
+        assert!(session.read_screen(&screen()).is_err());
+        assert_eq!(session.adapter.log.last().unwrap(), "second true");
+    }
 }
 
 #[test]

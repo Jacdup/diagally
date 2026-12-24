@@ -121,9 +121,67 @@ fn vehicle(packet: &[u8], ip: IpAddr) -> Option<Vehicle> {
     })
 }
 
+/// Query both optional UDP services independently. A gateway may support only one.
+#[derive(Default, Debug, serde::Serialize)]
+pub struct Status {
+    pub sockets: Option<(u8, u8)>,
+    pub max_bytes: Option<u32>,
+    pub node: Option<u8>,
+    pub power: Option<u8>,
+}
+
+pub fn status(address: &str, timeout: Duration) -> Result<Status, Error> {
+    let target = socket_address(address)?;
+    let socket = UdpSocket::bind(if target.is_ipv4() {
+        "0.0.0.0:0"
+    } else {
+        "[::]:0"
+    })?;
+    socket.connect(target)?;
+    socket.send(&message(VERSION, 0x4001, &[]))?;
+    socket.send(&message(VERSION, 0x4003, &[]))?;
+    let mut status = Status::default();
+    let deadline = Instant::now() + timeout;
+    let mut packet = [0; 64];
+    while status.sockets.is_none() || status.power.is_none() {
+        let wait = deadline.saturating_duration_since(Instant::now());
+        if wait.is_zero() {
+            break;
+        }
+        socket.set_read_timeout(Some(wait))?;
+        let n = match socket.recv(&mut packet) {
+            Ok(n) if n >= 8 => n,
+            Ok(_) => continue,
+            Err(e) if is_timeout(&e) => break,
+            Err(e) => return Err(e.into()),
+        };
+        let Ok((_, kind, len)) = header(packet[..8].try_into().unwrap()) else {
+            continue;
+        };
+        if n != len + 8 {
+            continue;
+        }
+        match (kind, &packet[8..n]) {
+            (0x4002, [node, max, active, extra @ ..]) if matches!(extra.len(), 0 | 4) => {
+                status.node = Some(*node);
+                status.sockets = Some((*active, *max));
+                status.max_bytes = extra.try_into().ok().map(u32::from_be_bytes);
+            }
+            (0x4004, [power]) => status.power = Some(*power),
+            _ => {}
+        }
+    }
+    Ok(status)
+}
+
+enum Channel {
+    Plain(TcpStream),
+    Secure(Box<native_tls::TlsStream<TcpStream>>),
+}
+
 /// A connection to a car's diagnostic gateway.
 pub struct Doip {
-    stream: TcpStream,
+    stream: Channel,
     version: u8,
     /// The gateway's logical address.
     gateway: u16,
@@ -133,6 +191,7 @@ pub struct Doip {
     session: Option<Vec<u8>>,
     last_request: Instant,
     /// [`REPLY_TIMEOUT`]; shorter in tests.
+    control_timeout: Duration,
     reply_timeout: Duration,
     log: Option<SessionLog>,
 }
@@ -141,19 +200,51 @@ impl Doip {
     /// Connects to the gateway at `address` ("<ip>" or "<ip>:<port>") and asks it
     /// to pass diagnostics on to the car's ECUs.
     pub fn connect(address: &str) -> Result<Self, Error> {
+        Self::connect_with_timeout(address, None)
+    }
+
+    pub fn connect_with_timeout(address: &str, timeout: Option<Duration>) -> Result<Self, Error> {
+        Self::open(address, timeout, false)
+    }
+
+    /// TLS uses the system trust store and verifies the name the user supplied.
+    /// Version negotiation must never downgrade to an unauthenticated socket.
+    pub fn open(address: &str, timeout: Option<Duration>, secure: bool) -> Result<Self, Error> {
         let gateway = socket_address(address)?;
-        match Self::activate(gateway, VERSION) {
+        let host = address
+            .trim()
+            .rsplit_once(':')
+            .map_or(address.trim(), |(hostname, _)| hostname);
+        let tls = secure.then_some(host.trim_matches(['[', ']']));
+        match Self::activate(gateway, VERSION, timeout, tls) {
             // A gateway refuses another version than its own, saying which.
             Err(Activation::Version(version)) => {
-                Self::activate(gateway, version).map_err(Activation::into_error)
+                Self::activate(gateway, version, timeout, tls).map_err(Activation::into_error)
             }
             result => result.map_err(Activation::into_error),
         }
     }
 
-    fn activate(address: SocketAddr, version: u8) -> Result<Self, Activation> {
-        let stream = TcpStream::connect_timeout(&address, CONTROL_TIMEOUT)?;
+    fn activate(
+        address: SocketAddr,
+        version: u8,
+        timeout: Option<Duration>,
+        tls: Option<&str>,
+    ) -> Result<Self, Activation> {
+        let control_timeout = timeout.unwrap_or(CONTROL_TIMEOUT);
+        let stream = TcpStream::connect_timeout(&address, control_timeout)?;
+        stream.set_write_timeout(Some(control_timeout))?;
         stream.set_nodelay(true)?;
+        let stream = if let Some(host) = tls {
+            stream.set_read_timeout(Some(control_timeout))?;
+            let connector = native_tls::TlsConnector::new().map_err(io::Error::other)?;
+            let channel = connector
+                .connect(host, stream)
+                .map_err(|err| io::Error::other(err.to_string()))?;
+            Channel::Secure(Box::new(channel))
+        } else {
+            Channel::Plain(stream)
+        };
         let mut doip = Self {
             stream,
             version,
@@ -161,13 +252,14 @@ impl Doip {
             target: None,
             session: None,
             last_request: Instant::now(),
-            reply_timeout: REPLY_TIMEOUT,
+            control_timeout,
+            reply_timeout: timeout.unwrap_or(REPLY_TIMEOUT),
             log: None,
         };
         // Default activation; four reserved bytes.
         let request = [&TESTER.to_be_bytes()[..], &[0x00, 0, 0, 0, 0]].concat();
         doip.send(ROUTING_ACTIVATION_REQUEST, &request)?;
-        let deadline = Instant::now() + CONTROL_TIMEOUT;
+        let deadline = Instant::now() + control_timeout;
         loop {
             let Some((version, kind, payload)) = doip.receive(deadline)? else {
                 let silent = Error::Invalid("the car's gateway didn't answer".into());
@@ -249,7 +341,7 @@ impl Doip {
         // What the gateway's and the ECU's messages start with: from, to.
         let answering = [target.to_be_bytes(), TESTER.to_be_bytes()].concat();
         self.last_request = Instant::now();
-        let mut deadline = Instant::now() + CONTROL_TIMEOUT;
+        let mut deadline = Instant::now() + self.control_timeout;
         let mut acknowledged = false;
         loop {
             let Some((_, kind, message)) = self.receive(deadline)? else {
@@ -293,7 +385,14 @@ impl Doip {
     }
 
     fn send(&mut self, kind: u16, payload: &[u8]) -> io::Result<()> {
-        self.stream.write_all(&message(self.version, kind, payload))
+        let bytes = message(self.version, kind, payload);
+        match &mut self.stream {
+            Channel::Plain(s) => s.write_all(&bytes),
+            Channel::Secure(s) => {
+                s.write_all(&bytes)?;
+                s.flush()
+            }
+        }
     }
 
     /// The next message by `deadline`, as (version, type, payload), answering
@@ -329,8 +428,16 @@ impl Doip {
             let read = if left.is_zero() {
                 Err(ErrorKind::TimedOut.into())
             } else {
-                self.stream.set_read_timeout(Some(left))?;
-                self.stream.read(&mut buf[filled..])
+                match &mut self.stream {
+                    Channel::Plain(s) => {
+                        s.set_read_timeout(Some(left))?;
+                        s.read(&mut buf[filled..])
+                    }
+                    Channel::Secure(s) => {
+                        s.get_ref().set_read_timeout(Some(left))?;
+                        s.read(&mut buf[filled..])
+                    }
+                }
             };
             match read {
                 Ok(0) => return Err(Error::Io(ErrorKind::UnexpectedEof.into())),
@@ -726,6 +833,48 @@ mod tests {
         ]);
         assert_eq!(Doip::connect(&address).unwrap().version, 0x03);
         car.join().unwrap();
+    }
+
+    #[test]
+    fn secure_connections_never_send_activation_to_a_plain_gateway() {
+        let (addr, peer) = gateway(vec![|mut car| {
+            car.0
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut first = [0; 1];
+            car.0.read_exact(&mut first).unwrap();
+            assert_eq!(first, [0x16]);
+        }]);
+        assert!(Doip::open(&addr, None, true).is_err());
+        peer.join().unwrap();
+    }
+
+    #[test]
+    fn reports_gateway_capacity_and_power_even_out_of_order() {
+        let peer = UdpSocket::bind("127.0.0.1:0").unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let address = peer.local_addr().unwrap().to_string();
+        let task = std::thread::spawn(move || {
+            let mut buf = [0; 64];
+            for kind in [0x4001, 0x4003] {
+                let (n, addr) = peer.recv_from(&mut buf).unwrap();
+                assert_eq!(&buf[..n], message(VERSION, kind, &[]));
+                if kind == 0x4003 {
+                    for (k, p) in [
+                        (0x4002, &[1, 2][..]),
+                        (0x4004, &[1]),
+                        (0x4002, &[0, 4, 2, 0, 0, 1, 0]),
+                    ] {
+                        peer.send_to(&message(VERSION, k, p), addr).unwrap();
+                    }
+                }
+            }
+        });
+        let found = status(&address, Duration::from_secs(1)).unwrap();
+        task.join().unwrap();
+        assert_eq!(found.sockets, Some((2, 4)));
+        assert_eq!(found.power, Some(1));
+        assert_eq!(found.max_bytes, Some(256));
     }
 
     #[test]

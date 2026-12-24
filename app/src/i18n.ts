@@ -24,6 +24,12 @@ export function pick(wanted: readonly string[], have: readonly string[]): string
   return undefined;
 }
 
+/** An unavailable saved language falls back to the system preference. */
+export function resolveLanguage(saved: string | null, wanted: readonly string[], available: readonly string[]) {
+  const value = saved && available.includes(saved) ? saved : "";
+  return { value, language: value || pick(wanted, available) || "en" };
+}
+
 /** `base` with what `over` translates. */
 export function merge<T extends object>(base: T, over: Translation<T> | undefined): T {
   if (!over) return base;

@@ -118,7 +118,7 @@ impl<T: Transport> super::Elm<T> {
     }
 
     pub(super) fn stn_isotp(&self) -> bool {
-        self.stn_kind() == Some(Kind::IsoTp)
+        !self.host_frames && self.stn_kind() == Some(Kind::IsoTp)
     }
 
     /// Back to handling ISO-TP as on a plain ELM327, for good: reconnects the bus

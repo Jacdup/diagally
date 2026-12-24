@@ -5,6 +5,7 @@
 // No console window behind the app in release builds on Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod authoring;
 mod dashboards;
 mod diagnostics;
 mod history;
@@ -59,6 +60,33 @@ struct Settings {
     vehicle: String,
     /// Last successful speed per serial port.
     baud_rates: BTreeMap<String, u32>,
+    profiles: BTreeMap<String, Profile>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+struct Profile {
+    ethernet: bool,
+    manual: bool,
+    tls: bool,
+    kind: String,
+    prompt_ms: u16,
+    host_frames: bool,
+    dsr_dtr: bool,
+    timeout_ms: u16,
+    second: bool,
+    speed: u32,
+    rts_cts: bool,
+}
+
+impl Profile {
+    fn timeout(&self) -> Result<Option<Duration>> {
+        match self.timeout_ms {
+            0 => Ok(None),
+            1..=30000 => Ok(Some(Duration::from_millis(self.timeout_ms.into()))),
+            _ => Err("Invalid timeout".into()),
+        }
+    }
 }
 
 /// A car's ECUs, saved to open them again without scanning.
@@ -106,6 +134,7 @@ struct State {
     /// What `session` was opened on, to open it again.
     adapter: String,
     can_rate: Option<elm::CanBitRate>,
+    profile: Profile,
     session: Option<DiagSession>,
     fault_clears: diagnostics::FaultClears,
     db: Option<Database>,
@@ -179,9 +208,12 @@ struct Progress {
 
 #[derive(Debug, Serialize)]
 struct EcuView {
+    second_line: Option<bool>,
+    generation: u64,
     card: Card,
     protocol: Protocol,
     layout: Option<Layout>,
+    descriptions: BTreeMap<String, String>,
     /// Unit of each data shown on a screen.
     units: BTreeMap<String, String>,
     /// The labels an input can choose from, for inputs that have them.
@@ -267,6 +299,7 @@ fn session_log(app: &AppHandle) -> Option<SessionLog> {
 /// no ECUs until a database is opened), returning it and its identity. Port
 /// 13400 is a car's DoIP gateway.
 fn open_adapter(
+    profile: &Profile,
     can_rate: Option<elm::CanBitRate>,
     adapter: &str,
     app: &AppHandle,
@@ -275,11 +308,12 @@ fn open_adapter(
         let simulated = Simulator::new(Database::empty());
         return Ok((Box::new(simulated), SIMULATOR.to_owned()));
     }
-    if adapter
-        .rsplit_once(':')
-        .is_some_and(|(_, port)| port == doip::PORT.to_string())
+    if profile.ethernet
+        || adapter
+            .rsplit_once(':')
+            .is_some_and(|(_, port)| port == doip::PORT.to_string())
     {
-        let mut car = Doip::connect(adapter).map_err(text)?;
+        let mut car = Doip::open(adapter, profile.timeout()?, profile.tls).map_err(text)?;
         if let Some(log) = session_log(app) {
             car.log_to(log);
         }
@@ -288,17 +322,39 @@ fn open_adapter(
     }
     if adapter.contains(':') {
         let mut elm = Elm::open_tcp(adapter, session_log(app)).map_err(text)?;
+        elm.set_adapter_options(profile.prompt_ms, false, profile.host_frames)
+            .map_err(text)?;
+        elm.set_can_options(profile.timeout_ms, profile.second)
+            .map_err(text)?;
         elm.set_can_rate(can_rate);
         let identity = elm.identity().to_owned();
         Ok((Box::new(elm), identity))
     } else {
         let mut settings = load_settings(app);
-        let first = settings
-            .baud_rates
-            .get(adapter)
-            .copied()
-            .unwrap_or(BAUD_RATE);
-        let mut elm = Elm::open_serial(adapter, first, session_log(app)).map_err(text)?;
+        let first = settings.baud_rates.get(adapter).copied().unwrap_or(
+            if matches!(profile.kind.as_str(), "obdlink" | "vgate") {
+                115200
+            } else {
+                BAUD_RATE
+            },
+        );
+        let mut elm = Elm::open_configured(
+            adapter,
+            first,
+            profile.speed,
+            profile.rts_cts,
+            profile.dsr_dtr,
+            session_log(app),
+        )
+        .map_err(text)?;
+        elm.set_adapter_options(
+            profile.prompt_ms,
+            profile.kind == "els27",
+            profile.host_frames,
+        )
+        .map_err(text)?;
+        elm.set_can_options(profile.timeout_ms, profile.second)
+            .map_err(text)?;
         // Trying it first next time saves probing the other speeds.
         if let Some(rate) = elm.baud_rate() {
             settings.baud_rates.insert(adapter.into(), rate);
@@ -321,7 +377,7 @@ fn recover(state: &mut State, app: &AppHandle, error: Error) -> String {
     };
     invalidate_vehicle(state, app);
     let resume = old.release_adapter();
-    let reopened = open_adapter(state.can_rate, &state.adapter, app)
+    let reopened = open_adapter(&state.profile, state.can_rate, &state.adapter, app)
         .and_then(|(link, _)| resume(link).map_err(text));
     match reopened {
         Ok(session) => {
@@ -442,11 +498,17 @@ fn vehicles(db: &Database) -> Vec<(String, String)> {
         .flat_map(|ecu| &ecu.projects)
         .map(|code| code.to_uppercase())
         .collect();
-    let mut vehicles: Vec<(String, String)> = Addressing::builtin()
-        .projects
-        .iter()
-        .filter(|(code, _)| codes.contains(*code))
-        .map(|(code, name)| (code.clone(), name.clone()))
+    let mut vehicles: Vec<(String, String)> = codes
+        .into_iter()
+        .map(|code| {
+            let name = db
+                .projects
+                .get(&code)
+                .map(|p| &p.name)
+                .or_else(|| Addressing::builtin().projects.get(&code))
+                .unwrap_or(&code);
+            (code.clone(), name.clone())
+        })
         .collect();
     vehicles.sort_by(|a, b| a.1.cmp(&b.1));
     vehicles
@@ -502,7 +564,12 @@ async fn cars_on_ethernet() -> Result<Vec<EthernetCar>> {
 /// Opens `adapter`, returning its identity. OBD needs nothing more; ECU Edit
 /// opens a database.
 #[tauri::command]
-async fn connect(app: AppHandle, adapter: String, can_rate: Option<u16>) -> Result<String> {
+async fn connect(
+    app: AppHandle,
+    adapter: String,
+    can_rate: Option<u16>,
+    profile: Option<Profile>,
+) -> Result<String> {
     work(app, move |state, app| {
         reset(state);
         state.can_rate = match can_rate {
@@ -511,9 +578,13 @@ async fn connect(app: AppHandle, adapter: String, can_rate: Option<u16>) -> Resu
             Some(500) => Some(elm::CanBitRate::Kbps500),
             _ => return Err("Invalid CAN speed".into()),
         };
-        let (link, identity) = open_adapter(state.can_rate, &adapter, app)?;
+        state.profile = profile.unwrap_or_default();
+        let (link, identity) = open_adapter(&state.profile, state.can_rate, &adapter, app)?;
         state.adapter = adapter.clone();
         let mut settings = load_settings(app);
+        settings
+            .profiles
+            .insert(adapter.clone(), state.profile.clone());
         settings.adapter = adapter;
         save_settings(app, &settings);
         let mut session = Session::new(link);
@@ -747,6 +818,18 @@ fn open_found(state: &mut State, app: &AppHandle, found: &Found) -> Result<EcuVi
     let layout = Some(layout);
     let card = card(db, found);
     let (units, choices) = field_details(&file, layout.as_ref());
+    let descriptions = file
+        .data
+        .iter()
+        .filter_map(|(name, data)| {
+            let text = if data.description.trim().is_empty() {
+                &data.comment
+            } else {
+                &data.description
+            };
+            (!text.trim().is_empty()).then(|| (name.clone(), text.clone()))
+        })
+        .collect();
     found.apply_can_route(&mut file);
     let protocol = file.obd.protocol;
     on_session(state, app, Job::Definition, |session| {
@@ -758,6 +841,9 @@ fn open_found(state: &mut State, app: &AppHandle, found: &Found) -> Result<EcuVi
     state.layout = layout.clone();
     state.recording = None;
     Ok(EcuView {
+        second_line: session(state)?.can_line(),
+        generation: session(state)?.generation(),
+        descriptions,
         card,
         protocol,
         layout,
@@ -901,6 +987,32 @@ async fn picture(app: AppHandle, name: String) -> Result<tauri::ipc::Response> {
 }
 
 #[tauri::command]
+async fn switch_can_line(app: AppHandle, generation: u64, second: bool) -> Result<()> {
+    work(app, move |state, app| {
+        let current = session(state)?;
+        if current.generation() != generation
+            || current.can_line() != Some(!second)
+            || !current
+                .ecu()
+                .is_some_and(|file| file.obd.protocol == Protocol::Can)
+            || state.recording.is_some()
+        {
+            return Err("Reopen the ECU before changing the line.".into());
+        }
+        invalidate_vehicle(state, app);
+        on_session(state, app, Job::Definition, |s| s.select_can_line(second))?;
+        state.profile.second = second;
+        let mut settings = load_settings(app);
+        settings
+            .profiles
+            .insert(state.adapter.clone(), state.profile.clone());
+        save_settings(app, &settings);
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
 async fn open_screen(app: AppHandle, screen: String) -> Result<()> {
     work(app, move |state, app| {
         let layout = screen_of(state, &screen)?;
@@ -1000,6 +1112,78 @@ async fn clear_faults(app: AppHandle) -> Result<()> {
     .await
 }
 
+#[tauri::command]
+async fn gateway_status(address: String, timeout_ms: u16) -> Result<doip::Status> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let timeout = Profile {
+            timeout_ms,
+            ..Profile::default()
+        }
+        .timeout()?
+        .unwrap_or(DISCOVERY_WAIT);
+        doip::status(&address, timeout).map_err(text)
+    })
+    .await
+    .map_err(text)?
+}
+
+#[tauri::command]
+async fn adapter_activity(app: AppHandle) -> Result<serde_json::Value> {
+    work(app, |state, _| {
+        serde_json::to_value(session(state)?.activity()).map_err(text)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn adapter_query(app: AppHandle, line: String) -> Result<String> {
+    let query = elm::status_query(&line).ok_or("Unsupported query")?;
+    work(app, move |state, app| {
+        if !state.expert {
+            return Err("Expert mode needed".into());
+        }
+        on_session(state, app, Job::Definition, |s| {
+            s.run_on_adapter(|a| a.command(&query))
+                .map_err(Error::Adapter)
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn write_templates(app: AppHandle) -> Result<BTreeMap<String, Vec<String>>> {
+    work(app, |state, _| {
+        let file = session(state)?.ecu().ok_or("Open an ECU first")?;
+        Ok(file
+            .requests
+            .iter()
+            .filter(|r| {
+                matches!(
+                    diag::hex::parse(&r.sent_bytes).as_deref(),
+                    Some([0x2e | 0x3b, ..])
+                )
+            })
+            .map(|r| (r.name.clone(), r.inputs.keys().cloned().collect()))
+            .collect())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn preview_write(
+    app: AppHandle,
+    name: String,
+    inputs: BTreeMap<String, String>,
+) -> Result<String> {
+    work(app, move |state, _| {
+        let file = session(state)?.ecu().ok_or("Open an ECU first")?;
+        file.prepare_write(&name, &inputs)
+            .map(|bytes| diag::hex::upper(&bytes))
+            .map_err(text)
+    })
+    .await
+}
+
 /// Sends a request typed in hex by the user to the open ECU. Its reply, as hex.
 #[tauri::command]
 async fn send_command(app: AppHandle, command: String) -> Result<String> {
@@ -1047,6 +1231,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             utilities::vin_crc,
             utilities::run_macro,
+            utilities::macro_catalog,
             utilities::macro_key,
             utilities::stop_macro,
             plugin_windows::plugin_list,
@@ -1063,6 +1248,11 @@ fn main() {
             cars_on_ethernet,
             connect,
             open_database,
+            authoring::document,
+            authoring::identify,
+            authoring::reverse_address,
+            authoring::export_definition,
+            authoring::build_database,
             disconnect,
             scan,
             find_closest,
@@ -1074,6 +1264,7 @@ fn main() {
             choose_definition,
             open_ecu,
             picture,
+            switch_can_line,
             open_screen,
             read_screen,
             start_recording,
@@ -1082,6 +1273,11 @@ fn main() {
             read_faults,
             clear_faults,
             send_command,
+            write_templates,
+            preview_write,
+            gateway_status,
+            adapter_activity,
+            adapter_query,
             tester_present,
             set_expert,
             diagnostics::list_systems,

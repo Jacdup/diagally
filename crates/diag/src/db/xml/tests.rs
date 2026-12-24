@@ -108,6 +108,16 @@ fn converts_an_ecu_file_like_ddt4all() {
 }
 
 #[test]
+fn keeps_reading_descriptions_for_the_live_screen() {
+    let source = ECU.replace(
+        "<Bits count=\"2\"/>",
+        "<Description>Current mode</Description><Bits count=\"2\"/>",
+    );
+    let file: crate::db::EcuFile = serde_json::from_value(ecu(&source).unwrap()).unwrap();
+    assert_eq!(file.data["Mode"].description, "Current mode");
+}
+
+#[test]
 fn reads_a_request_in_full() {
     let text = ECU.replace(
         r#"<Request Name="ReadSpeed"><Sent><SentBytes>2102</SentBytes></Sent></Request>"#,

@@ -51,6 +51,15 @@ impl<R: Read + Seek> Simulator<R> {
                     .push(href.clone());
             }
         }
+        // A manually created definition may have values but no identity.
+        // Never let it displace a scannable ECU at the same address.
+        for (href, ecu) in &db.ecus {
+            if ecu.autoidents.is_empty() {
+                candidates
+                    .entry((ecu.protocol, ecu.address.clone()))
+                    .or_insert_with(|| vec![href.clone()]);
+            }
+        }
         Self {
             db,
             candidates,
@@ -75,7 +84,9 @@ impl<R: Read + Seek> Simulator<R> {
         let candidates = self.candidates.get(target)?;
         let mut chosen = candidates.first();
         for href in candidates {
-            let ident = &self.db.ecus[href].autoidents[0];
+            let Some(ident) = self.db.ecus[href].autoidents.first() else {
+                continue;
+            };
             let itself = self
                 .db
                 .identify(*bus, address, ident)
@@ -99,18 +110,25 @@ impl<R: Read + Seek> Simulator<R> {
 
     fn reply(&mut self, target: &Target, payload: &[u8]) -> Option<Vec<u8>> {
         let href = self.href(target)?;
-        let ident = self.db.ecus[&href].autoidents[0].clone();
+        if let Some(value) = self
+            .definition(&href)
+            .and_then(|file| file.simulation.get(&hex::upper(payload)))
+        {
+            return hex::parse(value).filter(|bytes| !bytes.is_empty());
+        }
+        let ident = self.db.ecus[&href].autoidents.first();
         Some(match payload {
             [0x10, session, ..] => vec![0x50, *session],
-            [0x3E, rest @ ..] => [&[0x7E], rest].concat(),
+            [0x3E, kind, ..] => vec![0x7E, kind & 0x7f],
+            [0x3E] => vec![0x7E],
             [0x14, ..] => {
                 self.cleared.insert(target.clone());
                 vec![0x54]
             }
             [0x22, 0xF1, did @ (0xA0 | 0x8A | 0x94 | 0x95)] => {
-                [vec![0x62, 0xF1, *did], identity_field(&ident, *did)].concat()
+                [vec![0x62, 0xF1, *did], identity_field(ident?, *did)].concat()
             }
-            [0x21, 0x80] => identification_record(&ident),
+            [0x21, 0x80] => identification_record(ident?),
             _ => {
                 let cleared = self.cleared.contains(target);
                 let file = self.definition(&href)?;
@@ -150,8 +168,12 @@ impl<R: Read + Seek> Adapter for Simulator<R> {
         Ok(())
     }
 
-    fn connect_kline(&mut self, address: &str, _: KLineInit) -> Result<(), elm::Error> {
-        self.target = Some((Protocol::Kwp2000, address.to_ascii_uppercase()));
+    fn connect_kline(&mut self, address: &str, init: KLineInit) -> Result<(), elm::Error> {
+        let protocol = match init {
+            KLineInit::Iso9141 | KLineInit::Iso9141At(_) => Protocol::Iso8,
+            _ => Protocol::Kwp2000,
+        };
+        self.target = Some((protocol, address.to_ascii_uppercase()));
         Ok(())
     }
 
@@ -231,12 +253,12 @@ fn identifiable_on(ecu: &EcuEntry) -> Option<Protocol> {
     match ecu.protocol {
         // UDS identification, which holds any identity.
         Protocol::Can | Protocol::Doip => Some(ecu.protocol),
-        Protocol::Kwp2000 => {
+        Protocol::Kwp2000 | Protocol::Iso8 => {
             let two_bytes = |text: &str| text.len() == 4 && hex::parse(text).is_some();
             let fits = ident.supplier_code.len() <= 4
                 && two_bytes(&ident.soft_version)
                 && two_bytes(&ident.version);
-            fits.then_some(Protocol::Kwp2000)
+            fits.then_some(ecu.protocol)
         }
         _ => None,
     }
@@ -398,12 +420,15 @@ fn find_request<'a>(file: &'a EcuFile, payload: &[u8]) -> Option<&'a Request> {
 /// refresh.
 fn live_reply(file: &EcuFile, request: &Request, payload: &[u8]) -> Vec<u8> {
     let mut reply = hex::parse(&request.reply_bytes)
-        .filter(|sample| !sample.is_empty())
+        .filter(|sample| elm::answers(payload, sample))
         .unwrap_or_else(|| {
-            let echo = payload.iter().skip(1).take(2).copied();
-            std::iter::once(payload[0].wrapping_add(0x40))
-                .chain(echo)
-                .collect()
+            let mut answer =
+                payload[..payload.len().min(if payload[0] == 0x31 { 4 } else { 3 })].to_vec();
+            answer[0] = payload[0].wrapping_add(0x40);
+            if answer.len() > 1 && matches!(payload[0], 0x11 | 0x19 | 0x27 | 0x28 | 0x31 | 0x85) {
+                answer[1] &= 0x7f;
+            }
+            answer
         });
     let needed = file.response_len(request);
     while reply.len() < needed {
@@ -516,6 +541,36 @@ mod tests {
             .open(EcuFile::from_json(UCH.as_bytes()).unwrap())
             .unwrap();
         session
+    }
+
+    #[test]
+    fn replays_canned_identification_and_screen_responses_only_on_the_selected_ecu() {
+        let file = UCH.replacen(
+            '{',
+            r#"{"simulation":{"22F1A0":"62 F1 A0 03","2101":"61 01 04","2102":""},"#,
+            1,
+        );
+        let mut adapter = Simulator::new(zip(&[("db.json", INDEX), ("UCH.json", &file)]));
+        adapter.connect_can("26", "745", "765", None).unwrap();
+        assert_eq!(
+            adapter.request(&[0x22, 0xf1, 0xa0]).unwrap(),
+            [0x62, 0xf1, 0xa0, 3]
+        );
+        assert_eq!(adapter.request(&[0x21, 1]).unwrap(), [0x61, 1, 4]);
+        assert!(adapter.request(&[0x21, 2]).is_err());
+        adapter.connect_can("FF", "700", "710", None).unwrap();
+        assert!(adapter.request(&[0x21, 1]).is_err());
+    }
+
+    #[test]
+    fn a_manual_definition_can_supply_demo_values_without_a_scan_identity() {
+        let index = r#"{"Read.json":{"ecuname":"Test","group":"Test","address":"26","protocol":"CAN","projects":[],"autoidents":[]}}"#;
+        let file = r#"{"simulation":{"2101":"61 01 05"},"data":{},"devices":[],"requests":[]}"#;
+        let mut adapter = Simulator::new(zip(&[("db.json", index), ("Read.json", file)]));
+        adapter.connect_can("26", "745", "765", None).unwrap();
+        assert_eq!(adapter.request(&[0x21, 1]).unwrap(), [0x61, 1, 5]);
+        assert!(adapter.request(&[0x21, 0x80]).is_err());
+        assert!(adapter.request(&[0x22, 0xf1, 0xa0]).is_err());
     }
 
     #[test]
@@ -642,6 +697,20 @@ mod tests {
     }
 
     #[test]
+    fn screen_replies_match_the_active_request_even_with_stale_samples() {
+        let mut file = EcuFile::from_json(UCH.as_bytes()).unwrap();
+        file.requests[0].reply_bytes = "6102".into();
+        for payload in [&[0x21, 1][..], &[0x31, 1, 2, 3]] {
+            assert!(elm::answers(
+                payload,
+                &live_reply(&file, &file.requests[0], payload)
+            ));
+        }
+        let mut session = opened();
+        assert_eq!(session.send_command(&[0x3e, 0x80]).unwrap(), [0x7e, 0]);
+    }
+
+    #[test]
     fn live_values_hold_steady() {
         let mut session = opened();
         let screen = Layout::from_json(
@@ -668,6 +737,7 @@ mod tests {
             .map(|f| f["DTCDeviceIdentifier"].as_str())
             .collect();
         assert_eq!(devices, ["Battery voltage", "Door switch"]);
+        session.expert = true;
         session.clear_faults().unwrap();
         assert!(session.read_faults().unwrap().is_empty());
     }

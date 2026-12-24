@@ -1,16 +1,20 @@
 <script lang="ts">
+  import { delays } from "./presentation";
+  import { screenDelay } from "./screenDelay";
   import { api } from "./api";
   import Dialog from "./Dialog.svelte";
+  import LanguageSelector from "./LanguageSelector.svelte";
   import { confirm, report } from "./notice.svelte";
   import { s } from "./strings";
   import type { Units } from "./units";
   import Segmented from "./Segmented.svelte";
 
   let {
+    connected,
     expert = $bindable(),
     units = $bindable(),
     onclose,
-  }: { expert: boolean; units: Units; onclose: () => void } = $props();
+  }: { connected: boolean; expert: boolean; units: Units; onclose: () => void } = $props();
 
   const logs = api.logFolder();
 
@@ -47,6 +51,13 @@
       bind:value={units}
     />
   </div>
+  <label class="field">
+    <span>{s.live.refresh}</span>
+    <select bind:value={$screenDelay}>
+      {#each delays as ms}<option value={ms}>{ms} ms</option>{/each}
+    </select>
+  </label>
+  {#if connected}<LanguageSelector />{/if}
   {#await logs then folder}
     {#if folder}
       <p class="muted small">{s.settingsPanel.logs} <span class="path">{folder}</span></p>
