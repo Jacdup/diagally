@@ -165,7 +165,9 @@
           {recording === null ? s.live.record : s.live.stopRecording(recording)}
         </button>
       {/if}
-      <Segmented label={s.live.view} options={{ list: s.live.list, layout: s.live.layout }} bind:value={mode} />
+      <Segmented label={s.live.view} options={{ list: s.live.list, layout: s.live.layout }}
+        icons={{ list: "list", layout: "layout" }}
+        bind:value={mode} />
     </div>
   </div>
   {#if !expert && (screen.inputs.length || screen.buttons.length)}

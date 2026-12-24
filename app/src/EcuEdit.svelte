@@ -5,6 +5,7 @@
   import Back from "./Back.svelte";
   import Database from "./Database.svelte";
   import { operating } from "./operations";
+  import Icon from "./Icon.svelte";
   import { s } from "./strings";
   import Ecu from "./Ecu.svelte";
   import Vehicle from "./Vehicle.svelte";
@@ -54,9 +55,15 @@
 
 {#if !scanOnly}
   <nav class="tabs" aria-label={s.screens.ecu}>
-    <button aria-current={tab === "vehicle"} disabled={$operating} onclick={() => tab = "vehicle"}>{s.editor.vehicle}</button>
-    <button aria-current={tab === "utilities"} disabled={$operating} onclick={() => tab = "utilities"}>{s.utilities.title}</button>
-    <button aria-current={tab === "editor"} disabled={$operating} onclick={() => tab = "editor"}>{s.editor.title}</button>
+    <button aria-current={tab === "vehicle"} disabled={$operating} onclick={() => tab = "vehicle"}>
+      <Icon name="vehicle" />{s.editor.vehicle}
+    </button>
+    <button aria-current={tab === "utilities"} disabled={$operating} onclick={() => tab = "utilities"}>
+      <Icon name="tools" />{s.utilities.title}
+    </button>
+    <button aria-current={tab === "editor"} disabled={$operating} onclick={() => tab = "editor"}>
+      <Icon name="editor" />{s.editor.title}
+    </button>
   </nav>
 {/if}
 
@@ -79,7 +86,3 @@
     />
   {/if}
 {/if}
-
-<style>
-  .tabs { flex-wrap: wrap; }
-</style>

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { api, type EcuView } from "./api";
+  import Icon from "./Icon.svelte";
   import { s } from "./strings";
   import Command from "./Command.svelte";
   import Faults from "./Faults.svelte";
@@ -26,7 +27,9 @@
 <div class="ecu">
   <nav class="tabs" aria-label={ecu.card.name}>
     {#each tabs as name (name)}
-      <button aria-current={tab === name} onclick={() => (chosen = name)}>{s.ecu[name]}</button>
+      <button aria-current={tab === name} onclick={() => (chosen = name)}>
+        <Icon {name} />{s.ecu[name]}
+      </button>
     {/each}
   </nav>
   {#if tab === "live"}

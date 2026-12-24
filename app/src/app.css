@@ -10,6 +10,9 @@
   --accent: #2459d6;
   --accent-text: #ffffff;
   --good: #1d7a46;
+  --teal: #007978;
+  --violet: #7741bc;
+  --rose: #bb3260;
   --warn: #9a5b00;
   --danger: #c42b2b;
   --selected: color-mix(in srgb, var(--accent) 14%, var(--surface));
@@ -32,6 +35,9 @@
     --accent: #5b8cff;
     --accent-text: #0b1020;
     --good: #4cc282;
+    --teal: #4cd9cf;
+    --violet: #bf9aff;
+    --rose: #ff81a4;
     --warn: #e3a33b;
     --danger: #ff6b6b;
   }
@@ -524,6 +530,7 @@ progress {
 
 .tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.25rem;
   border-bottom: 1px solid var(--border);
   margin-bottom: 1rem;
@@ -629,6 +636,7 @@ progress {
 
 .segmented {
   display: flex;
+  flex-wrap: wrap;
   margin: 0;
   padding: 0;
   min-width: 0;
@@ -639,13 +647,20 @@ progress {
 
 .segmented label {
   flex: 1 1 auto;
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
   position: relative;
   padding: 0.4rem 0.6rem;
   white-space: nowrap;
   border-radius: calc(var(--radius) - 1px);
   cursor: pointer;
+}
+
+.narrow .segmented label {
+  flex-direction: column;
+  padding-inline: 0.35rem;
 }
 
 .segmented:disabled label {

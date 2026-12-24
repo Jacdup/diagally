@@ -48,6 +48,7 @@
     <Segmented
       label={s.settingsPanel.units}
       options={{ metric: s.settingsPanel.metric, imperial: s.settingsPanel.imperial }}
+      icons={{ metric: "ruler", imperial: "ruler" }}
       bind:value={units}
     />
   </div>
