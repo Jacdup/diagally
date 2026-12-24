@@ -115,7 +115,7 @@ pub fn macro_catalog(folder: PathBuf) -> Result<Catalog> {
     })
 }
 
-/// Runs the DDT2000 command macro at `path` on the adapter, in Expert mode only:
+/// Runs the DDT2000 command macro at `path` on the adapter, in Write Mode only:
 /// it sends requests as written. Macros and variables come from the `.txt`
 /// files beside it and in the folder above, where DDT2000 keeps `init.txt`;
 /// included files are found in the same two folders. Its output comes as
@@ -132,7 +132,7 @@ pub async fn run_macro(
     *control.key.lock().unwrap_or_else(|e| e.into_inner()) = None;
     work(app, move |state, app| {
         if !state.expert {
-            return Err("Expert mode needed".into());
+            return Err("Write Mode needed".into());
         }
         let file = PathBuf::from(&path);
         let folder = if name.is_some() {

@@ -11,7 +11,7 @@ export default {
   diagnostics: { tabs: { obd: "Guasti OBD", ecu: "Guasti centraline", readiness: "Stato dei monitor", systems: "Controlli di sistema" } },
   dashboards: { filter: "Cerca un valore", addValue: "Aggiungi valore", add: "Aggiungi" },
   logs: { trips: "Statistiche di viaggio", now: "Ora", start: "Avvia registrazione", stop: "Interrompi registrazione", date: "Data", distance: "Distanza", export: "Esporta CSV" },
-  settingsPanel: { units: "Unità", expert: "Modalità esperto" },
+  settingsPanel: { units: "Unità", expert: "Modalità di scrittura" },
   utilities: { title: "Strumenti" },
   chooser: { search: "Cerca" },
   editor: { title: "Editor delle definizioni", folder: "Apri cartella", create: "Nuova centralina" },

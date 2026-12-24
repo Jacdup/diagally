@@ -57,7 +57,7 @@ the cable, and can't reach an ECU through it:
 - The connection panel saves the serial speed, RTS/CTS, DSR/DTR, prompt timeout, CAN timeout and second-line selection per port. Presets cover standard ELM327, OBDLink, VLinker, VGate, ELS27 V5 and Derlek serial settings. Only ELS27 V5 requests `ATSP6` and `ATSH81` at startup. Defaults preserve automatic speed detection, no flow control and the full CAN timeout. A successful speed change requires a new identity response. The ELM327 handshake also checks the banner and final acknowledgement. The Renolink cable keeps its verified speed and timing.
 - An explicitly selected second CAN line requires an identified STN and successful `STP 53`. CAN setup uses `STP 53` or `54` and `STPBR` for the selected speed. A failed setup stops the operation. There is no automatic fallback to a different physical bus. These options have scripted tests only.
 - Ethernet accepts a gateway address and optional port in addition to discovery. The timeout covers connection, activation and ordinary replies. The gateway check asks for entity status and diagnostic power over UDP.
-- The Command tab shows the last 100 adapter exchanges and error counters. CAN scan markers and named ECU opens are recorded in the session log. Expert mode allows individual adapter status queries. Free-form changes to framing and raw bus traffic remain excluded from this input.
+- The Command tab shows the last 100 adapter exchanges and error counters. CAN scan markers and named ECU opens are recorded in the session log. Write Mode allows individual adapter status queries. Free-form changes to framing and raw bus traffic remain excluded from this input.
 
 ## Adapter omissions
 
@@ -112,7 +112,7 @@ Live uses the supplied layout colours automatically. Settings stores the refresh
 
 **Session**
 - **Identification** As of ddt4all v3.1.9, both scanners retain full UDS supplier and version fields. The responding address takes priority, with exact casing breaking ties. DoIP logical addresses can match a definition at another address. Approximate matches require the diagnostic version and address, except for DoIP logical addresses.
-- **ISO8** Short service 33 reads are allowed on ISO8. Other protocols retain the Expert guard for service 33.
+- **ISO8** Short service 33 reads are allowed on ISO8. Other protocols retain the Write Mode requirement for service 33.
 - **J2534** The PassThru adapter backend added in ddt4all v3.1.8 is outside the current adapter set.
 - **Scan results:** a scan also lists ECUs that answer but have no definition in the database. ddt4all only logs them.
 - **Closest matches:** ECUs a scan didn't identify exactly can be matched by testing. diagally tries every definition in the database for the ECU's address and bus, sending only its reads (21 and 22). It keeps the definition whose reads the ECU answers the largest share of, and stops at one it answers in full. The search can be cancelled: ECUs searched in full keep their match. ddt4all has no such search.
@@ -129,7 +129,7 @@ Live uses the supplied layout colours automatically. Settings stores the refresh
 **App**
 - **Utilities:** ddt4all's plugins are in sections on the *Utilities* tab of *ECU Edit*, each opening in its own window, as ddt4all's do. Closing a macro's window stops it.
 - **ECU plugins** (`crates/plugins`, one module each: UCH, airbag and EPS resets, Megane/Scenic II card programming, ZOE water pump counters):
-  - They need a connection, and writes need Expert mode, as everywhere in diagally. ddt4all's plugins write without it.
+  - They need a connection, and writes need Write Mode, as everywhere in diagally. ddt4all's plugins write without it.
   - Each loads its ECU definition by name from the database, `.json` or DDT2000 `.xml`. The Clio IV EPS definition isn't in DDT2000 data.
   - They work through the adapter like command macros: the ECU open in the main window is connected again after each action.
   - A reset is offered once a check finds data to reset, except airbag resets, which ddt4all allows at any time.
@@ -139,7 +139,7 @@ Live uses the supplied layout colours automatically. Settings stores the refresh
 - **Command macros:**
   - Harmless identity, voltage and protocol queries preserve the target. Other adapter commands require a new bus initialization before the next diagnostic request. Failed setup or lost synchronization stops the macro.
   - The engine is ddt4all's (`plugins/cmd_macros_lib/cmd_engine.py`, from pyren3's `mod_term.py`), with the same commands and quirks.
-  - Macros run in Expert mode only, and refuse reprogramming (programming sessions, transfers), like typed commands.
+  - Macros run in Write Mode only, and refuse reprogramming (programming sessions, transfers), like typed commands.
   - `.txt` definitions such as `init.txt` load from the macro's folder and the one above it, and includes are looked up there. ddt4all loads its own bundled library.
   - ddt4all's bundled macros aren't shipped: their origin and terms are unknown. Its folder can be opened as it is.
   - `init_can` and `init_iso` do nothing: `can500`, `slow` and the like set the adapter up as diagally connects to an ECU.
@@ -155,11 +155,11 @@ Live uses the supplied layout colours automatically. Settings stores the refresh
 - **Recording:** a Live screen's *Record* button records each reading to a CSV file the user names, in ddt4all's format (`prepare_recording`, `export_record`): `;`-separated, a `Time (ms)` column, then `<data>(<unit>)` per value the screen reads. Rows are written as they come, where ddt4all keeps them in memory until exported. A value with no reading is `N/A` in its own column (ddt4all leaves it out, shifting the row), and fields holding `;`, a quote or a line break are quoted. Leaving the screen ends the recording.
 - **Reconnecting:** when the adapter's connection fails (unplugged, say), the app opens it again and reconnects to the open ECU. Reads are retried at once; writes, routines and clears are left for the user to send again. ddt4all reconnects too (`reconnect_elm`).
 - **Button notices:** a button's notices can be cancelled. ddt4all only shows them.
-- **Values on no screen:** Live search lists values missing from the original screens and offers single-field writes with readback. The Expert Command tab also prepares fixed and multi-field writes from the definition. All declared inputs are required. The bytes are previewed before the usual confirmation. Controls (`2F`, `30`) still include a button to return control.
-- **Manual commands:** an open ECU's *Command* tab, in Expert mode only, sends a request typed in hex (ddt4all's "Manual command"). It goes through the session like a screen's request:
+- **Values on no screen:** Live search lists values missing from the original screens and offers single-field writes with readback. In Write Mode, the Command tab also prepares fixed and multi-field writes from the definition. All declared inputs are required. The bytes are previewed before the usual confirmation. Controls (`2F`, `30`) still include a button to return control.
+- **Manual commands:** an open ECU's *Command* tab, in Write Mode only, sends a request typed in hex (ddt4all's "Manual command"). It goes through the session like a screen's request:
   - It is sent in the ECU's session; a typed session start becomes that session, which replaces ddt4all's session selector.
   - Anything but a read or a session start asks for confirmation, showing the bytes.
-  - Programming sessions (`10 02`, `10 82`, `10 85`) and transfers (`34` to `37`) are refused, including in session templates and screen actions. Fault clearing requires Expert mode. KWP fault reads (`18`) work outside Expert mode.
+  - Programming sessions (`10 02`, `10 82`, `10 85`) and transfers (`34` to `37`) are refused, including in session templates and screen actions. Fault clearing requires Write Mode. KWP fault reads (`18`) work outside Write Mode.
 - **Text values:** control characters in text values show as `·`.
 - **Screens:** Live lists all screens as tabs grouped by category, including generated controls and individual values. Search filters tabs by name, category, field or description without changing the active screen. Arrow keys move focus and Enter activates a tab. Each screen shows a list of values by default with the fixed layout one click away.
 - **Empty notices:** a button's empty notices are skipped, as ddt4all does for DDT2000 XML screens. Most notices in real layouts are empty.
@@ -217,7 +217,7 @@ for shared PIDs. Faults can come from other addresses. Service 01 and
 UDS F4 identifiers are checked separately. Conventional services 03, 07 and 0A
 are reported individually. The read-only 19 02 0C fallback has no verified SAE
 format, emissions filter or permanent status. It cannot authorize a clear.
-Only conventional service 04 is enabled for confirmed targets in Expert mode.
+Only conventional service 04 is enabled for confirmed targets in Write Mode.
 
 If neither bitmap answers, a KWP2000 (ISO 14230) read by status (18 00 FF 00)
 checks for fault reporting over CAN. Fault scans also try this read when an ECU

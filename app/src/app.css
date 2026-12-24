@@ -668,7 +668,7 @@ progress {
   cursor: inherit;
 }
 
-/* A screen as a list: name, value, and in Expert mode the write box and its button. */
+/* A screen as a list: name, value, and in Write Mode the write box and its button. */
 .rows {
   display: grid;
   grid-template-columns: minmax(160px, max-content) minmax(100px, 1fr) auto;

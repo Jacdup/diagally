@@ -11,7 +11,7 @@ export default {
   diagnostics: { tabs: { obd: "Помилки OBD", ecu: "Помилки ЕБУ", readiness: "Готовність", systems: "Перевірка систем" } },
   dashboards: { filter: "Знайти параметр", addValue: "Додати параметр", add: "Додати" },
   logs: { trips: "Статистика поїздок", now: "Зараз", start: "Почати запис", stop: "Зупинити запис", date: "Дата", distance: "Відстань", export: "Експорт у CSV" },
-  settingsPanel: { units: "Одиниці вимірювання", expert: "Режим експерта" },
+  settingsPanel: { units: "Одиниці вимірювання", expert: "Режим запису" },
   utilities: { title: "Інструменти" },
   chooser: { search: "Пошук" },
   editor: { title: "Редактор описів", folder: "Відкрити папку", create: "Новий ЕБУ" },

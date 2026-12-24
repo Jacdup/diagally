@@ -9,7 +9,7 @@
   let { ecu, expert }: { ecu: EcuView; expert: boolean } = $props();
 
   type Tab = "live" | "faults" | "info" | "command";
-  /** Commands typed by hand can change the ECU: Expert mode only. */
+  /** Commands typed by hand can change the ECU: Write Mode only. */
   const tabs = $derived<Tab[]>(expert ? ["live", "faults", "info", "command"] : ["live", "faults", "info"]);
   let chosen = $state<Tab>("live");
   const tab = $derived(tabs.includes(chosen) ? chosen : "live");

@@ -754,7 +754,7 @@ fn reads_a_screen() {
     assert_eq!(value("ReadOdometer", "Odometer"), None);
     let problem = |request: &str| read[request].problem.clone().unwrap();
     assert!(problem("ReadOdometer").contains("refused"));
-    assert!(problem("RoutineReset").contains("Expert mode"));
+    assert!(problem("RoutineReset").contains("Write Mode"));
     assert_eq!(problem("NoSuchRequest"), "not in the ECU file");
     assert!(!read.contains_key("ReadCounter"), "sent only on demand");
     // The presend once, then each display request once, in the session already open.
@@ -957,7 +957,7 @@ fn sends_commands_typed_by_the_user() {
         session.send_command(&[0x21, 0x01]).unwrap(),
         [0x61, 0x01, 0x50, 0x02]
     );
-    // Writes need Expert mode, as on screens.
+    // Writes need Write Mode, as on screens.
     let write = [0x2E, 0x01, 0x00, 0x82];
     assert!(matches!(
         session.send_command(&write),
@@ -979,7 +979,7 @@ fn sends_commands_typed_by_the_user() {
             .skip(2)
             .any(|sent| sent == "1003")
     );
-    // Even in Expert mode, nothing that reprograms the ECU goes out.
+    // Even in Write Mode, nothing that reprograms the ECU goes out.
     let sent = session.adapter.log.len();
     for request in [
         &[0x10, 0x02][..],

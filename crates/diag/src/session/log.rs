@@ -1,6 +1,6 @@
 //! The screen log, `screens.txt`, in ddt4all's format: the ECUs opened, what a
 //! screen reads when it opens and after a button press, and the values each of a
-//! button's requests writes, or was blocked from writing outside Expert mode.
+//! button's requests writes, or was blocked from writing outside Write Mode.
 //! Times are UTC times of day, as in the session log.
 
 use std::collections::BTreeMap;

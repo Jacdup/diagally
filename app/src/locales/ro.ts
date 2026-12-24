@@ -11,7 +11,7 @@ export default {
   diagnostics: { tabs: { obd: "Erori OBD", ecu: "Erori ECU", readiness: "Stare de pregătire", systems: "Verificări de sistem" } },
   dashboards: { filter: "Caută o valoare", addValue: "Adaugă valoare", add: "Adaugă" },
   logs: { trips: "Statistici de călătorie", now: "Acum", start: "Pornește înregistrarea", stop: "Oprește înregistrarea", date: "Data", distance: "Distanța", export: "Exportă CSV" },
-  settingsPanel: { units: "Unități", expert: "Mod expert" },
+  settingsPanel: { units: "Unități", expert: "Mod de scriere" },
   utilities: { title: "Instrumente" },
   chooser: { search: "Caută" },
   editor: { title: "Editor de definiții", folder: "Deschide dosarul", create: "ECU nou" },

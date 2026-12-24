@@ -89,7 +89,7 @@
   }
 
   /**
-   * The list view: one row per data, with its value and, in Expert mode, its
+   * The list view: one row per data, with its value and, in Write Mode, its
    * write box and the button that sends it. Buttons that send no input follow.
    */
   const list = $derived.by(() => {

@@ -157,7 +157,7 @@ const en = {
     view: "View",
     layout: "Layout",
     list: "List",
-    expertOnly: "To change values, turn on Expert mode in Settings.",
+    expertOnly: "To change values, turn on Write Mode in Settings.",
     noValue: "—",
     record: "Record",
     stopRecording: (readings: number) => `Stop recording · ${readings}`,
@@ -233,7 +233,7 @@ const en = {
     notReady: "Not ready",
     noMonitors: "The engine reports no self-tests.",
     refresh: "Read again",
-    expertToClear: "Clearing needs Expert mode.",
+    expertToClear: "Clearing needs Write Mode.",
     confirmClear:
       "Clear OBD emissions faults and reset self-tests? Permanent codes and manufacturer-specific UDS faults will remain. Selected ECUs",
     monitors: {
@@ -1255,10 +1255,10 @@ const en = {
     start: "Start",
   },
   settingsPanel: {
-    expert: "Expert mode",
+    expert: "Write Mode",
     turnOn: "Turn on",
     expertHint: "Write values, run routines and send commands.",
-    confirmExpert: "A wrong value can disable parts of the car. Turn on Expert mode?",
+    confirmExpert: "A wrong value can disable parts of the car. Turn on Write Mode?",
     units: "Units",
     metric: "Metric",
     imperial: "Imperial",

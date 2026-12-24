@@ -141,7 +141,7 @@ fn needs_expert_mode_to_reset() {
     let view = act(&mut plugin, "reset", &mut car, false);
     assert_eq!(
         view.status,
-        Some(Status::new("Expert mode needed", Level::Bad))
+        Some(Status::new("Write Mode needed", Level::Bad))
     );
     assert!(!car.log.contains(&"3B012A".to_owned()));
 }

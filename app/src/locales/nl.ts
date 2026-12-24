@@ -11,7 +11,7 @@ export default {
   diagnostics: { tabs: { obd: "OBD-storingen", ecu: "ECU-storingen", readiness: "Testgereedheid", systems: "Systeemcontroles" } },
   dashboards: { filter: "Waarde zoeken", addValue: "Waarde toevoegen", add: "Toevoegen" },
   logs: { trips: "Ritstatistieken", now: "Nu", start: "Opname starten", stop: "Opname stoppen", date: "Datum", distance: "Afstand", export: "CSV exporteren" },
-  settingsPanel: { units: "Eenheden", expert: "Expertmodus" },
+  settingsPanel: { units: "Eenheden", expert: "Schrijfmodus" },
   utilities: { title: "Hulpmiddelen" },
   chooser: { search: "Zoeken" },
   editor: { title: "Definitie-editor", folder: "Map openen", create: "Nieuwe ECU" },

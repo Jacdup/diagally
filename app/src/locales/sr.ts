@@ -11,7 +11,7 @@ export default {
   diagnostics: { tabs: { obd: "OBD грешке", ecu: "ECU грешке", readiness: "Спремност", systems: "Провере система" } },
   dashboards: { filter: "Пронађи вредност", addValue: "Додај вредност", add: "Додај" },
   logs: { trips: "Статистика вожње", now: "Сада", start: "Покрени снимање", stop: "Заустави снимање", date: "Датум", distance: "Растојање", export: "Извези CSV" },
-  settingsPanel: { units: "Јединице", expert: "Стручни режим" },
+  settingsPanel: { units: "Јединице", expert: "Режим уписа" },
   utilities: { title: "Алати" },
   chooser: { search: "Претрага" },
   editor: { title: "Уређивач дефиниција", folder: "Отвори фасциклу", create: "Нова јединица" },

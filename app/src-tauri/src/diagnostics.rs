@@ -150,7 +150,7 @@ impl FaultClears {
             .ok_or(stale)?;
         let pending = self.pending.swap_remove(index);
         if !expert {
-            return Err("Clearing needs Expert mode.".into());
+            return Err("Clearing needs Write Mode.".into());
         }
         if !self.live_scan
             || !matches!(current.found.definition, Some((_, Match::Exact)))

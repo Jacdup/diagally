@@ -381,6 +381,6 @@ export const api = {
   clearEcuFaults: ({ address, bus }: Card, confirmation: string) =>
     invoke<void>("clear_ecu_faults", { address, bus, confirmation }),
   readEcuFaults: ({ address, bus }: Card) => invoke<EcuReading>("read_ecu_faults", { address, bus }),
-  /** Expert mode only. */
+  /** Write Mode only. */
   clearObdFaults: (confirmation: string) => invoke<ClearResult[]>("clear_obd_faults", { confirmation }),
 };

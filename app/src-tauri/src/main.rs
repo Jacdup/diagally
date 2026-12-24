@@ -47,7 +47,7 @@ const RECONNECTED: &str = "Adapter reconnected. Check the result before repeatin
 /// What a command needing ECU definitions says without them.
 const NO_DATABASE: &str = "Choose an ECU database in ECU Edit first.";
 
-/// Remembered between runs. Expert mode isn't: it starts off every time.
+/// Remembered between runs. Write Mode isn't: it starts off every time.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Settings {
@@ -638,7 +638,7 @@ async fn disconnect(app: AppHandle) -> Result<()> {
     history::flush(&app)
 }
 
-/// Starts afresh, keeping Expert mode, and lets the adapter go.
+/// Starts afresh, keeping Write Mode, and lets the adapter go.
 fn reset(state: &mut State) {
     if let Some(session) = state.session.take() {
         session.close();
@@ -1140,7 +1140,7 @@ async fn adapter_query(app: AppHandle, line: String) -> Result<String> {
     let query = elm::status_query(&line).ok_or("Unsupported query")?;
     work(app, move |state, app| {
         if !state.expert {
-            return Err("Expert mode needed".into());
+            return Err("Write Mode needed".into());
         }
         on_session(state, app, Job::Definition, |s| {
             s.run_on_adapter(|a| a.command(&query))
