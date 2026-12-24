@@ -7,6 +7,7 @@ Desktop diagnostics for Renault, Nissan and compatible Dacia vehicles. Read faul
 ## Get started
 
 - **Windows app ZIP** — [Download a test build if available](docs/build.md#windows-app-zip), extract it and open `diagally.exe`.
+- **Ubuntu 24.04 x64** — [Download the Linux test build](docs/build.md#ubuntu-2404-x64), extract the ZIP and install the `.deb` package.
 - **Source ZIP** — Install the [prerequisites](docs/build.md#prerequisites) and extract the ZIP. Double-click **Build and run.cmd** on Windows or run `npm start` from the extracted folder. `npm run build` builds without launching.
 
 Try **Demo → Connect → Scan** without a car. With [an adapter](docs/user-guide.md#connect-a-car), select the connection and port or address, keep the automatic settings and choose **Connect → Scan**.

@@ -1,6 +1,7 @@
 [package]
 name = "diagally"
 description = "diagally desktop app"
+authors = ["diagally contributors"]
 version.workspace = true
 edition.workspace = true
 license.workspace = true
