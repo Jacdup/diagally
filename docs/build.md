@@ -57,7 +57,7 @@ For live reload, run `npm run tauri dev` or the optimised `npm run release` insi
 
 Maintainers can [run the Windows workflow manually](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow) once it is on the default branch. It produces a downloadable test ZIP without creating a GitHub release.
 
-The Linux workflow runs on pull requests and on demand. It installs the package and checks for the connection screen on a virtual display before uploading the test build.
+The Linux workflow runs only on manual dispatch. It installs the package and checks for the connection screen on a virtual display before uploading the test build.
 
 ## Credits and licensing
 
