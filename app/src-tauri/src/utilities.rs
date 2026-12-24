@@ -141,8 +141,9 @@ pub async fn run_macro(
             file.parent().ok_or("No folder")?
         };
         let definitions = library(folder)?;
-        let lines = if let Some(name) = name {
-            definitions.invocation(name).ok_or("Missing macro")?
+        let lines;
+        let invocation = if let Some(name) = name {
+            definitions.invocation(&name).ok_or("Missing macro")?
         } else {
             let contents = read(&file).ok_or_else(|| format!("Cannot read {path}"))?;
             let mut include = |name: &str| {
@@ -151,7 +152,8 @@ pub async fn run_macro(
                     .take(2)
                     .find_map(|dir| read(&dir.join(name)))
             };
-            macros::expand(&contents, &mut include).map_err(text)?
+            lines = macros::expand(&contents, &mut include).map_err(text)?;
+            macros::Invocation::Commands(&lines)
         };
         let log = if trace == Some(true) && session(state)?.activity().is_some() {
             let dir = crate::log_dir(app).ok_or("Log folder unavailable")?;
@@ -174,7 +176,7 @@ pub async fn run_macro(
         session(state)?
             .run_on_adapter(|adapter| {
                 adapter.log_macro(log);
-                let result = macros::run(adapter, &definitions, &lines, &mut console);
+                let result = macros::execute(adapter, &definitions, invocation, &mut console);
                 adapter.log_macro(None);
                 result
             })

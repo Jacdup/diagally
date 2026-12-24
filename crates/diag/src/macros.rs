@@ -70,11 +70,17 @@ pub struct Definitions {
     pub variables: BTreeMap<String, String>,
 }
 
+/// Explicit catalogue selections bypass command parsing, even for names like `can500`.
+pub enum Invocation<'a> {
+    Named(&'a str),
+    Commands(&'a [String]),
+}
+
 impl Definitions {
-    /// A selected macro behaves like a command file containing just its name.
-    /// Reject arbitrary commands before passing the selection to the dispatcher.
-    pub fn invocation(&self, name: String) -> Option<Vec<String>> {
-        self.macros.contains_key(&name).then(|| vec![name])
+    pub fn invocation(&self, name: &str) -> Option<Invocation<'_>> {
+        self.macros
+            .get_key_value(name)
+            .map(|(key, _)| Invocation::Named(key))
     }
 
     /// Adds the macros and variables of the `.txt` file `name` holding `text`
@@ -180,6 +186,16 @@ pub fn run<A: Adapter + ?Sized>(
     lines: &[String],
     console: &mut impl Console,
 ) -> Result<(), Error> {
+    execute(adapter, definitions, Invocation::Commands(lines), console)
+}
+
+/// Run a catalogue selection or a command file with the same initial state.
+pub fn execute<A: Adapter + ?Sized>(
+    adapter: &mut A,
+    definitions: &Definitions,
+    invocation: Invocation<'_>,
+    console: &mut impl Console,
+) -> Result<(), Error> {
     let mut variables: BTreeMap<String, String> = [
         ("$addr", "7A"),
         ("$txa", "7E0"),
@@ -199,7 +215,11 @@ pub fn run<A: Adapter + ?Sized>(
         stack: Vec::new(),
         steps: 0,
     };
-    match machine.play_lines(lines) {
+    let result = match invocation {
+        Invocation::Commands(lines) => machine.play_lines(lines),
+        Invocation::Named(name) => machine.play_selected(name),
+    };
+    match result {
         Ok(()) | Err(Stop::Exit) => Ok(()),
         Err(Stop::Error(e)) => Err(e),
     }
@@ -258,6 +278,15 @@ impl<A: Adapter + ?Sized, C: Console> Machine<'_, A, C> {
             self.print("# stopped");
             return Err(Stop::Exit);
         }
+        Ok(())
+    }
+
+    fn play_selected(&mut self, name: &str) -> Result<(), Stop> {
+        self.tick()?;
+        self.print(&format!("> {name}"));
+        self.play_macro(name)?;
+        self.tick()?;
+        self.print("# end of command file");
         Ok(())
     }
 

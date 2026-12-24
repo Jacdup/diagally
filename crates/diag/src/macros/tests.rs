@@ -164,8 +164,8 @@ fn selecting_a_macro_matches_calling_it_from_a_command_file() {
     let expected = play(&mut from_file, &definitions, "sample\n");
     let mut direct = Fake::default();
     let mut screen = Screen::default();
-    let call = definitions.invocation("sample".into()).unwrap();
-    run(&mut direct, &definitions, &call, &mut screen).unwrap();
+    let call = definitions.invocation("sample").unwrap();
+    execute(&mut direct, &definitions, call, &mut screen).unwrap();
     assert_eq!(direct.log, ["command ati", "command atrv"]);
     assert_eq!(direct.log, from_file.log);
     assert_eq!(screen.lines, expected.lines);
@@ -175,7 +175,21 @@ fn selecting_a_macro_matches_calling_it_from_a_command_file() {
             .iter()
             .any(|s| s.contains("recursion prohibited"))
     );
-    assert!(definitions.invocation("_ati".into()).is_none());
+    assert!(definitions.invocation("_ati").is_none());
+}
+
+#[test]
+fn selected_macro_names_take_precedence_over_builtin_commands() {
+    for name in ["can_readings", "can500", "help"] {
+        let mut definitions = Definitions::default();
+        definitions
+            .add(&format!("{name} {{\n_ati\n}}"), "test.txt")
+            .unwrap();
+        let call = definitions.invocation(name).unwrap();
+        let mut adapter = Fake::default();
+        execute(&mut adapter, &definitions, call, &mut Screen::default()).unwrap();
+        assert_eq!(adapter.log, ["command ati"], "{name}");
+    }
 }
 
 #[test]
