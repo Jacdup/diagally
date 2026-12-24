@@ -11,8 +11,10 @@
   --accent-text: #ffffff;
   --good: #1d7a46;
   --teal: #007978;
-  --violet: #7741bc;
-  --rose: #bb3260;
+  --icon-ink: #43576b;
+  --icon-edge: #415669;
+  --icon-panel: #e3eaf0;
+  --icon-blue: #306b9c;
   --warn: #9a5b00;
   --danger: #c42b2b;
   --selected: color-mix(in srgb, var(--accent) 14%, var(--surface));
@@ -36,8 +38,10 @@
   --accent-text: #0b1020;
   --good: #4cc282;
   --teal: #4cd9cf;
-  --violet: #bf9aff;
-  --rose: #ff81a4;
+  --icon-ink: #b3c4d4;
+  --icon-edge: #8b9eae;
+  --icon-panel: #27394b;
+  --icon-blue: #80b7e3;
   --warn: #e3a33b;
   --danger: #ff6b6b;
 }
@@ -137,9 +141,8 @@ h3 {
 }
 
 .rail svg {
-  width: 44px;
-  height: 44px;
-  filter: drop-shadow(0 1px 1px rgb(13 30 50 / 24%));
+  width: 36px;
+  height: 36px;
 }
 
 .rail [aria-current="page"] {
@@ -1354,8 +1357,8 @@ dl.about dd {
   }
 
   .rail svg {
-    width: 28px;
-    height: 28px;
+    width: 26px;
+    height: 26px;
   }
 
   .body > main {

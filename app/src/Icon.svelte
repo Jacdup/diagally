@@ -9,8 +9,8 @@
 
 <svg
   viewBox="0 0 64 64"
-  width="22"
-  height="22"
+  width="20"
+  height="20"
   stroke-linecap="round"
   stroke-linejoin="round"
   aria-hidden="true"
