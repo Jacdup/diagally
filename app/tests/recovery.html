@@ -1,0 +1,68 @@
+<!doctype html>
+<!-- Run npm run dev in app and open /tests/recovery.html in a browser. -->
+<title>Adapter recovery regression test</title>
+<output>Running</output>
+<div id="app"></div>
+<script type="module">
+  import { mockIPC } from "@tauri-apps/api/mocks";
+  import { emit } from "@tauri-apps/api/event";
+  import { mount } from "svelte";
+  import App from "../src/App.svelte";
+  import { s } from "../src/strings";
+
+  const snapshot = {
+    codes: [], services: [], targets: ["01"], kwp_codes: [],
+    readiness: [{ ecu: "01", protocols: ["Obd"], lamp: true, monitors: [] }],
+  };
+  let scans = 0;
+  const pending = Promise.withResolvers();
+  mockIPC((command) => {
+    if (command === "settings") return { adapter: "Simulator" };
+    if (command === "adapters") return [];
+    if (command === "connect") return "Simulator";
+    if (command === "obd_faults") return ++scans === 1 ? snapshot : pending.promise;
+  }, { shouldMockEvents: true });
+
+  const find = (selector) => document.querySelector(selector);
+  const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+  function check(condition, message) {
+    if (!condition) throw Error(message);
+  }
+  function idle(count) {
+    check(find(".toolbar button.primary")?.textContent.trim() === s.vehicle.scan, "Expected Scan");
+    check(!find(".toolbar .tag, .toolbar .danger"), "Stale lamp or clear action");
+    check(scans === count, "Unexpected scan count");
+  }
+
+  const output = find("output");
+  try {
+    mount(App, { target: find("#app") });
+    await settle();
+    find("form.panel button.primary").click();
+    await settle();
+    idle(0);
+    find(".toolbar button.primary").click();
+    await settle();
+    check(find(".toolbar .tag") && find(".toolbar .danger"), "Missing initial snapshot");
+    await emit("inventory-invalidated", { kind: "VehicleChanged" });
+    await settle();
+    idle(1);
+
+    find(".toolbar button.primary").click();
+    await settle();
+    await emit("inventory-invalidated", { kind: "Reconnected", identity: "Replacement" });
+    await settle();
+    pending.resolve(snapshot);
+    await settle();
+    idle(2);
+    check(find(".adapter-light.connected")?.title === s.connectedTo("Replacement"), "Wrong adapter");
+
+    await emit("inventory-invalidated", { kind: "Disconnected" });
+    await settle();
+    check(!find(".adapter-light.connected") && find("form.panel"), "Still connected");
+    output.value = "Passed";
+  } catch (error) {
+    output.value = String(error);
+    throw error;
+  }
+</script>

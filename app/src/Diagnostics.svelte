@@ -43,7 +43,7 @@
     </button>
   </nav>
   {#if tab === "obd"}
-    <ObdFaults {expert} />
+    {#key inventory}<ObdFaults {expert} />{/key}
   {:else if tab === "ecu"}
     {@render children()}
     {#key cards}

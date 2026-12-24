@@ -1,7 +1,7 @@
 <script lang="ts">
   import { operations } from "./operations";
   import { FaultScans } from "./faults";
-  import { getContext, onMount } from "svelte";
+  import { getContext, onDestroy, onMount } from "svelte";
   import { api, type ClearResult, type ObdFaults } from "./api";
   import { confirm, report } from "./notice.svelte";
   import { meanings, type CodeInfo } from "./obdCodes";
@@ -24,10 +24,16 @@
   const hex = (n: number) => n.toString(16).toUpperCase().padStart(2, "0");
   const kinds = ["stored", "pending", "permanent"] as const;
 
+  // A recovery can replace this panel while a scan or clear is still pending.
+  let disposed = false;
+  onDestroy(() => { disposed = true; });
+
   async function show(request: Promise<ObdFaults>) {
     busy = true;
     try {
-      faults = await request;
+      const snapshot = await request;
+      if (disposed) return;
+      faults = snapshot;
       if (faults.codes.some((c) => c.uds_status === null)) meanings().then((all) => (meaning = all), report);
       failed = "";
     } catch (error) {
@@ -48,11 +54,12 @@
     busy = true;
     try {
       if (!(await confirm([s.obd.confirmClear, preview.targets.join(", ")].join(" "), s.faults.clear))) return;
+      if (disposed) return;
       results = [];
       faults = null;
       scans.reset();
       results = await api.clearObdFaults(preview.confirmation);
-      await scan();
+      if (!disposed) await scan();
     } catch (error) {
       failed = String(error);
     } finally {
