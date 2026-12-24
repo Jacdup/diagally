@@ -213,8 +213,11 @@ checks for slower responders before discovery reports failure.
 If an address format only yields fault responders, discovery also checks the
 other format at the confirmed bitrate for dashboard values. Fault reports
 include the responders from both probed formats.
-Functional CAN requests with multiple source IDs are still unsupported. Discovery
-uses physical requests to 7E0-7E7 or 18DA10F1 and 18DA18F1. The [standard readings](pids.md) on Dashboards and Logs include
+Discovery uses physical requests to 7E0-7E7 or 18DA10F1 and 18DA18F1.
+When neither format provides gauges, it tries service 01 on 7DF with
+the receive filter fixed to 7E8. Only single-frame readings are requested,
+one PID at a time. This route never supplies fault or clear targets.
+Functional requests with multiple source IDs are still unsupported. The [standard readings](pids.md) on Dashboards and Logs include
 values unique to other responders. A source with engine speed is preferred
 for shared PIDs. Faults can come from other addresses. Service 01 and
 UDS F4 identifiers are checked separately. Conventional services 03, 07 and 0A

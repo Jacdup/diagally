@@ -1661,6 +1661,8 @@ mod tests {
                 script.extend([ok("AT ST 20"), says(request, &["NO DATA"]), ok("AT ST FF")]);
             }
         }
+        script.extend(setup("7DF", "7E8"));
+        script.extend([ok("AT ST 20"), says("020100", &["NO DATA"]), ok("AT ST FF")]);
         for n in 0..8 {
             script.extend(setup(
                 &format!("{:X}", 0x7e0 + n),

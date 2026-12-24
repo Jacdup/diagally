@@ -75,6 +75,10 @@ const fn ecu(request_id: &'static str, response_id: &'static str) -> Ecu {
     }
 }
 
+// Keep the receive filter on the engine. This address is never added to
+// ecus or profiles, which also drive identification, diagnostics and clears.
+const FUNCTIONAL_ENGINE: Ecu = ecu("7DF", "7E8");
+
 mod catalog;
 mod field;
 pub use field::{Pid, find, signal};
@@ -102,6 +106,7 @@ pub(crate) struct Link {
     rate: CanBitRate,
     ecus: Vec<Ecu>,
     source: Ecu,
+    functional: bool,
     dashboard_manufacturer: Option<Manufacturer>,
     profiles: BTreeMap<&'static str, Capabilities>,
     pub supported: Vec<u8>,
@@ -267,7 +272,7 @@ fn discover_pass<A: Adapter + ?Sized>(
                 break;
             }
         }
-        if rejected.contains(&rate) || (source.is_none() && !include_faults) {
+        if rejected.contains(&rate) {
             continue;
         }
         let mut supported: Vec<_> = profiles
@@ -276,10 +281,32 @@ fn discover_pass<A: Adapter + ?Sized>(
             .collect();
         supported.sort_unstable();
         supported.dedup();
+        let mut functional = false;
+        if best < 2 {
+            reach(adapter, rate, FUNCTIONAL_ENGINE)?;
+            match support_bitmap(adapter, false, 0, timing) {
+                Ok(bits) => {
+                    adapter.confirm_obd_rate(rate);
+                    let ids = supported_functional(adapter, bits)?;
+                    if !ids.is_empty() {
+                        functional = true;
+                        source = Some(ELEVEN_BIT[0]);
+                        supported = ids;
+                    }
+                }
+                Err(error) => {
+                    availability(error)?;
+                }
+            }
+        }
+        if source.is_none() && !include_faults {
+            continue;
+        }
         let source_ecu = source.unwrap_or(ecus[0]);
         let mut link = Link {
             rate,
             ecus,
+            functional,
             dashboard_manufacturer: None,
             fields: BTreeMap::new(),
             source: source_ecu,
@@ -311,6 +338,17 @@ fn discover_pass<A: Adapter + ?Sized>(
         }
     }
     Ok(None)
+}
+
+fn supported_functional<A: Adapter + ?Sized>(
+    adapter: &mut A,
+    bits: u32,
+) -> Result<Vec<u8>, elm::Error> {
+    // A functional request cannot send flow control to a specific responder.
+    // Allow only one PID at a time with room for the service and PID echo.
+    let mut ids = supported(adapter, false, bits)?;
+    ids.retain(|&id| is_dashboard_pid(id) && record(id).is_some_and(|(len, _)| len <= 5));
+    Ok(ids)
 }
 
 fn supported<A: Adapter + ?Sized>(
@@ -681,6 +719,24 @@ fn records<A: Adapter + ?Sized>(
     ids: &[u8],
 ) -> Result<BTreeMap<u8, Vec<u8>>, elm::Error> {
     let mut values = BTreeMap::new();
+    if link.functional {
+        if !ids.is_empty() {
+            reach(adapter, link.rate, FUNCTIONAL_ENGINE)?;
+        }
+        for &id in ids {
+            if !link.supported.contains(&id) || values.contains_key(&id) {
+                continue;
+            }
+            match query(adapter, &[CURRENT_DATA, id]).and_then(|reply| parse(&reply, false, &[id]))
+            {
+                Ok(item) => values.extend(item),
+                Err(error) => {
+                    availability(error)?;
+                }
+            }
+        }
+        return Ok(values);
+    }
     // Keep overlapping counters on the same ECU even across a failed read.
     for ecu in
         iter::once(link.source).chain(link.ecus.iter().copied().filter(|e| *e != link.source))
@@ -1481,6 +1537,7 @@ mod tests {
     fn link(supported: &[u8]) -> Link {
         Link {
             rate: ENGINE.0,
+            functional: false,
             dashboard_manufacturer: None,
             fields: BTreeMap::new(),
             source: ELEVEN_BIT[0],
@@ -1703,6 +1760,33 @@ mod tests {
             (link.rate, link.supported),
             (CanBitRate::Kbps500, vec![0x01, 0x20])
         );
+    }
+
+    #[test]
+    fn functional_discovery_reads_only_single_frame_engine_data() {
+        // The engine ignores physical requests. A long record cannot safely
+        // use functional ISO-TP flow control, even when advertised.
+        let mut car = Car::on(
+            (ENGINE.0, "7DF"),
+            &[
+                ("0100", "410000180001"),
+                ("0120", "412000000001"),
+                ("0140", "414000000001"),
+                ("0160", "416000000002"),
+                ("010C", "410C1770"),
+                ("010D", "410D32"),
+            ],
+        );
+        let mut link = connect(&mut car, None).unwrap();
+        assert_eq!(link.dashboard_ids(&mut car, None).unwrap(), [12, 13]);
+        car.log.clear();
+        let values = read(&mut car, &mut link, &[12, 13]).unwrap();
+        assert_eq!(values, BTreeMap::from([(12, 1500.), (13, 50.)]));
+        assert_eq!(car.log, ["can 7DF Some(Kbps500)", "010C", "010D"]);
+        assert!(!link.ecus.iter().any(|ecu| ecu.request_id == "7DF"));
+        car.log.clear();
+        let _ = read_faults(&mut car, &mut link, None, ProbeTiming::Normal);
+        assert!(!car.log.iter().any(|line| line.contains("7DF")));
     }
 
     #[test]
