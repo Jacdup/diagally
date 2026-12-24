@@ -59,6 +59,22 @@ test("includes values from every day in a car's export, including older days wit
   const day = {engine_s: null, distance_tenths_km: null};
   const rows = byCar({a: day, b: {...day, readings: {276: sample}}, c: {...day, readings: {20: sample,276: sample}}});
   assert.deepEqual(recordedIds(rows.get("")!), [20,276]);
-  assert.deepEqual(tableIds([{id: 94}, {id: 276}], rows), [94,276,20]);
-  assert.deepEqual(tableIds([{id: 94}], new Map()), [94]);
+});
+
+test("collapsed cars add no columns to live readings or another car's history", () => {
+  const sample = { unit: "V", min: 0, max: 1, last: 1 };
+  const day = { engine_s: null, distance_tenths_km: null };
+  const groups = byCar({
+    "2026-01-01|vin:ONE": { ...day, readings: { 20: sample, 276: sample } },
+    "2026-01-02|old": { ...day, readings: { 42: sample } },
+  });
+  const selected = [{ id: 94 }, { id: 276 }];
+  const expanded = new Set<string>();
+  assert.deepEqual(tableIds(selected, groups, expanded), [94, 276]);
+  expanded.add("vin:ONE");
+  assert.deepEqual(tableIds(selected, groups, expanded), [94, 276, 20]);
+  expanded.add("old");
+  assert.deepEqual(tableIds(selected, groups, expanded), [94, 276, 20, 42]);
+  expanded.delete("vin:ONE");
+  assert.deepEqual(tableIds([], groups, expanded), [42]);
 });

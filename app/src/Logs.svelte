@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { SvelteSet } from "svelte/reactivity";
   import { api, type Day, type ObdPid, type Trip } from "./api";
   import { confirm, report, say } from "./notice.svelte";
   import { operating, operations } from "./operations";
@@ -25,6 +26,7 @@
   const columns = $derived([labels.distance, labels.runtime, labels.average]);
   let days = $state.raw<Record<string, Day>>();
   const groups = $derived(byCar(days ?? {}));
+  const expanded = new SvelteSet<string>();
   let failed = $state(false);
   let request = 0;
 
@@ -34,6 +36,9 @@
       const result = await api.history();
       if (id === request) {
         days = result;
+        for (const source of expanded) {
+          if (!groups.has(source)) expanded.delete(source);
+        }
         failed = false;
       }
     } catch {
@@ -130,28 +135,30 @@
 </section>
 
 {#snippet table(selected: ObdPid[], samples: Sample[], current: Record<number, number>, toggle: (id: number) => void)}
-  {@const ids = tableIds(selected, groups)}
+  {@const ids = tableIds(selected, groups, expanded)}
   {#if failed}<p class="problem">{labels.loadFailed}</p>{/if}
   {#if connected || groups.size}
     <div class="table-wrap">
       <table class="days" aria-label={labels.trips}>
-        <thead>
-          <tr>
-            <th scope="col">{labels.date}</th>
-            {#each ids as id (id)}
-              {@const name = s.dashboards.pids[id]}
-              <th scope="col">
-                {name}
-                {#if selected.some((pid) => pid.id === id)}
-                  <button class="icon" disabled={$operating} aria-label={s.dashboards.remove(name)}
-                    title={s.dashboards.remove(name)} onclick={() => toggle(id)}><Icon name="close" /></button>
-                {/if}
-              </th>
-            {/each}
-            {#each columns as name}<th scope="col">{name}</th>{/each}
-            <th></th>
-          </tr>
-        </thead>
+        {#if connected || expanded.size}
+          <thead>
+            <tr>
+              <th scope="col">{labels.date}</th>
+              {#each ids as id (id)}
+                {@const name = s.dashboards.pids[id]}
+                <th scope="col">
+                  {name}
+                  {#if selected.some((pid) => pid.id === id)}
+                    <button class="icon" disabled={$operating} aria-label={s.dashboards.remove(name)}
+                      title={s.dashboards.remove(name)} onclick={() => toggle(id)}><Icon name="close" /></button>
+                  {/if}
+                </th>
+              {/each}
+              {#each columns as name}<th scope="col">{name}</th>{/each}
+              <th></th>
+            </tr>
+          </thead>
+        {/if}
         {#if connected}
           <tbody class="now">
             <tr>
@@ -175,43 +182,51 @@
         {/if}
         {#each groups as [source, rows] (source)}
           {@const car = carName(source)}
+          {@const open = expanded.has(source)}
           <tbody>
             <tr>
               <th scope="rowgroup" colspan={columns.length + ids.length + 2}>
                 <div class="car">
-                  {car}
+                  <button class="toggle" aria-expanded={open}
+                    onclick={() => open ? expanded.delete(source) : expanded.add(source)}>
+                    <Icon name="back" />{car}
+                  </button>
+                  {#if !open && rows.some((row) => row.day.unsaved)}
+                    <span class="problem small">{labels.unsaved}</span>
+                  {/if}
                   <button onclick={() => save(source)}>{labels.export}</button>
                 </div>
               </th>
             </tr>
-            {#each rows as row (row.key)}
-              <tr>
-                <th scope="row">
-                  {date(row.date)}
-                  {#if row.day.unsaved}<div class="problem small">{labels.unsaved}</div>{/if}
-                </th>
-                {#each ids as id (id)}
-                  {@const reading = row.day.readings?.[id]}
-                  <td>
-                    {#if reading}
-                      <button class="reading" title={labels.graph(s.dashboards.pids[id])}
-                        onclick={() => graph = { id, unit: reading.unit, dayKey: row.key, title: car + " \u00b7 " + date(row.date) }}>
-                        {display(id, reading.last, reading.unit)}
-                      </button>
-                    {:else}
-                      {figure(null)}
-                    {/if}
-                  </td>
-                {/each}
-                {#each stats(row) as value}<td>{value}</td>{/each}
-                <td><button class="danger" onclick={() => remove(row, car)}>{labels.remove}</button></td>
-              </tr>
-            {/each}
+            {#if open}
+              {#each rows as row (row.key)}
+                <tr>
+                  <th scope="row">
+                    {date(row.date)}
+                    {#if row.day.unsaved}<div class="problem small">{labels.unsaved}</div>{/if}
+                  </th>
+                  {#each ids as id (id)}
+                    {@const reading = row.day.readings?.[id]}
+                    <td>
+                      {#if reading}
+                        <button class="reading" title={labels.graph(s.dashboards.pids[id])}
+                          onclick={() => graph = { id, unit: reading.unit, dayKey: row.key, title: car + " \u00b7 " + date(row.date) }}>
+                          {display(id, reading.last, reading.unit)}
+                        </button>
+                      {:else}
+                        {figure(null)}
+                      {/if}
+                    </td>
+                  {/each}
+                  {#each stats(row) as value}<td>{value}</td>{/each}
+                  <td><button class="danger" onclick={() => remove(row, car)}>{labels.remove}</button></td>
+                </tr>
+              {/each}
+            {/if}
           </tbody>
         {/each}
       </table>
     </div>
-    <p class="muted small">{ids.length ? labels.notice : ""} {labels.basis}</p>
   {/if}
   {#if days && !groups.size}<p class="muted">{labels.none}</p>{/if}
   {#if graph}
@@ -222,7 +237,10 @@
 <style>
   .days .now td:last-child { white-space: normal; text-align: left; }
   .now { background: var(--selected); }
-  .car { display: flex; gap: 1rem; align-items: center; padding-top: 0.5rem; }
+  .car { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; }
+  .toggle { font-weight: 600; border-color: transparent; background: transparent; padding-inline: 0.25rem; }
+  .toggle :global(svg) { color: var(--accent); transform: rotate(180deg); }
+  .toggle[aria-expanded="true"] :global(svg) { transform: rotate(-90deg); }
   .days .icon { vertical-align: middle; }
   .days th .problem { white-space: normal; max-width: 18rem; }
   .days .reading {

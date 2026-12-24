@@ -1,36 +1,42 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { getContext, onMount } from "svelte";
+  import { FaultScans } from "./faults";
   import { api, type Readiness } from "./api";
   import { s } from "./strings";
 
-  let faults = $state.raw<Readiness[] | null>(null);
+  const scans = getContext<FaultScans>(FaultScans);
+  let rows = $state.raw<Readiness[] | null>(null);
   /** Why it couldn't be read, which mustn't pass for no self-tests. */
   let failed = $state("");
-  let busy = $state(true);
+  let busy = $state(false);
 
-  async function read() {
+  onMount(() => {
+    if (scans.cachedReadiness) void show(scans.cachedReadiness);
+  });
+
+  async function show(request: Promise<Readiness[]>) {
     busy = true;
     try {
-      faults = await api.obdReadiness();
+      rows = await request;
       failed = "";
     } catch (error) {
-      faults = null;
+      rows = null;
       failed = String(error);
     } finally {
       busy = false;
     }
   }
-
-  onMount(read);
 </script>
 
 <section class="panel">
   <div class="toolbar">
-    <span class="grow"></span>
-    <button onclick={read} disabled={busy}>{s.obd.refresh}</button>
+    {#if rows}<span class="grow"></span>{/if}
+    <button class:primary={!rows} disabled={busy} onclick={() => show(scans.scanReadiness(api.obdReadiness))}>
+      {rows ? s.obd.refresh : s.vehicle.scan}
+    </button>
   </div>
-  {#if faults}
-    {#each faults as row (row.ecu)}
+  {#if rows}
+    {#each rows as row (row.ecu)}
       <h3>{s.obd.ecu(row.ecu)} {row.protocols.map((p) => s.obd.protocols[p]).join(" / ")} / {row.lamp === null ? s.obd.unavailable : row.lamp ? s.obd.lampOn : s.obd.lampOff}</h3>
       {#if row.monitors.length}
         <ul class="monitors">
@@ -47,7 +53,7 @@
     {/each}
   {:else if busy}
     <p class="muted" role="status">{s.obd.reading}</p>
-  {:else}
+  {:else if failed}
     <p class="problem">{failed}</p>
   {/if}
 </section>

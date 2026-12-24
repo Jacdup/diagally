@@ -258,6 +258,11 @@ export type VehicleInformation = {
 /** Today's date in the user's time zone, as the history files days: YYYY-MM-DD. */
 const today = () => new Date().toLocaleDateString("sv");
 
+type InventoryChange =
+  | { kind: "VehicleChanged" }
+  | { kind: "Reconnected"; identity: string }
+  | { kind: "Disconnected" };
+
 export const api = {
   /** The CRC some ECUs keep beside the VIN, low byte first. */
   vinCrc: (vin: string) => invoke<string>("vin_crc", { vin }),
@@ -304,7 +309,8 @@ export const api = {
   buildDatabase: () => invoke<boolean>("build_database"),
   disconnect: () => invoke<void>("disconnect"),
   scan: (vehicle: string, request: number) => invoke<Card[]>("scan", { vehicle, request }),
-  onInventoryInvalidated: (handle: () => void) => listen("inventory-invalidated", handle),
+  onInventoryInvalidated: (handle: (change: InventoryChange) => void) =>
+    listen<InventoryChange>("inventory-invalidated", ({ payload }) => handle(payload)),
   onScanProgress: (handle: (progress: Progress & { request: number }) => void): Promise<UnlistenFn> =>
     listen<Progress & { request: number }>("scan-progress", ({ payload }) => handle(payload)),
   /** Reports progress like a scan. Cancelled, it returns what it found so far. */
@@ -381,6 +387,6 @@ export const api = {
   clearEcuFaults: ({ address, bus }: Card, confirmation: string) =>
     invoke<void>("clear_ecu_faults", { address, bus, confirmation }),
   readEcuFaults: ({ address, bus }: Card) => invoke<EcuReading>("read_ecu_faults", { address, bus }),
-  /** Expert mode only. */
+  /** Write Mode only. */
   clearObdFaults: (confirmation: string) => invoke<ClearResult[]>("clear_obd_faults", { confirmation }),
 };

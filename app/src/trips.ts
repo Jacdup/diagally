@@ -62,7 +62,8 @@ export function recordedIds(rows: TripRow[]) {
   return [...new Set(rows.flatMap(({ day }) => Object.keys(day.readings ?? {}).map(Number)))].sort((a,b) => a-b);
 }
 
-/** Keep live choices in selection order, then include older recorded columns. */
-export function tableIds(selected: { id: number }[], groups: Map<string, TripRow[]>) {
-  return [...new Set([...selected.map((p) => p.id), ...recordedIds([...groups.values()].flat())])];
+/** A collapsed car must not leave empty columns in the live table. */
+export function tableIds(selected: { id: number }[], groups: Map<string, TripRow[]>, expanded: ReadonlySet<string>) {
+  const visible = [...groups].flatMap(([source, rows]) => expanded.has(source) ? rows : []);
+  return [...new Set([...selected.map((p) => p.id), ...recordedIds(visible)])];
 }

@@ -47,7 +47,7 @@ const RECONNECTED: &str = "Adapter reconnected. Check the result before repeatin
 /// What a command needing ECU definitions says without them.
 const NO_DATABASE: &str = "Choose an ECU database in ECU Edit first.";
 
-/// Remembered between runs. Expert mode isn't: it starts off every time.
+/// Remembered between runs. Write Mode isn't: it starts off every time.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Settings {
@@ -375,16 +375,46 @@ fn recover(state: &mut State, app: &AppHandle, error: Error) -> String {
     let Some(old) = state.session.take() else {
         return text(error);
     };
-    invalidate_vehicle(state, app);
     let resume = old.release_adapter();
-    let reopened = open_adapter(&state.profile, state.can_rate, &state.adapter, app)
-        .and_then(|(link, _)| resume(link).map_err(text));
+    let reopened = open_adapter(&state.profile, state.can_rate, &state.adapter, app).and_then(
+        |(link, identity)| {
+            resume(link)
+                .map(|session| (session, identity))
+                .map_err(text)
+        },
+    );
+    let (change, message) = finish_recovery(state, reopened);
+    invalidate_vehicle(state, app, change);
+    message
+}
+
+#[derive(Clone, Serialize)]
+#[serde(tag = "kind")]
+enum InventoryChange {
+    VehicleChanged,
+    Reconnected { identity: String },
+    Disconnected,
+}
+
+fn finish_recovery(
+    state: &mut State,
+    reopened: Result<(DiagSession, String)>,
+) -> (InventoryChange, String) {
     match reopened {
-        Ok(session) => {
+        Ok((session, identity)) => {
             state.session = Some(session);
-            RECONNECTED.to_owned()
+            (
+                InventoryChange::Reconnected { identity },
+                RECONNECTED.to_owned(),
+            )
         }
-        Err(reason) => format!("Reconnect the adapter. {reason}"),
+        Err(reason) => {
+            state.session = None;
+            (
+                InventoryChange::Disconnected,
+                format!("Reconnect the adapter. {reason}"),
+            )
+        }
     }
 }
 
@@ -617,7 +647,7 @@ async fn open_database(app: AppHandle, database: String) -> Result<Vehicles> {
         settings.database = database;
         save_settings(app, &settings);
         session(state)?.discovered_mut().clear();
-        invalidate_vehicle(state, app);
+        invalidate_vehicle(state, app, InventoryChange::VehicleChanged);
         let opened = Vehicles {
             vehicles: vehicles(&db),
             vehicle: settings.vehicle,
@@ -638,7 +668,7 @@ async fn disconnect(app: AppHandle) -> Result<()> {
     history::flush(&app)
 }
 
-/// Starts afresh, keeping Expert mode, and lets the adapter go.
+/// Starts afresh, keeping Write Mode, and lets the adapter go.
 fn reset(state: &mut State) {
     if let Some(session) = state.session.take() {
         session.close();
@@ -999,7 +1029,7 @@ async fn switch_can_line(app: AppHandle, generation: u64, second: bool) -> Resul
         {
             return Err("Reopen the ECU before changing the line.".into());
         }
-        invalidate_vehicle(state, app);
+        invalidate_vehicle(state, app, InventoryChange::VehicleChanged);
         on_session(state, app, Job::Definition, |s| s.select_can_line(second))?;
         state.profile.second = second;
         let mut settings = load_settings(app);
@@ -1140,7 +1170,7 @@ async fn adapter_query(app: AppHandle, line: String) -> Result<String> {
     let query = elm::status_query(&line).ok_or("Unsupported query")?;
     work(app, move |state, app| {
         if !state.expert {
-            return Err("Expert mode needed".into());
+            return Err("Write Mode needed".into());
         }
         on_session(state, app, Job::Definition, |s| {
             s.run_on_adapter(|a| a.command(&query))
@@ -1314,13 +1344,13 @@ fn main() {
         });
 }
 
-fn invalidate_vehicle(state: &mut State, app: &AppHandle) {
+fn invalidate_vehicle(state: &mut State, app: &AppHandle, change: InventoryChange) {
     state.layout = None;
     state.recording = None;
     state.log_reading = None;
     state.fault_clears = Default::default();
     state.plugins.clear();
-    let _ = app.emit("inventory-invalidated", ());
+    let _ = app.emit("inventory-invalidated", change);
 }
 
 impl State {
@@ -1332,6 +1362,28 @@ impl State {
 #[cfg(test)]
 mod recovery_tests {
     use super::*;
+
+    #[test]
+    fn recovery_reports_the_installed_session_or_a_lost_connection() {
+        let mut state = State::default();
+        let link: Box<dyn Adapter + Send> = Box::new(Simulator::new(Database::empty()));
+        let (change, message) =
+            finish_recovery(&mut state, Ok((Session::new(link), "replacement".into())));
+        assert!(state.session.is_some());
+        assert_eq!(message, RECONNECTED);
+        assert_eq!(
+            serde_json::to_value(change).unwrap(),
+            serde_json::json!({"kind":"Reconnected","identity":"replacement"})
+        );
+
+        let (change, message) = finish_recovery(&mut state, Err("unplugged".into()));
+        assert!(state.session.is_none());
+        assert!(message.contains("unplugged"));
+        assert_eq!(
+            serde_json::to_value(change).unwrap(),
+            serde_json::json!({"kind":"Disconnected"})
+        );
+    }
 
     #[test]
     fn older_saved_can_ecus_require_a_rescan_for_live_identification() {

@@ -1,5 +1,5 @@
 //! What a plugin may do with its ECU: start sessions, send its definition's
-//! requests by name, and read raw replies. Writes need Expert mode, as
+//! requests by name, and read raw replies. Writes need Write Mode, as
 //! everywhere in diagally.
 
 use std::collections::BTreeMap;

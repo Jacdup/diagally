@@ -1,7 +1,7 @@
 <script lang="ts">
   import { operations } from "./operations";
   import { FaultScans } from "./faults";
-  import { getContext, onMount } from "svelte";
+  import { getContext, onDestroy, onMount } from "svelte";
   import { api, type ClearResult, type ObdFaults } from "./api";
   import { confirm, report } from "./notice.svelte";
   import { meanings, type CodeInfo } from "./obdCodes";
@@ -14,7 +14,7 @@
   let faults = $state.raw<ObdFaults | null>(null);
   /** Why they couldn't be read, which mustn't pass for no faults. */
   let failed = $state("");
-  let busy = $state(true);
+  let busy = $state(false);
   /** The standard codes' meanings, once loaded. */
   let meaning = $state.raw<Record<string, CodeInfo>>({});
 
@@ -24,10 +24,16 @@
   const hex = (n: number) => n.toString(16).toUpperCase().padStart(2, "0");
   const kinds = ["stored", "pending", "permanent"] as const;
 
-  async function read(refresh = false) {
+  // A recovery can replace this panel while a scan or clear is still pending.
+  let disposed = false;
+  onDestroy(() => { disposed = true; });
+
+  async function show(request: Promise<ObdFaults>) {
     busy = true;
     try {
-      faults = await scans.obd(api.obdFaults, refresh);
+      const snapshot = await request;
+      if (disposed) return;
+      faults = snapshot;
       if (faults.codes.some((c) => c.uds_status === null)) meanings().then((all) => (meaning = all), report);
       failed = "";
     } catch (error) {
@@ -38,17 +44,22 @@
     }
   }
 
+  function scan() {
+    return show(scans.scanObd(api.obdFaults));
+  }
+
   async function clear() {
     if (!faults?.targets.length || busy) return;
     const preview = faults;
     busy = true;
     try {
       if (!(await confirm([s.obd.confirmClear, preview.targets.join(", ")].join(" "), s.faults.clear))) return;
+      if (disposed) return;
       results = [];
       faults = null;
       scans.reset();
       results = await api.clearObdFaults(preview.confirmation);
-      await read();
+      if (!disposed) await scan();
     } catch (error) {
       failed = String(error);
     } finally {
@@ -56,7 +67,9 @@
     }
   }
 
-  onMount(() => { void read(); });
+  onMount(() => {
+    if (scans.cachedObd) void show(scans.cachedObd);
+  });
 </script>
 
 <section class="panel">
@@ -66,16 +79,18 @@
         {s.obd.ecu(row.ecu)} {row.protocols.map((p) => s.obd.protocols[p]).join(" / ")} {row.lamp === null ? s.obd.unavailable : row.lamp ? s.obd.lampOn : s.obd.lampOff}
       </span>
     {/each}
-    <span class="grow"></span>
-    <button onclick={() => read(true)} disabled={busy}>{s.obd.refresh}</button>
-    <button
-      class="danger"
-      onclick={() => operations.run(clear).catch(report)}
-      disabled={busy || !expert || !faults?.targets.length}
-      title={expert ? undefined : s.obd.expertToClear}
-    >
-      {s.faults.clear}
-    </button>
+    {#if faults}<span class="grow"></span>{/if}
+    <button class:primary={!faults} onclick={scan} disabled={busy}>{faults ? s.obd.refresh : s.vehicle.scan}</button>
+    {#if faults}
+      <button
+        class="danger"
+        onclick={() => operations.run(clear).catch(report)}
+        disabled={busy || !expert || !faults?.targets.length}
+        title={expert ? undefined : s.obd.expertToClear}
+      >
+        {s.faults.clear}
+      </button>
+    {/if}
   </div>
   {#if results.length}
     <h3>{s.obd.results}</h3>
@@ -167,7 +182,7 @@
     {/if}
   {:else if busy}
     <p class="muted" role="status">{s.obd.reading}</p>
-  {:else}
+  {:else if failed}
     <p class="problem">{failed}</p>
   {/if}
 </section>

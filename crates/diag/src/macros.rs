@@ -6,7 +6,7 @@
 //! and syntax, quirks included.
 //!
 //! Requests go to the adapter as written and can change ECUs; the app runs
-//! macros only in Expert mode. Reprogramming is refused, as for commands typed
+//! macros only in Write Mode. Reprogramming is refused, as for commands typed
 //! by hand.
 
 use std::collections::BTreeMap;

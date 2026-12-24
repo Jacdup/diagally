@@ -134,7 +134,9 @@
 
   <div class="field">
     <span>{s.connect.connection}</span>
-    <Segmented label={s.connect.connection} options={s.connect.modes} bind:value={mode} disabled={busy} />
+    <Segmented label={s.connect.connection} options={s.connect.modes}
+      icons={{ usb: "usb", bluetooth: "bluetooth", wifi: "wifi", ethernet: "ethernet", demo: "demo" }}
+      bind:value={mode} disabled={busy} />
   </div>
 
   {#if (mode === "usb" || mode === "bluetooth") && listed.length}
@@ -187,7 +189,9 @@
   {#if mode !== "demo" && mode !== "ethernet"}
     <div class="field">
       <span>{s.connect.canRate}</span>
-      <Segmented label={s.connect.canRate} options={s.connect.rates} bind:value={speed} disabled={busy} />
+      <Segmented label={s.connect.canRate} options={s.connect.rates}
+        icons={{ auto: "auto", fast: "fast", slow: "slow" }}
+        bind:value={speed} disabled={busy} />
     </div>
   {/if}
 

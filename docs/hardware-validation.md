@@ -8,7 +8,7 @@ On a 2021 Dacia Duster, with CAN at 500 kbit/s and 11-bit IDs, in December 2026.
 
 | Adapter | Ran | Not yet |
 |---|---|---|
-| ELM327 v1.5 clone | Steps 1 to 7: scans, long sessions on live screens, faults read and cleared. Also counted reads, and writes in Expert mode. | Step 8 |
+| ELM327 v1.5 clone | Steps 1 to 7: scans, long sessions on live screens, faults read and cleared. Also counted reads, and writes in Write Mode. | Step 8 |
 | Renolink cable, USB at 1 Mbaud: a copy of the OBDLink SX, which says "OBDLink SX r4.3.1 (STN2120 v2.0.1)" | Steps 1 to 5. The scan found 8 of the car's 9 ECUs: the ABS answered, but the cable had garbled a set-up command, so its reply was misread. | Steps 6 to 8, and a scan that finds all 9 |
 
 Not covered yet:
@@ -48,7 +48,7 @@ Keep the ignition on throughout. For long sessions, put a charger on the battery
 | 10 | Connect, and open Diagnostics before ECU Edit, so no database is open. | Compare each available service, the lamp and readiness with a generic scanner. Record missing addresses separately. Enhanced UDS replies may cover other systems. |
 | 11 | Scan in ECU Edit and open an ECU, then open Diagnostics' ECU faults tab, then go back to the ECU. | Every ECU's faults match those its Faults tab shows. Back in ECU Edit, the ECU's screens read as before. |
 
-Don't write values in Expert mode during this run.
+Don't write values in Write Mode during this run.
 
 ### Counted reads
 

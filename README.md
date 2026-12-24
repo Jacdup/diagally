@@ -1,68 +1,38 @@
 # diagally
 
-Diagnostics for Renault and Nissan vehicles through an ELM327-compatible adapter, or over Ethernet (DoIP) on newer cars, with a deliberately minimal interface.
+Desktop diagnostics for Renault, Nissan and compatible Dacia vehicles. Read fault codes, check engine self-tests and record live data.
 
-**Status:** early development. Scans and live reads have been tested on one car with an ELM327 clone and a Renolink cable. See [hardware validation](docs/hardware-validation.md) for limits.
+**[Illustrated user guide](docs/user-guide.md)** · [Build instructions](docs/build.md) · [Hardware tests](docs/hardware-validation.md)
 
-## Run
+## Get started
 
-Needs stable Rust (MSVC toolchain on Windows) and Node.js LTS.
+- **Windows app ZIP** — [Download a test build if available](docs/build.md#windows-app-zip), extract it and open `diagally.exe`.
+- **Source ZIP** — Install the [prerequisites](docs/build.md#prerequisites) and extract the ZIP. Double-click **Build and run.cmd** on Windows or run `npm start` from the extracted folder. `npm run build` builds without launching.
 
-```sh
-cd app
-npm install
-npm run tauri dev
-```
+Try **Demo → Connect → Scan** without a car. With [an adapter](docs/user-guide.md#connect-a-car), select the connection and port or address, keep the automatic settings and choose **Connect → Scan**.
 
-`npm run release` starts it the same way from an optimized build: slower to build, but faster to use.
+## Features
 
-Choose **Demo** as the connection to try diagally without an adapter or a car: a simulated vehicle answers OBD-II, and in ECU Edit as the ECUs in your `ecu.zip`.
+| Screen | What you can do |
+| --- | --- |
+| Diagnostics | Read faults and readiness, check systems and export HTML or PDF reports |
+| Dashboards | Choose [live readings](docs/pids.md) for gauges and graphs |
+| Logs | Record trips, review daily graphs by car and export CSV files |
+| ECU Edit | Inspect control units and change supported settings in **Write Mode** |
 
-## Test
+Standard OBD-II features require CAN. Vehicle-specific scans and system checks require [your own ECU database](docs/user-guide.md#check-individual-control-units).
 
-```sh
-cargo test --workspace
-```
+## Compatibility
 
-`crates/diag/tests/real_database.rs` explains the extra checks against a real `ecu.zip` and ddt4all's session logs, which aren't in the repository. [docs/hardware-validation.md](docs/hardware-validation.md) is the checklist for trying diagally on a car.
+**Adapters** — ELM327-compatible USB, Bluetooth serial or Wi-Fi. Serial presets include OBDLink, VLinker, VGate, ELS27 V5 and Derlek. Ethernet uses DoIP.
 
-## Diagnostics
+**Tested on a car** — An ELM327 v1.5 clone and a Renolink USB cable (OBDLink SX copy). The Renolink scan missed one unit. Other adapters, Bluetooth, Wi-Fi and Ethernet remain unverified.
 
-**Diagnostics** reads stored, pending and permanent emissions codes where each ECU supports them. It shows which services answered, and reads readiness independently. No ECU database is needed. Standard codes include explanations, likely causes and symptoms. Expert mode can clear conventional OBD emissions codes on the listed ECUs after confirmation. This resets self-tests. Permanent codes remain until their tests pass.
+| [Selected ISO features](docs/not-ported.md) | Standards |
+| --- | --- |
+| OBD-II over CAN | ISO 15031-5, ISO 15765-2, ISO 15765-4 |
+| UDS and live readings | ISO 14229-1, ISO 27145 |
+| K-line and KWP2000 | ISO 9141-2, ISO 14230 including ISO 14230-3 |
+| Diagnostics over IP | ISO 13400-2 |
 
-Discovery checks physical CAN addresses 7E0 through 7E7 or 18DA10F1 and 18DA18F1. Other ECUs can be missed. Where conventional fault services are unavailable, a separate read-only UDS list shows raw three-byte codes and status. These faults can include non-emissions systems. Their SAE format and permanent status are unknown.
-
-Choose **Export** in **Diagnostics** to preview a dated report with fresh fault and readiness results, the VIN, and available ECU identification. Scan the car in ECU faults or ECU Edit first to include additional ECUs and their decoded faults. Choose **Save HTML** for a standalone file or **Print / Save as PDF** and select a PDF printer.
-
-**ECU faults** shares the database, vehicle and scan with **ECU Edit**. Scan from either screen to read faults for each matched ECU. In Expert mode, **Clear faults** is available for exact matches from a live scan. Each confirmation is valid once for five minutes after reading that ECU. Choose **Read again** to renew it. Both fault tabs keep successful readings across screen changes during the connection. Choose **Read again** for current results.
-
-**System checks** checks a whole system, such as air conditioning, across the car's ECUs, naming the first step that fails. Systems are JSON files, so adding one needs no code: see [docs/systems.md](docs/systems.md).
-
-## Dashboards and Logs
-
-**Dashboards** and **Logs > Trip Stats** share the [standard readings](docs/pids.md)
-available on the connected car. Open **Add value**, search by name and choose a
-reading. Each screen remembers its own list. In Trip Stats, click a reading
-in **Now** for a live graph of the last five minutes on this screen. Start
-recording to save samples across screens. Each recorded day shows its latest
-reading. Click it for that day's graph. CSV exports retain the daily summaries.
-
-**Dashboards** shows gauges of what the engine reports over OBD-II, such as speed, engine speed, temperatures and fuel level. Add a gauge from the values the car supports, or remove one. ECU Edit, Diagnostics and Dashboards share the confirmed CAN speed. Generic OBD requires CAN. K-line and DoIP are unsupported for these OBD requests.
-
-In **Logs > Trip Stats**, choose **Start Recording** to collect readings across screens. The top bar shows when recording is active. Choose **Stop Recording** to finish. Trips are grouped by VIN and local day. Missing or conflicting VINs keep each connection separate. Use **Export CSV** for one car or **Delete** to remove a day. Demo stays in memory. Real drives are saved in `vehicle-trips.json` in the app data folder. Older estimates remain in `history.json` and are excluded from the table and CSV. Distance comes from changes in the odometer or the distance since fault codes were cleared. Average speed divides that distance by the change in engine runtime, including idle time. Short trips are limited by the car's counter resolution. Missing or reset counters leave the affected totals unavailable.
-
-## Translations
-
-diagally follows the system's language where it has a translation, and English otherwise. Adding a language is one file: see [docs/translating.md](docs/translating.md).
-
-## ECU database
-
-No ECU definitions ship with diagally. ECU Edit and system checks need them; OBD-II (Diagnostics' fault codes, Dashboards and Logs) doesn't. Choose them in ECU Edit or ECU faults: ddt4all's `ecu.zip`, or DDT2000's data (its folder, or a zip of it), whose `ecus` folder of XML files diagally reads as ddt4all converts it. To choose the folder, pick `ecus/eculist.xml` in it.
-
-## Licence
-
-GPL-3.0-or-later; see [LICENSE](LICENSE).
-
-diagally is a Rust rewrite of [ddt4all](https://github.com/cedricp/ddt4all) (GPL-3.0) and ports its protocol and database logic. Parts of ddt4all's ELM327 handling come from the [pyren](https://gitlab.com/py_ren/pyren) project, which states no licence: as of December 2026 neither of its branches has a licence file or statement, and GitLab records none for it. Its terms for that code need settling before a release. What isn't ported yet, and where diagally deliberately differs, is listed in [docs/not-ported.md](docs/not-ported.md).
-
-OBD-II code data: [obdex](https://github.com/foerbsnavi/obdex) (CC0-1.0), in `app/public/obd-codes.json`; `tools/gen_obd_codes.py` updates it.
+Early development · [GPL-3.0-or-later](LICENSE) · [Credits and release caveat](docs/build.md#credits-and-licensing)

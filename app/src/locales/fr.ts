@@ -4,6 +4,7 @@ export default {
   language: "Langue", systemLanguage: "Langue du système",
   back: "Retour", settings: "Réglages", dismiss: "Fermer", cancel: "Annuler", proceed: "Continuer",
   close: "Fermer", disconnect: "Déconnecter", connectedTo: (name) => "Connecté à " + name,
+  disconnected: "Aucun adaptateur connecté",
   screens: { label: "Écrans", ecu: "Calculateurs", diagnostics: "Diagnostic", dashboards: "Tableaux de bord", logs: "Journal" },
   connect: {
     title: "Connecter un adaptateur", hint: "Branchez l’adaptateur et mettez le contact.",
@@ -28,5 +29,8 @@ export default {
   logs: { trips: "Trajets", now: "Maintenant", start: "Démarrer l’enregistrement", stop: "Arrêter l’enregistrement",
     date: "Date", distance: "Distance", runtime: "Durée moteur", average: "Vitesse moyenne", export: "Exporter en CSV",
     remove: "Supprimer", none: "Aucun trajet enregistré.", min: "Minimum", max: "Maximum", last: "Dernière valeur" },
-  settingsPanel: { units: "Unités", metric: "Métriques", imperial: "Impériales", expert: "Mode expert", turnOn: "Activer" },
+  settingsPanel: {
+    theme: "Thème", themes: { system: "Système", light: "Clair", dark: "Sombre" },
+    units: "Unités", metric: "Métriques", imperial: "Impériales", expert: "Mode écriture", turnOn: "Activer",
+  },
 } satisfies Strings;

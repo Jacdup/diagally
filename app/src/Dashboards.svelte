@@ -142,7 +142,9 @@
     <div class="toolbar">
       <h2>{s.screens.dashboards}</h2>
       <span class="grow"></span>
-      <Segmented label={s.dashboards.style} options={s.dashboards.styles} bind:value={style} />
+      <Segmented label={s.dashboards.style} options={s.dashboards.styles}
+        icons={{ instruments: "dashboards", digital: "digital" }}
+        bind:value={style} />
     </div>
   {/if}
   {#if failed}

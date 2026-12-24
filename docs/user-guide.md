@@ -1,0 +1,71 @@
+# Using diagally
+
+[Get the app](build.md) · [Connect](#connect-a-car) · [Scan](#read-faults-and-save-a-report) · [Record](#watch-and-record-readings) · [Troubleshooting](#troubleshooting)
+
+## Try it without a car
+
+1. Select **Demo → Connect**. The light at the top right turns green.
+2. In **Diagnostics → OBD faults**, choose **Scan**. Select a code to read its explanation when available.
+3. Open **Dashboards** to see simulated readings. Choose **Disconnect** to switch to a real car.
+
+![Demo selected on the connection screen, with the Connect button below](images/connect.png)
+
+In **Settings**, choose a theme and metric or imperial units. Change the language in the top bar before connecting or in **Settings** while connected.
+
+## Connect a car
+
+Park the car, plug the adapter into the diagnostic socket and switch on the ignition. Close other apps using the adapter.
+
+| Connection | What to do |
+| --- | --- |
+| **USB** | Plug the cable into your computer and choose its port. |
+| **Bluetooth** | Pair the adapter in your computer’s settings, then select the port it creates. |
+| **Wi-Fi** | Join the adapter’s network. Enter its address and port, for example `192.168.0.10:35000`. |
+| **Ethernet** | Select the car or enter its gateway address. Use [control unit scans](#check-individual-control-units). |
+
+Leave **CAN speed** and **Connection settings → Adapter preset** on **Automatic** where shown. Choose **Connect**. Red means disconnected. Green means the adapter is connected, even if the car has yet to reply.
+
+## Read faults and save a report
+
+1. Select **Diagnostics → OBD faults → Scan**. Connecting alone leaves the scan idle.
+2. Open **Readiness**. **Not ready** means a self-test is incomplete. Results stay available across screens. Choose **Read again** to refresh.
+3. Choose **Export** for a fresh report, then **Save HTML** or **Print / Save as PDF**. Check for the vehicle identification number (VIN) before sharing.
+
+> [!WARNING]
+> Leave **Settings → Write Mode** off for normal checks. Changing a setting in the car can disable a vehicle function. Save a report before clearing faults. Clearing emissions codes resets self-tests. Permanent codes remain until the car passes its tests.
+
+## Watch and record readings
+
+![Example gauges showing speed, engine speed, coolant temperature, fuel, intake air and battery voltage](images/dashboard.png)
+
+- **Dashboards** — Choose **Add value**, search for a reading and select it. Switch between **Instruments** and **Digital**.
+- **Logs** — Choose readings separately here. Select a value in **Now** for a live graph.
+- **Start Recording** continues across screens. Choose **Stop Recording** before disconnecting.
+- Expand a VIN or connection to see recorded days. Select a reading for its graph or **Export CSV** for all days for that car. Demo trips disappear when you close the app.
+
+<details>
+<summary>How trip totals work</summary>
+
+Without a reliable VIN, each connection stays separate. Distance uses the odometer or the distance counter since the last fault clear. Average speed includes idle time. Short trips may be rounded. A dash means a value is unavailable.
+
+</details>
+
+## Check individual control units
+
+A control unit (ECU) manages part of the car, such as the engine. You supply the file that describes your car’s units.
+
+1. Open **ECU Edit → Vehicle Config → Choose…**. Select your `ecu.zip`, a DDT2000 ZIP or `ecus/eculist.xml` in a DDT2000 folder.
+2. Choose your vehicle and select **Scan**. Open an identified unit for **Live**, **Faults** or **Info**.
+3. In **Diagnostics**, open **ECU faults** to check matched units. For **System checks**, select a system and choose **Start check**. Scan units before exporting to include them in a report.
+
+## Troubleshooting
+
+| Problem | Try this |
+| --- | --- |
+| No port appears | Reconnect the cable or pair Bluetooth again. Choose **Look again**. Bluetooth must provide a serial port. |
+| Connected but no readings | Check the ignition and adapter selection. Standard fault scans, gauges and trip recording need a CAN connection. |
+| Missing control unit | Check the vehicle and database, then **Scan again**. Some units may not respond. |
+| No dashboard values | If a manufacturer list appears, choose the correct make and select **Load gauges**. |
+| Cannot clear an individual unit’s faults | Check for an exact match from a live scan. Choose **Read again** if the five-minute confirmation window expired. |
+
+[Back to the overview](../README.md)

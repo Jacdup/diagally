@@ -38,7 +38,7 @@ const CLEAR_DELAY: Duration = Duration::from_millis(500);
 /// Requests that reprogram an ECU, which commands typed by the user may not start:
 /// the programming sessions (UDS 10 02, KWP2000 10 85), and the data transfers
 /// (34 to 37).
-/// Sessions and services diagally never sends, even in Expert mode: it doesn't
+/// Sessions and services diagally never sends, even in Write Mode: it doesn't
 /// reprogram ECUs.
 // 82 is the UDS programming session with positive response suppressed.
 pub(crate) const PROGRAMMING_SESSIONS: [u8; 3] = [0x02, 0x82, 0x85];
@@ -300,7 +300,7 @@ pub enum Error {
     Adapter(elm::Error),
     /// The ECU refused the request.
     Refused(NegativeResponse),
-    /// A request for this service could change the ECU; it needs Expert mode.
+    /// A request for this service could change the ECU; it needs Write Mode.
     Blocked(u8),
     /// The ECU file has nothing for this, e.g. no fault-reading request.
     Missing(String),
@@ -318,7 +318,7 @@ impl fmt::Display for Error {
         match self {
             Self::Adapter(e) => e.fmt(f),
             Self::Refused(negative) => write!(f, "the ECU refused: {negative}"),
-            Self::Blocked(_) => f.write_str("Expert mode needed"),
+            Self::Blocked(_) => f.write_str("Write Mode needed"),
             Self::Missing(what) => write!(f, "the ECU file has no {what}"),
             Self::Encode(e) => e.fmt(f),
             Self::Undecodable => f.write_str("the fault list couldn't be read"),
@@ -653,7 +653,7 @@ impl<A: Adapter> Session<A> {
     /// For each ECU in `found` that wasn't identified exactly, tests the database's
     /// definitions for its address and bus, and keeps the one whose reads it
     /// answers best. Tries the likeliest first and stops at one it answers in
-    /// full. Sends only reads, even in Expert mode. `progress` gets the stage, what
+    /// full. Sends only reads, even in Write Mode. `progress` gets the stage, what
     /// is done of it and its total. Setting `cancel` stops with
     /// [`Error::Cancelled`]: the ECUs searched in full keep their match.
     pub fn find_closest<R: Read + Seek>(
@@ -1011,7 +1011,7 @@ impl<A: Adapter> Session<A> {
     }
 
     /// Sends a request typed by the user to the open ECU, and gives its reply. As
-    /// on screens, only reads go out without Expert mode, and a negative reply is
+    /// on screens, only reads go out without Write Mode, and a negative reply is
     /// an error. A session start (10 xx) becomes the ECU's session, for screens
     /// too; anything else is sent in that session. Programming sessions and data
     /// transfers are refused: diagally doesn't reprogram ECUs.
@@ -1303,8 +1303,8 @@ impl<A: Adapter> Session<A> {
         allowed(request, self.expert)
     }
 
-    /// Sends a request, refusing services that can change the ECU outside Expert
-    /// mode, and turning a negative reply into an error. An ECU that doesn't answer
+    /// Sends a request, refusing services that can change the ECU outside Write Mode,
+    /// and turning a negative reply into an error. An ECU that doesn't answer
     /// may have lost its session with the ignition: the next request starts it again.
     fn send(&mut self, request: &[u8]) -> Result<Vec<u8>, Error> {
         self.check_request(request)?;
@@ -1422,8 +1422,7 @@ pub fn connect<A: Adapter + ?Sized>(adapter: &mut A, obd: &Obd) -> Result<(), Er
     Ok(())
 }
 
-/// Whether `request` may be sent: services that can change an ECU need Expert
-/// mode.
+/// Whether `request` may be sent: services that can change an ECU need Write Mode.
 pub fn allowed(request: &[u8], expert: bool) -> Result<(), Error> {
     let service = *request
         .first()

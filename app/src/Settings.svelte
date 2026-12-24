@@ -1,5 +1,6 @@
 <script lang="ts">
   import { delays } from "./presentation";
+  import { theme } from "./theme";
   import { screenDelay } from "./screenDelay";
   import { api } from "./api";
   import Dialog from "./Dialog.svelte";
@@ -44,10 +45,20 @@
     </span>
   </label>
   <div class="field">
+    <span>{s.settingsPanel.theme}</span>
+    <Segmented
+      label={s.settingsPanel.theme}
+      options={s.settingsPanel.themes}
+      icons={{ system: "monitor", light: "sun", dark: "moon" }}
+      bind:value={$theme}
+    />
+  </div>
+  <div class="field">
     <span>{s.settingsPanel.units}</span>
     <Segmented
       label={s.settingsPanel.units}
       options={{ metric: s.settingsPanel.metric, imperial: s.settingsPanel.imperial }}
+      icons={{ metric: "ruler", imperial: "ruler" }}
       bind:value={units}
     />
   </div>

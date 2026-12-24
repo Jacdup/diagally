@@ -12,13 +12,59 @@ test("shares an OBD scan across visits until refresh or disconnect", async () =>
   const scans = new FaultScans();
   let calls = 0;
   const read = async () => ({ confirmation: String(++calls), codes: [], targets: [], services: [], readiness: [], kwp_codes: [] });
-  const first = scans.obd(read);
-  assert.equal(scans.obd(read), first);
+  const first = scans.scanObd(read);
+  assert.equal(scans.cachedObd, first);
   assert.equal((await first).confirmation, "1");
-  assert.equal((await scans.obd(read)).confirmation, "1");
-  assert.equal((await scans.obd(read, true)).confirmation, "2");
+  assert.equal((await scans.cachedObd)?.confirmation, "1");
+  assert.equal((await scans.scanObd(read)).confirmation, "2");
   scans.reset();
-  assert.equal((await scans.obd(read)).confirmation, "3");
+  assert.equal(scans.cachedObd, undefined);
+  assert.equal(calls, 2);
+});
+
+test("new connections and failed scans stay idle until the user scans", async () => {
+  const scans = new FaultScans();
+  assert.equal(scans.cachedObd, undefined);
+  await assert.rejects(scans.scanObd(async () => { throw Error("offline"); }));
+  assert.equal(scans.cachedObd, undefined);
+});
+
+test("Readiness reuses pending and completed scans across visits until reset", async () => {
+  const scans = new FaultScans();
+  const rows = [{ ecu: "01", protocols: [], lamp: false, monitors: [{ name: "misfire", ready: false }] }];
+  const pending = scans.scanReadiness(async () => rows);
+  assert.equal(scans.cachedReadiness, pending);
+  await pending;
+  assert.deepEqual(await scans.cachedReadiness, rows);
+  assert.equal(scans.cachedObd, undefined);
+  scans.reset();
+  assert.equal(scans.cachedReadiness, undefined);
+});
+
+test("OBD scans supply readiness and a direct refresh replaces only those results", async () => {
+  const scans = new FaultScans();
+  const readiness = [{ ecu: "01", protocols: [], lamp: true, monitors: [{ name: "misfire", ready: false }] }];
+  const report = await scans.scanObd(async () => ({
+    readiness, confirmation: "example", codes: [], targets: [], services: [], kwp_codes: [],
+  }));
+  assert.deepEqual(await scans.cachedReadiness, readiness);
+  const updated = [{ ...readiness[0], monitors: [{ name: "misfire", ready: true }] }];
+  await scans.scanReadiness(async () => updated);
+  assert.deepEqual(await scans.cachedReadiness, updated);
+  assert.equal(await scans.cachedObd, report);
+  scans.reset({} as import("./api").Card);
+  assert.equal(scans.cachedReadiness, undefined);
+});
+
+test("a failed readiness read can be retried and a late failure cannot erase a newer scan", async () => {
+  const scans = new FaultScans();
+  const fail = async () => { throw Error("offline"); };
+  await assert.rejects(scans.scanReadiness(fail));
+  assert.equal(scans.cachedReadiness, undefined);
+  const old = scans.scanReadiness(fail);
+  const next = scans.scanReadiness(async () => []);
+  await assert.rejects(old);
+  assert.equal(scans.cachedReadiness, next);
 });
 
 test("retries failed ECUs but keeps successful empty reads only for the same inventory", async () => {

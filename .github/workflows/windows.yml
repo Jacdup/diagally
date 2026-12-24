@@ -1,0 +1,29 @@
+name: Build Windows app
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm run build
+      - name: Prepare the portable app
+        run: |
+          New-Item -ItemType Directory -Path portable
+          Copy-Item -LiteralPath target/release/diagally.exe, LICENSE -Destination portable
+      - uses: actions/upload-artifact@v7
+        with:
+          name: diagally-windows-x64
+          path: portable/
+          if-no-files-found: error
