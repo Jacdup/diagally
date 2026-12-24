@@ -44,8 +44,9 @@ Choose **Export** in **Diagnostics** to preview a dated report with fresh fault 
 available on the connected car. Open **Add value**, search by name and choose a
 reading. Each screen remembers its own list. In Trip Stats, click a reading
 in **Now** for a live graph of the last five minutes on this screen. Start
-recording to save samples across screens. Each recorded day shows its latest
-reading. Click it for that day's graph. CSV exports retain the daily summaries.
+recording to save samples across screens. Expand a connection or VIN to see
+recorded days. Click a day's latest reading for its graph. CSV exports include
+all days for that car, even when collapsed.
 
 **Dashboards** shows gauges of what the engine reports over OBD-II, such as speed, engine speed, temperatures and fuel level. Add a gauge from the values the car supports, or remove one. ECU Edit, Diagnostics and Dashboards share the confirmed CAN speed. Generic OBD requires CAN. K-line and DoIP are unsupported for these OBD requests.
 
