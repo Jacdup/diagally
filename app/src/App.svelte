@@ -138,7 +138,14 @@
   });
 
   onMount(() => {
-    const listener = api.onInventoryInvalidated(() => {
+    const listener = api.onInventoryInvalidated((change) => {
+      if (change.kind === "Disconnected") {
+        trip = undefined;
+        adapter = "";
+        database = "";
+      } else if (change.kind === "Reconnected" && connected) {
+        adapter = change.identity;
+      }
       ecu = null;
       scans.reset();
       inventory++;
