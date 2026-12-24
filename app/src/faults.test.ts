@@ -12,13 +12,21 @@ test("shares an OBD scan across visits until refresh or disconnect", async () =>
   const scans = new FaultScans();
   let calls = 0;
   const read = async () => ({ confirmation: String(++calls), codes: [], targets: [], services: [], readiness: [], kwp_codes: [] });
-  const first = scans.obd(read);
-  assert.equal(scans.obd(read), first);
+  const first = scans.scanObd(read);
+  assert.equal(scans.cachedObd, first);
   assert.equal((await first).confirmation, "1");
-  assert.equal((await scans.obd(read)).confirmation, "1");
-  assert.equal((await scans.obd(read, true)).confirmation, "2");
+  assert.equal((await scans.cachedObd)?.confirmation, "1");
+  assert.equal((await scans.scanObd(read)).confirmation, "2");
   scans.reset();
-  assert.equal((await scans.obd(read)).confirmation, "3");
+  assert.equal(scans.cachedObd, undefined);
+  assert.equal(calls, 2);
+});
+
+test("new connections and failed scans stay idle until the user scans", async () => {
+  const scans = new FaultScans();
+  assert.equal(scans.cachedObd, undefined);
+  await assert.rejects(scans.scanObd(async () => { throw Error("offline"); }));
+  assert.equal(scans.cachedObd, undefined);
 });
 
 test("retries failed ECUs but keeps successful empty reads only for the same inventory", async () => {

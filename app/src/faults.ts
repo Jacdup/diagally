@@ -17,8 +17,12 @@ export class FaultScans {
     else this.readings = new WeakMap();
   }
 
-  obd(read: () => Promise<ObdFaults>, refresh = false) {
-    if (!refresh && this.report) return this.report;
+  /** Opening the tab can reuse a scan, but must never initiate one. */
+  get cachedObd() {
+    return this.report;
+  }
+
+  scanObd(read: () => Promise<ObdFaults>) {
     const request = read();
     this.report = request;
     request.catch(() => {

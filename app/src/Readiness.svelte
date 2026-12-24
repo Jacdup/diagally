@@ -1,12 +1,11 @@
 <script lang="ts">
-  import { onMount } from "svelte";
   import { api, type Readiness } from "./api";
   import { s } from "./strings";
 
   let faults = $state.raw<Readiness[] | null>(null);
   /** Why it couldn't be read, which mustn't pass for no self-tests. */
   let failed = $state("");
-  let busy = $state(true);
+  let busy = $state(false);
 
   async function read() {
     busy = true;
@@ -20,14 +19,12 @@
       busy = false;
     }
   }
-
-  onMount(read);
 </script>
 
 <section class="panel">
   <div class="toolbar">
-    <span class="grow"></span>
-    <button onclick={read} disabled={busy}>{s.obd.refresh}</button>
+    {#if faults}<span class="grow"></span>{/if}
+    <button class:primary={!faults} onclick={read} disabled={busy}>{faults ? s.obd.refresh : s.vehicle.scan}</button>
   </div>
   {#if faults}
     {#each faults as row (row.ecu)}
@@ -47,7 +44,7 @@
     {/each}
   {:else if busy}
     <p class="muted" role="status">{s.obd.reading}</p>
-  {:else}
+  {:else if failed}
     <p class="problem">{failed}</p>
   {/if}
 </section>
