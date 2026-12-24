@@ -79,6 +79,7 @@ const fn ecu(request_id: &'static str, response_id: &'static str) -> Ecu {
 // ecus or profiles, which also drive identification, diagnostics and clears.
 const FUNCTIONAL_ENGINE: Ecu = ecu("7DF", "7E8");
 
+mod baleno;
 mod catalog;
 mod field;
 pub use field::{Pid, find, signal};
@@ -107,7 +108,7 @@ pub(crate) struct Link {
     ecus: Vec<Ecu>,
     source: Ecu,
     functional: bool,
-    dashboard_manufacturer: Option<Manufacturer>,
+    dashboard: Option<Dashboard>,
     profiles: BTreeMap<&'static str, Capabilities>,
     pub supported: Vec<u8>,
     fields: BTreeMap<u8, Vec<u16>>,
@@ -307,7 +308,7 @@ fn discover_pass<A: Adapter + ?Sized>(
             rate,
             ecus,
             functional,
-            dashboard_manufacturer: None,
+            dashboard: None,
             fields: BTreeMap::new(),
             source: source_ecu,
             profiles,
@@ -555,11 +556,19 @@ const SUZUKI_EXTRA_SIGNALS: [(Pid, usize); 4] = [
 #[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize, Serialize)]
 pub enum Manufacturer {
     Suzuki,
+    SuzukiBaleno,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Dashboard {
+    Swift,
+    Baleno(baleno::Layout),
 }
 
 /// The unit is saved alongside each daily reading for offline history.
 pub fn unit(id: u16) -> &'static str {
     signal(id)
+        .or_else(|| baleno::extra(id))
         .or_else(|| {
             SUZUKI_EXTRA_SIGNALS
                 .iter()
@@ -569,57 +578,35 @@ pub fn unit(id: u16) -> &'static str {
         .map_or("", |p| p.unit)
 }
 
-impl Manufacturer {
-    fn request(self) -> &'static [u8] {
-        match self {
-            Self::Suzuki => &SUZUKI_BLOCK,
-        }
-    }
+fn swift_ids() -> Vec<u8> {
+    let mut ids: Vec<_> = SUZUKI_STANDARD_SIGNALS
+        .iter()
+        .map(|&(id, _)| id)
+        .chain(SUZUKI_EXTRA_SIGNALS.iter().map(|(pid, _)| pid.id as u8))
+        .collect();
+    ids.sort_unstable();
+    ids
+}
 
-    fn values(self, reply: &[u8]) -> Result<BTreeMap<u8, f64>, elm::Error> {
-        match self {
-            Self::Suzuki => suzuki_values(reply),
-        }
-    }
-
-    fn dashboard_ids(self) -> Vec<u8> {
-        match self {
-            Self::Suzuki => {
-                let mut ids: Vec<_> = SUZUKI_STANDARD_SIGNALS
-                    .iter()
-                    .map(|&(id, _)| id)
-                    .chain(SUZUKI_EXTRA_SIGNALS.iter().map(|(pid, _)| pid.id as u8))
-                    .collect();
-                ids.sort_unstable();
-                ids
-            }
-        }
-    }
-
-    fn recognizes(self, reply: &[u8], values: &BTreeMap<u8, f64>) -> bool {
-        match self {
-            Self::Suzuki => {
-                // Match unused regions of the verified 146-byte layout, as
-                // well as decoded sensor values. Length and echo alone can
-                // match a different manufacturer's packet.
-                [2..17, 30..36, 52..60, 104..115]
-                    .into_iter()
-                    .all(|range| reply[range].iter().all(|&byte| byte == 0xff))
-                    && [
-                        (0x05, -40.0..=150.0),
-                        (0x0F, -40.0..=150.0),
-                        (0x33, 35.0..=115.0),
-                    ]
-                    .into_iter()
-                    .all(|(id, range)| values.get(&id).is_some_and(|value| range.contains(value)))
-            }
-        }
-    }
+fn recognizes_swift(reply: &[u8], values: &BTreeMap<u8, f64>) -> bool {
+    // Match unused regions of the verified 146-byte layout, as
+    // well as decoded sensor values. Length and echo alone can
+    // match a different manufacturer's packet.
+    [2..17, 30..36, 52..60, 104..115]
+        .into_iter()
+        .all(|range| reply[range].iter().all(|&byte| byte == 0xff))
+        && [
+            (0x05, -40.0..=150.0),
+            (0x0F, -40.0..=150.0),
+            (0x33, 35.0..=115.0),
+        ]
+        .into_iter()
+        .all(|(id, range)| values.get(&id).is_some_and(|value| range.contains(value)))
 }
 
 impl Link {
     pub(crate) fn dashboard_manufacturers(&self) -> &'static [Manufacturer] {
-        if self.dashboard_manufacturer.is_none()
+        if self.dashboard.is_none()
             && self.rate == CanBitRate::Kbps500
             && !self.supported.iter().any(|&id| is_dashboard_pid(id))
             && self
@@ -627,7 +614,7 @@ impl Link {
                 .get(ELEVEN_BIT[0].request_id)
                 .is_some_and(|p| p.supports(KWP_FAULTS[0]))
         {
-            &[Manufacturer::Suzuki]
+            &[Manufacturer::Suzuki, Manufacturer::SuzukiBaleno]
         } else {
             &[]
         }
@@ -638,48 +625,52 @@ impl Link {
         adapter: &mut A,
         manufacturer: Option<Manufacturer>,
     ) -> Result<Vec<u8>, elm::Error> {
-        if let Some(manufacturer) = manufacturer {
-            if !self.dashboard_manufacturers().contains(&manufacturer) {
-                return Err(elm::Error::UnsupportedService);
-            }
-            self.detect_dashboard(adapter, manufacturer, true)?;
-        } else {
-            for &candidate in self.dashboard_manufacturers() {
-                self.detect_dashboard(adapter, candidate, false)?;
-                if self.dashboard_manufacturer.is_some() {
-                    break;
-                }
-            }
+        let choices = self.dashboard_manufacturers();
+        if manufacturer.is_some_and(|m| !choices.contains(&m)) {
+            return Err(elm::Error::UnsupportedService);
+        }
+        if !choices.is_empty() {
+            self.detect_dashboard(adapter, manufacturer)?;
         }
         Ok(self
             .supported
             .iter()
             .copied()
-            .filter(|&id| self.dashboard_manufacturer.is_some() || find(id).is_some())
+            .filter(|&id| self.dashboard.is_some() || find(id).is_some())
             .collect())
     }
 
     fn detect_dashboard<A: Adapter + ?Sized>(
         &mut self,
         adapter: &mut A,
-        manufacturer: Manufacturer,
-        selected: bool,
+        selection: Option<Manufacturer>,
     ) -> Result<(), elm::Error> {
         let engine = ELEVEN_BIT[0];
         reach(adapter, self.rate, engine)?;
-        let result = query(adapter, manufacturer.request()).and_then(|reply| {
-            let values = manufacturer.values(&reply)?;
-            Ok((reply, values))
-        });
-        match result {
-            Ok((reply, values)) if selected || manufacturer.recognizes(&reply, &values) => {
-                self.dashboard_manufacturer = Some(manufacturer);
-                self.source = engine;
-                self.supported = manufacturer.dashboard_ids();
-            }
-            Err(error) if selected || error.requires_reconnect() => return Err(error),
-            _ => {}
+        let reply = match query(adapter, &SUZUKI_BLOCK) {
+            Ok(reply) => reply,
+            Err(error) if error.requires_reconnect() => return Err(error),
+            Err(_) if selection == Some(Manufacturer::SuzukiBaleno) => Vec::new(),
+            Err(error) if selection.is_some() => return Err(error),
+            Err(_) => return Ok(()),
+        };
+        if selection != Some(Manufacturer::SuzukiBaleno)
+            && let Ok(values) = suzuki_values(&reply)
+            && (selection.is_some() || recognizes_swift(&reply, &values))
+        {
+            self.dashboard = Some(Dashboard::Swift);
+            self.supported = swift_ids();
+        } else if selection != Some(Manufacturer::Suzuki)
+            && let Some(layout) = baleno::Layout::discover(adapter, &reply, selection.is_some())?
+        {
+            self.supported = layout.ids();
+            self.dashboard = Some(Dashboard::Baleno(layout));
+        } else if selection.is_some() {
+            return Err(elm::Error::Invalid("Unrecognized live data layout".into()));
+        } else {
+            return Ok(());
         }
+        self.source = engine;
         Ok(())
     }
 }
@@ -826,7 +817,10 @@ impl Link {
         adapter: &mut A,
         ids: &[u8],
     ) -> Result<Vec<Pid>, elm::Error> {
-        if self.dashboard_manufacturer.is_some() {
+        if let Some(Dashboard::Baleno(layout)) = &self.dashboard {
+            return Ok(ids.iter().filter_map(|&id| layout.gauge(id)).collect());
+        }
+        if self.dashboard.is_some() {
             return Ok(ids
                 .iter()
                 .filter_map(|&id| {
@@ -890,9 +884,12 @@ pub(crate) fn read<A: Adapter + ?Sized>(
     if link.supported.is_empty() {
         return Err(elm::Error::UnsupportedService);
     }
-    if let Some(manufacturer) = link.dashboard_manufacturer {
+    if let Some(dashboard) = &link.dashboard {
         reach(adapter, link.rate, link.source)?;
-        let values = manufacturer.values(&query(adapter, manufacturer.request())?)?;
+        if let Dashboard::Baleno(layout) = dashboard {
+            return layout.read(adapter, pids);
+        }
+        let values = suzuki_values(&query(adapter, &SUZUKI_BLOCK)?)?;
         return Ok(values
             .into_iter()
             .map(|(id, v)| (u16::from(id), v))
@@ -1538,7 +1535,7 @@ mod tests {
         Link {
             rate: ENGINE.0,
             functional: false,
-            dashboard_manufacturer: None,
+            dashboard: None,
             fields: BTreeMap::new(),
             source: ELEVEN_BIT[0],
             ecus: ELEVEN_BIT.to_vec(),
@@ -1892,6 +1889,93 @@ mod tests {
         assert!(session.obd_read(&[13]).unwrap().1.is_none());
     }
 
+    fn baleno_block() -> Vec<u8> {
+        let mut block = vec![0xff; 210];
+        block[..2].copy_from_slice(&[0x61, 0]);
+        block[2..6].copy_from_slice(&[0, 1, 2, 0]);
+        block[37..39].copy_from_slice(&6000u16.to_be_bytes());
+        block[42..47].copy_from_slice(&[30, 40, 119, 70, 96]);
+        block[99..101].copy_from_slice(&13000u16.to_be_bytes());
+        block
+    }
+
+    #[test]
+    fn baleno_uses_the_long_block_when_smaller_groups_are_unsupported() {
+        let reply = hex::upper(&baleno_block()).leak();
+        let mut car = Car::on(
+            ENGINE,
+            &[
+                ("0100", "7F0111"),
+                ("22F400", "7F2211"),
+                ("1800FF00", "5800"),
+                ("2100", reply),
+                ("2101", "7F2131"),
+            ],
+        );
+        let mut link = connect(&mut car, None).unwrap();
+        let ids = link.dashboard_ids(&mut car, None).unwrap();
+        assert!(ids.contains(&12) && ids.contains(&13) && !ids.contains(&0x2f));
+        car.log.clear();
+        assert_eq!(
+            read(&mut car, &mut link, &[5, 12, 13, 66]).unwrap(),
+            BTreeMap::from([(5, 79.), (12, 1500.), (13, 30.), (66, 13.)])
+        );
+        assert_eq!(car.log, ["can 7E0 Some(Kbps500)", "2100"]);
+        let wrong = hex::upper(&suzuki_dashboard_block()).leak();
+        car = car.with("7E0", &[("2100", wrong)]);
+        assert!(read(&mut car, &mut link, &[12]).is_err());
+    }
+
+    #[test]
+    fn baleno_groups_poll_once_each_and_tolerate_an_optional_dropout() {
+        let mut small = vec![0; 30];
+        small[..2].copy_from_slice(&[0x61, 1]);
+        small[10..15].copy_from_slice(&[96, 120, 0x05, 0xdc, 50]);
+        small[28..30].copy_from_slice(&13750u16.to_be_bytes());
+        let block: &'static str = hex::upper(&small).leak();
+        let mut car = Car::on(
+            ENGINE,
+            &[
+                ("1800FF00", "5800"),
+                ("2101", block),
+                ("2103", "6103000080904080"),
+                ("2105", "610500000FA01388"),
+                ("2182", "618269006A00"),
+                ("2185", "61850480"),
+                ("2104", "610300"),
+            ],
+        );
+        let mut link = connect(&mut car, None).unwrap();
+        let ids = link
+            .dashboard_ids(&mut car, Some(Manufacturer::SuzukiBaleno))
+            .unwrap();
+        assert!(ids.contains(&0x06) && !ids.contains(&0x15));
+        let gauges = link.signals(&mut car, &ids).unwrap();
+        assert_eq!(gauges.len(), ids.len());
+        car.log.clear();
+        let values = read(&mut car, &mut link, &[12, 13, 66, 0x3c, 0xf2, 0xa4]).unwrap();
+        assert_eq!(
+            values,
+            BTreeMap::from([
+                (12, 1500.),
+                (13, 50.),
+                (66, 13.75),
+                (0x3c, 360.),
+                (0xf2, 65.),
+                (0xa4, 4.)
+            ])
+        );
+        assert_eq!(
+            car.log,
+            ["can 7E0 Some(Kbps500)", "2101", "2105", "2182", "2185"]
+        );
+        car = car.with("7E0", &[("2101", block), ("2105", "610500")]);
+        assert_eq!(
+            read(&mut car, &mut link, &[13, 0x3c]).unwrap(),
+            BTreeMap::from([(13, 50.)])
+        );
+    }
+
     fn suzuki_dashboard_block() -> [u8; 146] {
         let mut block = [0xff; 146];
         block[..2].copy_from_slice(&[0x61, 0]);
@@ -1907,10 +1991,7 @@ mod tests {
         let car = Car::on(ENGINE, &[("1800FF00", "5800"), ("2100", reply)]);
         let mut session = crate::session::Session::new(car);
         session.obd_faults().unwrap();
-        assert_eq!(
-            session.obd_pids().unwrap(),
-            Manufacturer::Suzuki.dashboard_ids()
-        );
+        assert_eq!(session.obd_pids().unwrap(), swift_ids());
         assert!(session.dashboard_manufacturers().is_empty());
         assert_eq!(
             session.obd_read(&[12, 13, 66]).unwrap().0,
@@ -1949,12 +2030,15 @@ mod tests {
         let mut session = crate::session::Session::new(car());
         let generation = session.generation();
         assert!(session.obd_pids().unwrap().is_empty());
-        assert_eq!(session.dashboard_manufacturers(), [Manufacturer::Suzuki]);
+        assert_eq!(
+            session.dashboard_manufacturers(),
+            [Manufacturer::Suzuki, Manufacturer::SuzukiBaleno]
+        );
         assert_eq!(
             session
                 .select_dashboard_manufacturer(generation, Manufacturer::Suzuki)
                 .unwrap(),
-            Manufacturer::Suzuki.dashboard_ids()
+            swift_ids()
         );
         session.replace_adapter(car()).unwrap();
         assert!(session.obd_pids().unwrap().is_empty());

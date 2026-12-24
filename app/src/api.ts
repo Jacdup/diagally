@@ -181,7 +181,7 @@ export type PluginView = {
 export type MacroOutput = { clear: boolean; text: string };
 
 /** An OBD value a gauge can show, in metric units: `min` to `max` is the gauge's range. */
-export type Manufacturer = "Suzuki";
+export type Manufacturer = "Suzuki" | "SuzukiBaleno";
 export type ManufacturerSelection = { manufacturer: Manufacturer; generation: number };
 
 export type ObdPid = { id: number; unit: string; min: number; max: number };

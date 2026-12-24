@@ -233,18 +233,31 @@ number of two-byte codes and their status bytes. The app shows these raw values
 per ECU and never uses them to authorize a clear.
 
 If OBD and UDS offer no dashboard values, Dashboards tries the 21 00 engine
-block on a 500 kbit/s KWP engine at 7E0. It recognizes the 146-byte Suzuki
-layout tested on the 2024 Swift using the reply length, unused byte ranges and
-sensor values. When the signature is inconclusive, the driver can select a
-manufacturer. An explicit Suzuki selection still checks the echo, length, RPM
-and voltage before accepting the block. Both routes apply to the current
-connection only.
+block on a 500 kbit/s KWP engine at 7E0. It distinguishes a 146-byte Suzuki Swift layout and
+a 210-byte Baleno layout by length, unused regions and plausible sensor values.
+Manual selection still checks the reply echo, length, RPM and voltage.
+A profile lasts only for the current connection.
 
 The Swift's RPM and voltage were checked on the car. Other fields share
 offsets and scales with the [Jimny ECM data block](https://www.bigjimny.com/mediawiki/index.php/ECU_diagnostic_CAN_addresses#ECM_data_block_(21_00)_layout).
 All-FF fields are unavailable for that sample. The dashboard still offers every
-mapped gauge. Other Suzuki layouts need separate
-verification before they can supply gauges.
+mapped Swift gauge.
+
+The Baleno support is experimental. The longer block supplies provisional
+RPM, road speed, coolant and intake temperatures, manifold and atmospheric
+pressure, and voltage. Its fuel level and other unknown fields are omitted.
+These offsets still need live comparison with independent readings.
+
+The Baleno profile also probes 21 01, 03, 04, 05, 06, 51, 82 and 85 on
+7E0. Manual selection can use 21 01 alone when 21 00 is unavailable.
+A group is polled once per sample only when a chosen field needs it.
+The fault lamp and timers in 21 06 are dashboard readings only. They
+never authorize a clear or populate a diagnostic readiness report.
+These groups need confirmation on a car. Field references include
+[OBDium 2.0](https://github.com/provrb/obdium/tree/v2.0.0) and
+[OBDb's Suzuki Baleno definitions](https://github.com/OBDb/Suzuki-Baleno/blob/main/signalsets/v3/default.json)
+(CC BY-SA 4.0), adapted to diagally's gauge IDs and units.
+
 Generic OBD over K-line, J1850 and DoIP is unsupported.
 
 ## Trip stats

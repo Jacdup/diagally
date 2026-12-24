@@ -67,7 +67,7 @@ A control unit (ECU) manages part of the car, such as the engine. You supply the
 | No port appears | Reconnect the cable or pair Bluetooth again. Choose **Look again**. Bluetooth must provide a serial port. |
 | Connected but no readings | Check the ignition and adapter selection. Standard fault scans, gauges and trip recording need a CAN connection. |
 | Missing control unit | Check the vehicle and database, then **Scan again**. Some units may not respond. |
-| No dashboard values | If a manufacturer list appears, choose the correct make and select **Load gauges**. |
+| No dashboard values | If a manufacturer list appears, choose the correct vehicle and select **Load gauges**. For the experimental **Suzuki Baleno** profile, use **500 kbit/s**. Check the readings against the car’s instruments. |
 | Cannot clear an individual unit’s faults | Check for an exact match from a live scan. Choose **Read again** if the five-minute confirmation window expired. |
 
 [Back to the overview](../README.md)
