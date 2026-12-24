@@ -188,20 +188,3 @@ Found at 1 Mbaud:
     afterwards. Demo drives stay in memory and are discarded on exit.
   - Don't kill processes you didn't start: the owner often runs their own
     `npm run release`.
-
-## Where things stand (December 2026)
-
-- **`main`** has milestone 1 and the system-diagnostics, utilities and ui-polish branches.
-- **`can-speed`** is pushed, not merged. It holds:
-  - CAN speed detection, counted reads, start-up logging, `npm run release`, and a
-    screen-flicker fix.
-  - Serial speed probing, and support for the Renolink cable.
-- **Not yet verified:**
-  - A scan through the Renolink cable that finds all 9 of the car's ECUs.
-  - A genuine OBDLink or other STN adapter, with any firmware.
-  - K-line through the Renolink cable.
-  - DoIP: there's no record of it running on a real car.
-- **Before a release:** the licence of the pyren-derived ELM code (via ddt4all) needs
-  settling. See README.
-- Other worktree: `../diagally-ui-polish` (`ui-polish`, merged). Git also lists
-  `../diagally-system-diagnostics`, whose folder is gone.
