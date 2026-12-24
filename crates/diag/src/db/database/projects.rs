@@ -12,6 +12,14 @@ pub struct Project {
 
 type Routes = BTreeMap<(String, bool), (String, String)>;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Presence {
+    Undeclared,
+    Unknown,
+    Absent,
+    Present,
+}
+
 fn addresses<R: Read + Seek>(files: &mut Files<R>, name: &str) -> Result<Routes, DbError> {
     let mut routes = Routes::new();
     let Some(bytes) = files.read(name)? else {
@@ -119,20 +127,23 @@ pub(super) fn load<R: Read + Seek>(
                             }
                             continue;
                         }
-                        let mut widths = [false; 2];
-                        let mut known = false;
+                        let mut widths = [Presence::Undeclared; 2];
                         for node in f.children().filter(|n| n.has_tag_name("Address")) {
+                            let extended = node.attribute("Extended") == Some("1");
+                            let width = &mut widths[usize::from(extended)];
                             match node.attribute("Present") {
-                                Some("1") => {
-                                    known = true;
-                                    widths[usize::from(node.attribute("Extended") == Some("1"))] =
-                                        true;
+                                Some("1") => *width = Presence::Present,
+                                Some("0") if *width != Presence::Present => {
+                                    *width = Presence::Absent
                                 }
-                                Some("0") => known = true,
+                                _ if *width == Presence::Undeclared => *width = Presence::Unknown,
                                 _ => {}
                             }
                         }
-                        if known {
+                        if widths
+                            .iter()
+                            .any(|w| matches!(w, Presence::Present | Presence::Absent))
+                        {
                             present.insert(format!("{id:02X}"), widths);
                         }
                     }
@@ -143,14 +154,20 @@ pub(super) fn load<R: Read + Seek>(
             for (addr, widths) in present {
                 let route = [false, true]
                     .into_iter()
-                    .filter(|&extended| widths[usize::from(extended)])
+                    .filter(|&extended| widths[usize::from(extended)] == Presence::Present)
                     .find_map(|extended| {
                         let key = (addr.clone(), extended);
                         overrides.get(&key).or_else(|| generic.get(&key)).cloned()
                     })
                     .or_else(|| {
                         let (tx, rx) = Addressing::builtin().scan_ids(Some(code), &addr)?;
-                        widths[usize::from(tx.len() == 8)].then(|| (tx.into(), rx.into()))
+                        // Only a declared width may inherit a route when the other
+                        // width has an explicit presence flag.
+                        matches!(
+                            widths[usize::from(tx.len() == 8)],
+                            Presence::Unknown | Presence::Present
+                        )
+                        .then(|| (tx.into(), rx.into()))
                     });
                 project.routes.insert(addr, route);
             }
@@ -209,6 +226,10 @@ fn project_exclusions_survive_import_and_archive_round_trip() {
     </Root>"#;
     let vehicles = r#"<Vehicles><Manufacturer>
         <project code="X84"><addressing>GenericAddressing.xml</addressing><Protocol Name="DiagOnCAN">
+            <Fct Value="26"><Address Present="0" Extended="0"/><Address Extended="1"/></Fct>
+            <Fct Value="2D"><Address Extended="0"/><Address Extended="1" Present="0"/></Fct>
+        </Protocol></project>
+        <project code="X84_UNKNOWN"><Protocol Name="DiagOnCAN">
             <Fct Value="26"><Address Present="0" Extended="0"/></Fct>
             <Fct Value="2D"><Address Extended="0"/></Fct>
         </Protocol></project>
@@ -227,6 +248,8 @@ fn project_exclusions_survive_import_and_archive_round_trip() {
         assert_eq!(db.scan_ids(Some("X84"), "26"), None);
         assert_eq!(db.scan_ids(Some("X84"), "D5"), None);
         assert_eq!(db.scan_ids(Some("X84"), "2D"), Some(("740", "760")));
+        assert_eq!(db.scan_ids(Some("X84_UNKNOWN"), "26"), None);
+        assert!(!db.projects["X84_UNKNOWN"].routes.contains_key("2D"));
         assert_eq!(db.scan_ids(Some("T2"), "D5"), None);
         assert_eq!(db.scan_ids(Some("T2"), "26"), Some(("703", "713")));
         assert!(
