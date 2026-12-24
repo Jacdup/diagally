@@ -10,6 +10,14 @@ If a maintainer has prepared a Windows build, you can skip the build tools.
 
 These are on-demand test builds. If none is available or the download has expired, use the source ZIP below.
 
+## Ubuntu 24.04 x64
+
+1. Sign in to GitHub and open [Build Linux app](https://github.com/Jacdup/diagally/actions/workflows/linux.yml). Choose a successful run for your branch.
+2. Download **diagally-linux-x64** under **Artifacts** and extract the ZIP.
+3. Open a terminal in the extracted folder and run `sudo apt install ./diagally_*_amd64.deb`. Launch **diagally** from the applications menu and [try Demo](user-guide.md#try-it-without-a-car).
+
+If no build is available, follow the source instructions below. To build a [Debian package](https://v2.tauri.app/distribute/debian/) locally on Ubuntu 24.04, run `npm run build:deb` in the repository root. The package appears in `target/release/bundle/deb/`.
+
 ## Prerequisites
 
 For a source build, install the [desktop prerequisites for your system](https://v2.tauri.app/start/prerequisites/), [stable Rust](https://rustup.rs/) and [Node.js LTS](https://nodejs.org/en/download) with npm.
@@ -48,6 +56,8 @@ cargo test --workspace
 For live reload, run `npm run tauri dev` or the optimised `npm run release` inside `app` after installing dependencies. See [database tests](../crates/diag/tests/real_database.rs), [hardware checks](hardware-validation.md), [translations](translating.md), [database tools](database-tools.md) and [system checks](systems.md).
 
 Maintainers can [run the Windows workflow manually](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow) once it is on the default branch. It produces a downloadable test ZIP without creating a GitHub release.
+
+The Linux workflow runs on pull requests and on demand. It installs the package and checks for the connection screen on a virtual display before uploading the test build.
 
 ## Credits and licensing
 

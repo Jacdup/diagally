@@ -3,6 +3,7 @@
   "private": true,
   "scripts": {
     "ui": "npm --prefix app ci --include=dev --no-audit --no-fund && npm --prefix app run build",
+    "build:deb": "npm --prefix app ci --include=dev --no-audit --no-fund && npm --prefix app run tauri -- build --bundles deb -- --locked",
     "build": "npm run ui && cargo build --locked --release -p diagally --features tauri/custom-protocol",
     "start": "npm run ui && cargo run --locked --release -p diagally --features tauri/custom-protocol"
   }

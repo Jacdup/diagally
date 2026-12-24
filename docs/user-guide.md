@@ -23,6 +23,8 @@ Park the car, plug the adapter into the diagnostic socket and switch on the igni
 | **Wi-Fi** | Join the adapter’s network. Enter its address and port, for example `192.168.0.10:35000`. |
 | **Ethernet** | Select the car or enter its gateway address. Use [control unit scans](#check-individual-control-units). |
 
+On Ubuntu, look for a port such as `/dev/ttyUSB0`, `/dev/ttyACM0` or `/dev/rfcomm0`. If access is denied, check the device permissions with `ls -l /dev/ttyUSB0`, using your port name. If the group is `dialout`, run `sudo usermod -aG dialout "$USER"`, then sign out and back in.
+
 Leave **CAN speed** and **Connection settings → Adapter preset** on **Automatic** where shown. Choose **Connect**. Red means disconnected. Green means the adapter is connected, even if the car has yet to reply.
 
 ## Read faults and save a report

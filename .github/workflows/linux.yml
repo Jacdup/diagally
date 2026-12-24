@@ -1,0 +1,35 @@
+name: Build Linux app
+
+on:
+  workflow_dispatch:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install desktop and launch test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev \
+            libayatana-appindicator3-dev librsvg2-dev xvfb xauth dbus-x11 imagemagick tesseract-ocr-eng tesseract-ocr
+      - uses: actions/setup-node@v5
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm run build:deb
+      - name: Install and launch the packaged app
+        run: |
+          sudo apt-get install -y ./target/release/bundle/deb/diagally_*_amd64.deb
+          xvfb-run -a dbus-run-session -- bash .github/scripts/linux-smoke.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: diagally-linux-x64
+          path: target/release/bundle/deb/diagally_*_amd64.deb
+          if-no-files-found: error
