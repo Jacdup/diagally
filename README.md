@@ -28,7 +28,7 @@ cargo test --workspace
 
 ## Diagnostics
 
-In **Diagnostics**, choose **Scan** to read stored, pending and permanent emissions codes where each ECU supports them. The results show which services answered. Choose **Scan** on the **Readiness** tab to check self-tests separately. No ECU database is needed. Standard codes include explanations, likely causes and symptoms. Write Mode can clear conventional OBD emissions codes on the listed ECUs after confirmation. This resets self-tests. Permanent codes remain until their tests pass.
+In **Diagnostics**, choose **Scan** to read stored, pending and permanent emissions codes where each ECU supports them. The results show which services answered. The **Readiness** tab keeps the latest self-test results from either scan for this connection. Choose **Scan** there to check self-tests separately or **Read again** to refresh them. No ECU database is needed. Standard codes include explanations, likely causes and symptoms. Write Mode can clear conventional OBD emissions codes on the listed ECUs after confirmation. This resets self-tests. Permanent codes remain until their tests pass.
 
 Discovery checks physical CAN addresses 7E0 through 7E7 or 18DA10F1 and 18DA18F1. Other ECUs can be missed. Where conventional fault services are unavailable, a separate read-only UDS list shows raw three-byte codes and status. These faults can include non-emissions systems. Their SAE format and permanent status are unknown.
 

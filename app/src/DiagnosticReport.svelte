@@ -33,6 +33,7 @@
       const result = await collect({
         ...api,
         obdFaults: () => scans.scanObd(api.obdFaults),
+        obdReadiness: () => scans.scanReadiness(api.obdReadiness),
         readEcuFaults: (card) => scans.ecu(card, () => api.readEcuFaults(card), true),
       }, cards, (card) => status = s.diagnostics.reading(card.name));
       if (stale) return;

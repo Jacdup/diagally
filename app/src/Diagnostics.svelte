@@ -50,7 +50,7 @@
       {#if cards.length}<EcuFaults cards={defined} {expert} />{/if}
     {/key}
   {:else if tab === "readiness"}
-    <Readiness />
+    {#key inventory}<Readiness />{/key}
   {:else}
     {#key inventory}<SystemChecks scanned={defined.length > 0} />{/key}
   {/if}
