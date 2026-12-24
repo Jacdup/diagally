@@ -188,6 +188,9 @@ Live uses the supplied layout colours automatically. Settings stores the refresh
 
 ## Generic CAN diagnostics and dashboards
 
+Trip recordings are stored locally in `vehicle-trips.json` in the app data folder.
+Older estimates in `history.json` are excluded from Trip Stats and CSV exports.
+
 Diagnostics adds a combined HTML and printable report. It reads the car again using the existing fault and readiness commands and records missing replies alongside the results.
 Identification reads use ISO 15031-5 Mode 09 over CAN for VIN and calibration information,
 then ISO 14229 identifiers for ECU versions and other identification. The report compares

@@ -1,0 +1,58 @@
+# Get diagally
+
+## Windows app ZIP
+
+If a maintainer has prepared a Windows build, you can skip the build tools.
+
+1. Sign in to GitHub. Open [Build Windows app](https://github.com/Jacdup/diagally/actions/workflows/windows.yml) and select a successful run for the branch you want.
+2. Under **Artifacts**, download **diagally-windows-x64**. [GitHub’s download guide](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts) shows where to find it.
+3. Extract the ZIP, open `diagally.exe` and [try Demo](user-guide.md#try-it-without-a-car). Windows needs the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
+
+These are on-demand test builds. If none is available or the download has expired, use the source ZIP below.
+
+## Prerequisites
+
+For a source build, install the [desktop prerequisites for your system](https://v2.tauri.app/start/prerequisites/), [stable Rust](https://rustup.rs/) and [Node.js LTS](https://nodejs.org/en/download) with npm.
+
+| System | Desktop tools |
+| --- | --- |
+| Windows | Microsoft C++ Build Tools with **Desktop development with C++**, WebView2 and the default MSVC Rust toolchain |
+| Ubuntu | Install the [Debian packages for Tauri](https://v2.tauri.app/start/prerequisites/#linux), including WebKitGTK 4.1. |
+| macOS | Install Xcode Command Line Tools with `xcode-select --install`. This platform is outside the automated tests. |
+
+## Source ZIP
+
+1. On GitHub, select **Code → Download ZIP**. Extract all files to a writable folder.
+2. On Windows, double-click **Build and run.cmd**. Alternatively, open a new terminal in the folder containing `Cargo.toml` and run `npm start`. In Windows PowerShell you can use `npm.cmd start`.
+3. Stay online during the first build. It can take several minutes. When the window opens, follow the [user guide](user-guide.md).
+
+To build without starting the app, run `npm run build` in the same folder. Both commands install the locked dependencies, build the interface and embed it in the desktop executable.
+
+**Next time**, open `target/release/diagally.exe` on Windows or run `./target/release/diagally` on Linux or macOS. No development server is needed. If you set `CARGO_TARGET_DIR`, look under its `release` folder.
+
+If a tool is missing, check `node --version`, `npm --version` and `cargo --version` in a new terminal. A Windows error mentioning `link.exe` usually means the C++ tools are missing.
+
+## Development
+
+Run from the repository root. Close any development server before reinstalling dependencies.
+
+```sh
+npm run ui
+npm --prefix app run check
+npm --prefix app test
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+For live reload, run `npm run tauri dev` or the optimised `npm run release` inside `app` after installing dependencies. See [database tests](../crates/diag/tests/real_database.rs), [hardware checks](hardware-validation.md), [translations](translating.md), [database tools](database-tools.md) and [system checks](systems.md).
+
+Maintainers can [run the Windows workflow manually](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow) once it is on the default branch. It produces a downloadable test ZIP without creating a GitHub release.
+
+## Credits and licensing
+
+diagally is licensed under [GPL-3.0-or-later](../LICENSE). It ports the protocol and database logic of [ddt4all](https://github.com/cedricp/ddt4all) (GPL-3.0) to Rust. See [porting notes](not-ported.md) for differences.
+
+**Before a release**, resolve the terms for ELM327 code derived from [pyren](https://gitlab.com/py_ren/pyren) through ddt4all. The project’s December 2026 review found no licence statement for pyren.
+
+OBD-II code descriptions come from [obdex](https://github.com/foerbsnavi/obdex) (CC0-1.0). [The generator](../tools/gen_obd_codes.py) updates `app/public/obd-codes.json`.
