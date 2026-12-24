@@ -29,5 +29,8 @@ export default {
   logs: { trips: "Trajets", now: "Maintenant", start: "Démarrer l’enregistrement", stop: "Arrêter l’enregistrement",
     date: "Date", distance: "Distance", runtime: "Durée moteur", average: "Vitesse moyenne", export: "Exporter en CSV",
     remove: "Supprimer", none: "Aucun trajet enregistré.", min: "Minimum", max: "Maximum", last: "Dernière valeur" },
-  settingsPanel: { units: "Unités", metric: "Métriques", imperial: "Impériales", expert: "Mode écriture", turnOn: "Activer" },
+  settingsPanel: {
+    theme: "Thème", themes: { system: "Système", light: "Clair", dark: "Sombre" },
+    units: "Unités", metric: "Métriques", imperial: "Impériales", expert: "Mode écriture", turnOn: "Activer",
+  },
 } satisfies Strings;

@@ -12,7 +12,10 @@ export default {
   diagnostics: { tabs: { obd: "Usterki OBD", ecu: "Usterki sterowników", readiness: "Gotowość", systems: "Testy systemów" } },
   dashboards: { filter: "Znajdź wartość", addValue: "Dodaj wartość", add: "Dodaj" },
   logs: { trips: "Statystyki podróży", now: "Teraz", start: "Rozpocznij zapis", stop: "Zatrzymaj zapis", date: "Data", distance: "Odległość", export: "Eksportuj CSV" },
-  settingsPanel: { units: "Jednostki", expert: "Tryb zapisu" },
+  settingsPanel: {
+    theme: "Motyw", themes: { system: "Systemowy", light: "Jasny", dark: "Ciemny" },
+    units: "Jednostki", expert: "Tryb zapisu",
+  },
   utilities: { title: "Narzędzia" },
   chooser: { search: "Szukaj" },
   editor: { title: "Edytor definicji", folder: "Otwórz folder", create: "Nowy sterownik" },

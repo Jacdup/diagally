@@ -12,7 +12,10 @@ export default {
   diagnostics: { tabs: { obd: "OBD 故障", ecu: "控制单元故障", readiness: "就绪状态", systems: "系统检查" } },
   dashboards: { filter: "查找参数", addValue: "添加参数", add: "添加" },
   logs: { trips: "行程统计", now: "当前", start: "开始记录", stop: "停止记录", date: "日期", distance: "距离", export: "导出 CSV" },
-  settingsPanel: { units: "单位", expert: "写入模式" },
+  settingsPanel: {
+    theme: "主题", themes: { system: "跟随系统", light: "浅色", dark: "深色" },
+    units: "单位", expert: "写入模式",
+  },
   utilities: { title: "工具" },
   chooser: { search: "搜索" },
   editor: { title: "定义编辑器", folder: "打开文件夹", create: "新建控制单元" },

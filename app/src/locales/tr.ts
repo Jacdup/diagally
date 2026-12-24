@@ -12,7 +12,10 @@ export default {
   diagnostics: { tabs: { obd: "OBD arızaları", ecu: "ECU arızaları", readiness: "Hazırlık durumu", systems: "Sistem kontrolleri" } },
   dashboards: { filter: "Değer ara", addValue: "Değer ekle", add: "Ekle" },
   logs: { trips: "Yolculuk istatistikleri", now: "Şimdi", start: "Kaydı başlat", stop: "Kaydı durdur", date: "Tarih", distance: "Mesafe", export: "CSV olarak dışa aktar" },
-  settingsPanel: { units: "Birimler", expert: "Yazma modu" },
+  settingsPanel: {
+    theme: "Tema", themes: { system: "Sistem", light: "Açık", dark: "Koyu" },
+    units: "Birimler", expert: "Yazma modu",
+  },
   utilities: { title: "Araçlar" },
   chooser: { search: "Ara" },
   editor: { title: "Tanım düzenleyici", folder: "Klasör aç", create: "Yeni ECU" },

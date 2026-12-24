@@ -12,7 +12,10 @@ export default {
   diagnostics: { tabs: { obd: "OBD-Fehler", ecu: "Steuergerätefehler", readiness: "Prüfbereitschaft", systems: "Systemprüfungen" } },
   dashboards: { filter: "Wert suchen", addValue: "Wert hinzufügen", add: "Hinzufügen" },
   logs: { trips: "Fahrstatistik", now: "Jetzt", start: "Aufzeichnung starten", stop: "Aufzeichnung stoppen", date: "Datum", distance: "Strecke", export: "CSV exportieren" },
-  settingsPanel: { units: "Einheiten", expert: "Schreibmodus" },
+  settingsPanel: {
+    theme: "Design", themes: { system: "System", light: "Hell", dark: "Dunkel" },
+    units: "Einheiten", expert: "Schreibmodus",
+  },
   utilities: { title: "Werkzeuge" },
   chooser: { search: "Suchen" },
   editor: { title: "Definitionseditor", folder: "Ordner öffnen", create: "Neues Steuergerät" },

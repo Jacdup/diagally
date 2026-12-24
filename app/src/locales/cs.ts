@@ -12,7 +12,10 @@ export default {
   diagnostics: { tabs: { obd: "Závady OBD", ecu: "Závady jednotek", readiness: "Připravenost", systems: "Kontroly systémů" } },
   dashboards: { filter: "Najít hodnotu", addValue: "Přidat hodnotu", add: "Přidat" },
   logs: { trips: "Statistiky jízd", now: "Nyní", start: "Spustit záznam", stop: "Zastavit záznam", date: "Datum", distance: "Vzdálenost", export: "Exportovat CSV" },
-  settingsPanel: { units: "Jednotky", expert: "Režim zápisu" },
+  settingsPanel: {
+    theme: "Motiv", themes: { system: "Systém", light: "Světlý", dark: "Tmavý" },
+    units: "Jednotky", expert: "Režim zápisu",
+  },
   utilities: { title: "Nástroje" },
   chooser: { search: "Hledat" },
   editor: { title: "Editor definic", folder: "Otevřít složku", create: "Nová jednotka" },

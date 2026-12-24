@@ -1256,6 +1256,8 @@ const en = {
     start: "Start",
   },
   settingsPanel: {
+    theme: "Theme",
+    themes: { system: "System", light: "Light", dark: "Dark" },
     expert: "Write Mode",
     turnOn: "Turn on",
     expertHint: "Write values, run routines and send commands.",

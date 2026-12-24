@@ -12,7 +12,10 @@ export default {
   diagnostics: { tabs: { obd: "Fallos OBD", ecu: "Fallos de centralitas", readiness: "Preparación", systems: "Pruebas del sistema" } },
   dashboards: { filter: "Buscar un valor", addValue: "Añadir valor", add: "Añadir" },
   logs: { trips: "Estadísticas de viaje", now: "Ahora", start: "Iniciar grabación", stop: "Detener grabación", date: "Fecha", distance: "Distancia", export: "Exportar CSV" },
-  settingsPanel: { units: "Unidades", expert: "Modo de escritura" },
+  settingsPanel: {
+    theme: "Tema", themes: { system: "Sistema", light: "Claro", dark: "Oscuro" },
+    units: "Unidades", expert: "Modo de escritura",
+  },
   utilities: { title: "Herramientas" },
   chooser: { search: "Buscar" },
   editor: { title: "Editor de definiciones", folder: "Abrir carpeta", create: "Nueva centralita" },

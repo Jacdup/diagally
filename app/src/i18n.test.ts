@@ -8,9 +8,11 @@ test("each language offers the main navigation and recording controls", async ()
   for (const file of readdirSync(locales).filter(name => name.endsWith(".ts"))) {
     const { default: lang } = await import(new URL(file, locales).href);
     for (const label of [lang.language, lang.systemLanguage, lang.screens.ecu, lang.screens.diagnostics, lang.screens.dashboards,
-      lang.screens.logs, lang.logs.start, lang.logs.stop, lang.connect.connect, lang.disconnect, lang.disconnected]) {
+      lang.screens.logs, lang.logs.start, lang.logs.stop, lang.connect.connect, lang.disconnect, lang.disconnected,
+      lang.settingsPanel.theme, lang.settingsPanel.themes.system, lang.settingsPanel.themes.light, lang.settingsPanel.themes.dark]) {
       assert.ok(label.trim(), file);
     }
+    assert.notEqual(lang.settingsPanel.themes.light, lang.settingsPanel.themes.dark, file);
     assert.notEqual(lang.logs.start, lang.logs.stop, file);
   }
 });

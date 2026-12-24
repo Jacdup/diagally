@@ -12,7 +12,10 @@ export default {
   diagnostics: { tabs: { obd: "Ошибки OBD", ecu: "Ошибки ЭБУ", readiness: "Готовность", systems: "Проверка систем" } },
   dashboards: { filter: "Найти параметр", addValue: "Добавить параметр", add: "Добавить" },
   logs: { trips: "Статистика поездок", now: "Сейчас", start: "Начать запись", stop: "Остановить запись", date: "Дата", distance: "Расстояние", export: "Экспорт в CSV" },
-  settingsPanel: { units: "Единицы измерения", expert: "Режим записи" },
+  settingsPanel: {
+    theme: "Тема", themes: { system: "Системная", light: "Светлая", dark: "Тёмная" },
+    units: "Единицы измерения", expert: "Режим записи",
+  },
   utilities: { title: "Инструменты" },
   chooser: { search: "Поиск" },
   editor: { title: "Редактор описаний", folder: "Открыть папку", create: "Новый ЭБУ" },
