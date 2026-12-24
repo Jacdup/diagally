@@ -1,5 +1,9 @@
 # diagally
 
+[![Build](https://github.com/jacdup/diagally/actions/workflows/ci.yml/badge.svg)](https://github.com/jacdup/diagally/actions/workflows/ci.yml)
+[![Sponsor](https://img.shields.io/badge/💖%20Sponsor-Support%20me-ea4aaa)](https://github.com/sponsors/jacdup)
+[![License](https://img.shields.io/badge/License-GPL%203.0-green.svg)](https://opensource.org/licenses/GPL-3.0)
+
 Desktop diagnostics for Renault, Nissan and compatible Dacia vehicles. Read fault codes, check engine self-tests and record live data.
 
 **[Illustrated user guide](docs/user-guide.md)** · [Build instructions](docs/build.md) · [Hardware tests](docs/hardware-validation.md)
