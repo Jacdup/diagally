@@ -3,6 +3,7 @@ import type { Strings } from "../strings";
 export default {
   language: "Dil", systemLanguage: "Sistem dili",
   back: "Geri", settings: "Ayarlar", cancel: "İptal", close: "Kapat", disconnect: "Bağlantıyı kes",
+  disconnected: "Adaptör bağlı değil", connectedTo: (name) => "Bağlı adaptör: " + name,
   screens: { ecu: "Kontrol üniteleri", diagnostics: "Arıza tespiti", dashboards: "Göstergeler", logs: "Kayıtlar" },
   connect: { title: "Adaptörü bağlayın", connect: "Bağlan", connection: "Bağlantı", address: "Adres", port: "Bağlantı noktası", refresh: "Yeniden ara", car: "Araç" },
   vehicle: { scan: "Tara", rescan: "Yeniden tara", save: "Aracı kaydet" },

@@ -3,6 +3,7 @@ import type { Strings } from "../strings";
 export default {
   language: "Језик", systemLanguage: "Језик система",
   back: "Назад", settings: "Подешавања", cancel: "Откажи", close: "Затвори", disconnect: "Прекини везу",
+  disconnected: "Адаптер није повезан", connectedTo: (name) => "Повезано са " + name,
   screens: { ecu: "Управљачке јединице", diagnostics: "Дијагностика", dashboards: "Инструменти", logs: "Дневници" },
   connect: { title: "Повежите адаптер", connect: "Повежи се", connection: "Веза", address: "Адреса", port: "Порт", refresh: "Претражи поново", car: "Возило" },
   vehicle: { scan: "Скенирај", rescan: "Скенирај поново", save: "Сачувај возило" },

@@ -3,6 +3,7 @@ import type { Strings } from "../strings";
 export default {
   language: "Limbă", systemLanguage: "Limba sistemului",
   back: "Înapoi", settings: "Setări", cancel: "Anulează", close: "Închide", disconnect: "Deconectează",
+  disconnected: "Niciun adaptor conectat", connectedTo: (name) => "Conectat la " + name,
   screens: { ecu: "Unități de control", diagnostics: "Diagnosticare", dashboards: "Tablouri de bord", logs: "Jurnale" },
   connect: { title: "Conectează adaptorul", connect: "Conectează", connection: "Conexiune", address: "Adresă", port: "Port", refresh: "Caută din nou", car: "Vehicul" },
   vehicle: { scan: "Scanează", rescan: "Scanează din nou", save: "Salvează vehiculul" },

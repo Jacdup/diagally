@@ -49,6 +49,7 @@
 
   const screen = $derived(screens.find((screen) => screen.id === active) ?? screens[0]);
   const connected = $derived(adapter !== "");
+  const connectionStatus = $derived(connected ? s.connectedTo(adapter) : s.disconnected);
 
   // The recorder lives above the rail. Dashboard reads double as trip samples.
   let trip = $state.raw<Trip>();
@@ -184,11 +185,14 @@
     <span class="tag warn">{s.settingsPanel.expert}</span>
   {/if}
   {#if connected}
-    <span class="connection" title={adapter}>{s.connectedTo(adapter)}</span>
+    <span class="connection" title={adapter}>{connectionStatus}</span>
     <button disabled={$operating} onclick={disconnect}>{s.disconnect}</button>
   {:else}
     <LanguageSelector compact />
   {/if}
+  <span class="adapter-light" class:connected role="status" title={connectionStatus}>
+    <span>{connectionStatus}</span>
+  </span>
 </header>
 
 <div class="body">

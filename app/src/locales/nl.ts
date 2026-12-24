@@ -3,6 +3,7 @@ import type { Strings } from "../strings";
 export default {
   language: "Taal", systemLanguage: "Systeemtaal",
   back: "Terug", settings: "Instellingen", cancel: "Annuleren", close: "Sluiten", disconnect: "Verbinding verbreken",
+  disconnected: "Geen adapter aangesloten", connectedTo: (name) => "Verbonden met " + name,
   screens: { ecu: "Regeleenheden", diagnostics: "Diagnose", dashboards: "Dashboards", logs: "Logboeken" },
   connect: { title: "Adapter aansluiten", connect: "Verbinden", connection: "Verbinding", address: "Adres", port: "Poort", refresh: "Opnieuw zoeken", car: "Voertuig" },
   vehicle: { scan: "Scannen", rescan: "Opnieuw scannen", save: "Voertuig opslaan" },

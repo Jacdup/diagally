@@ -3,6 +3,7 @@ import type { Strings } from "../strings";
 export default {
   language: "Idioma", systemLanguage: "Idioma do sistema",
   back: "Voltar", settings: "Definições", cancel: "Cancelar", close: "Fechar", disconnect: "Desligar",
+  disconnected: "Nenhum adaptador conectado", connectedTo: (name) => "Conectado a " + name,
   screens: { ecu: "Centralinas", diagnostics: "Diagnóstico", dashboards: "Painéis", logs: "Registos" },
   connect: { title: "Ligar o adaptador", connect: "Ligar", connection: "Ligação", address: "Endereço", port: "Porta", refresh: "Procurar novamente", car: "Veículo" },
   vehicle: { scan: "Analisar", rescan: "Analisar novamente", save: "Guardar veículo" },
