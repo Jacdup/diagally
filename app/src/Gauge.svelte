@@ -33,7 +33,7 @@
 
 <div class="face" class:large={dial} style:--ink={colors[id] ?? "#58dafa"}>
   <div class="caption">
-    <Icon name={icons[id] ?? "diagnostics"} />
+    <Icon name={icons[id] ?? "signal"} />
     {label}
   </div>
   {#if dial}

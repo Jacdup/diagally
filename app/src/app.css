@@ -137,8 +137,9 @@ h3 {
 }
 
 .rail svg {
-  width: 26px;
-  height: 26px;
+  width: 44px;
+  height: 44px;
+  filter: drop-shadow(0 1px 1px rgb(13 30 50 / 24%));
 }
 
 .rail [aria-current="page"] {
@@ -1347,24 +1348,24 @@ dl.about dd {
   .rail button {
     flex: 1;
     min-width: 0;
-    height: 3.25rem;
+    height: 3.75rem;
     padding: 0;
     gap: 0.15rem;
   }
 
   .rail svg {
-    width: 22px;
-    height: 22px;
+    width: 28px;
+    height: 28px;
   }
 
   .body > main {
     padding: 1rem;
-    margin-bottom: 3.75rem;
+    margin-bottom: 4.25rem;
   }
 
   .bar ~ .toast,
   dialog .toast {
-    bottom: calc(4.5rem + env(safe-area-inset-bottom));
+    bottom: calc(5rem + env(safe-area-inset-bottom));
   }
 
   .panel.narrow {
