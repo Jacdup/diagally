@@ -28,6 +28,7 @@ const POLL: Duration = Duration::from_millis(20);
 pub struct Link<S> {
     stream: S,
     before_write: fn(&mut S) -> io::Result<()>,
+    flush_after_write: bool,
     /// Received but not yet returned.
     pending: Vec<u8>,
 }
@@ -47,7 +48,17 @@ impl<S: Read + Write> Link<S> {
         Self {
             stream,
             before_write: |_| Ok(()),
+            flush_after_write: true,
             pending: Vec::new(),
+        }
+    }
+
+    fn serial(stream: S) -> Self {
+        Self {
+            // Windows COM writes have a timeout. FlushFileBuffers can wait
+            // indefinitely for flow control and prevent the port from closing.
+            flush_after_write: !cfg!(windows),
+            ..Self::new(stream)
         }
     }
 }
@@ -58,7 +69,10 @@ impl<S: Read + Write> Transport for Link<S> {
         self.pending.clear();
         (self.before_write)(&mut self.stream)?;
         self.stream.write_all(data)?;
-        self.stream.flush()
+        if self.flush_after_write {
+            self.stream.flush()?;
+        }
+        Ok(())
     }
 
     fn read_until(&mut self, delim: u8, timeout: Duration) -> io::Result<Vec<u8>> {
@@ -116,7 +130,7 @@ pub fn open_serial_with_flow(
             }
             io::Error::from(e)
         })?;
-    let mut link = Link::new(port);
+    let mut link = Link::serial(port);
     if dsr_dtr {
         link.stream.write_data_terminal_ready(true)?;
         link.before_write = |port| {
@@ -277,6 +291,7 @@ mod tests {
     struct Chunks {
         chunks: VecDeque<Vec<u8>>,
         written: Vec<u8>,
+        flush_error: Option<io::ErrorKind>,
     }
 
     impl Chunks {
@@ -284,7 +299,7 @@ mod tests {
             let chunks = chunks.iter().map(|c| c.as_bytes().to_vec()).collect();
             Link::new(Chunks {
                 chunks,
-                written: Vec::new(),
+                ..Chunks::default()
             })
         }
     }
@@ -304,8 +319,23 @@ mod tests {
         }
 
         fn flush(&mut self) -> io::Result<()> {
-            Ok(())
+            self.flush_error.map_or(Ok(()), |kind| Err(kind.into()))
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_serial_uses_timed_writes_without_an_unbounded_flush() {
+        let stream = || Chunks {
+            flush_error: Some(io::ErrorKind::TimedOut),
+            ..Chunks::default()
+        };
+        let mut serial = Link::serial(stream());
+        serial.write(b"ATI\r").unwrap();
+        assert_eq!(serial.stream.written, b"ATI\r");
+
+        let error = Link::new(stream()).write(b"ATI\r").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
     }
 
     #[test]

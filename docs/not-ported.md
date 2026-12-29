@@ -56,6 +56,7 @@ the cable, and can't reach an ECU through it:
 
 - The connection panel saves the serial speed, RTS/CTS, DSR/DTR, prompt timeout, CAN timeout and second-line selection per port. Presets cover standard ELM327, OBDLink, VLinker, VGate, ELS27 V5 and Derlek serial settings. Only ELS27 V5 requests `ATSP6` and `ATSH81` at startup. Defaults preserve automatic speed detection, no flow control and the full CAN timeout. A successful speed change requires a new identity response. The ELM327 handshake also checks the banner and final acknowledgement. The Renolink cable keeps its verified speed and timing.
 - An explicitly selected second CAN line requires an identified STN and successful `STP 53`. CAN setup uses `STP 53` or `54` and `STPBR` for the selected speed. A failed setup stops the operation. There is no automatic fallback to a different physical bus. These options have scripted tests only.
+- Windows serial connections use writes with a timeout and skip the extra flush, which can block port closure if a link stalls.
 - Ethernet accepts a gateway address and optional port in addition to discovery. The timeout covers connection, activation and ordinary replies. The gateway check asks for entity status and diagnostic power over UDP.
 - The Command tab shows the last 100 adapter exchanges and error counters. CAN scan markers and named ECU opens are recorded in the session log. Write Mode allows individual adapter status queries. Free-form changes to framing and raw bus traffic remain excluded from this input.
 
