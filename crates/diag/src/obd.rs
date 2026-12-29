@@ -1963,6 +1963,39 @@ mod tests {
     }
 
     #[test]
+    fn suzuki_prefers_a_valid_reading_then_the_block_for_shared_fields() {
+        let mut block = suzuki_dashboard_block();
+        // Both trims are missing in the block. Only the long-term trim
+        // is available in group 03 at discovery.
+        let group = "61030000FF908000";
+        let mut car = Car::on(
+            ENGINE,
+            &[
+                ("1800FF00", "5800"),
+                ("2100", hex::upper(&block).leak()),
+                ("2103", group),
+            ],
+        );
+        let mut link = connect(&mut car, None).unwrap();
+        link.dashboard_ids(&mut car, None).unwrap();
+        let trims = [0x06, 0x07];
+        assert_eq!(
+            read(&mut car, &mut link, &trims).unwrap(),
+            BTreeMap::from([(7, 12.5)])
+        );
+
+        block[19] = 96;
+        car = car.with(
+            "7E0",
+            &[("2100", hex::upper(&block).leak()), ("2103", group)],
+        );
+        assert_eq!(
+            read(&mut car, &mut link, &trims).unwrap(),
+            BTreeMap::from([(6, -25.), (7, 12.5)])
+        );
+    }
+
+    #[test]
     fn offers_suzuki_fields_that_only_appear_in_later_samples() {
         let mut block = suzuki_dashboard_block();
         let first: &'static str = hex::upper(&block).leak();

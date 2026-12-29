@@ -260,7 +260,9 @@ These widths come from the full field definitions, including fields not
 displayed in diagally. They still need confirmation with vehicle captures.
 Group 01 must have plausible RPM and voltage at discovery. Later FF fields
 are omitted individually. A recognized group keeps its gauges selectable
-even when their first sample is unavailable.
+even when their first sample is unavailable. For a shared gauge, discovery
+prefers a source with a reading. If neither has a reading, the main block
+supplies later samples.
 The fault lamp and timers in 21 06 are dashboard readings only. They
 never authorize a clear or populate a diagnostic readiness report.
 Field references include

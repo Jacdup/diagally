@@ -217,13 +217,18 @@ impl Layout {
         } else if !selected {
             return Ok(None);
         }
+        let mut unavailable = Vec::new();
         for &(group, _, fields) in GROUPS {
             if let Some(values) = sample(adapter, group, block_len)? {
                 // Require both identifying readings once. An FF field during
                 // later polling only makes that individual sample unavailable.
                 if group != 1 || (values.contains_key(&12) && values.contains_key(&66)) {
                     for &(id, _) in fields {
-                        groups.entry(id).or_insert(group);
+                        if values.contains_key(&id) {
+                            groups.entry(id).or_insert(group);
+                        } else {
+                            unavailable.push((id, group));
+                        }
                     }
                 }
             }
@@ -236,6 +241,11 @@ impl Layout {
             for id in block_ids() {
                 groups.entry(id).or_insert(0);
             }
+        }
+        // When neither source had a reading, prefer the recognized block.
+        // Keep group-only gauges selectable even if their first sample was FF.
+        for (id, group) in unavailable {
+            groups.entry(id).or_insert(group);
         }
         Ok(Some(Self { groups, block_len }))
     }
