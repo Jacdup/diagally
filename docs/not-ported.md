@@ -216,7 +216,10 @@ include the responders from both probed formats.
 Discovery uses physical requests to 7E0-7E7 or 18DA10F1 and 18DA18F1.
 When neither format provides gauges, it tries service 01 on 7DF with
 the receive filter fixed to 7E8. Only single-frame readings are requested,
-one PID at a time. This route never supplies fault or clear targets.
+one PID at a time. The adapter disables automatic flow control and skips
+STN pairing on 7DF. The host rejects segmented replies and never sends
+a continuation or tester present on this route. This route never supplies
+fault or clear targets.
 Functional requests with multiple source IDs are still unsupported. The [standard readings](pids.md) on Dashboards and Logs include
 values unique to other responders. A source with engine speed is preferred
 for shared PIDs. Faults can come from other addresses. Service 01 and
