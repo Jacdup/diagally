@@ -145,3 +145,13 @@ test("aliases share a meter while conflicting values retain both routes", () => 
   second.card.bus = "DoIP";
   assert.equal(inspectionSummary({ ecus }).spread, 0);
 });
+
+test("standard and extended CAN requests with equal numeric IDs stay independent", () => {
+  const extended = row({ can_id: "000007e0", odometer_km: 10000 });
+  const counters = { odometers: { "7E0": 10000 } };
+  const result = inspectionSummary({ ecus: [extended] }, counters);
+  assert.equal(result.odometers.length, 2);
+  assert.equal(result.spread, 0);
+  const engine = row({ can_id: "7E0", engine_hours: 250, total_hours: true });
+  assert.equal(inspectionSummary({ ecus: [extended, engine] }).speed, undefined);
+});

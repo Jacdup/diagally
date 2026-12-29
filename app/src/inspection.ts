@@ -57,7 +57,9 @@ function faultCounts({ ecus, obd }: Diagnostics) {
 function route(bus: string, address: string, canId?: string | null) {
   const request = bus === "CAN" && canId;
   const id = (request || address).toUpperCase().replace(/^0+(?=.)/, "");
-  return [bus, request ? "request" : "address", id].join(":");
+  // Eight hex digits select extended CAN even when the numeric ID fits in 11 bits.
+  const format = request ? (request.length === 8 ? "extended" : "standard") : "address";
+  return [bus, format, id].join(":");
 }
 
 function odometerReadings(ecus: Diagnostics["ecus"], counters?: InspectionCounters) {

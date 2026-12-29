@@ -687,8 +687,7 @@ pub(crate) fn inspection_counters(
             link.owner(id)
         }
     };
-    let primary = owner(0xa6);
-    if let (Some(ecu), Some(km)) = (primary, counter(0xa6)) {
+    if let (Some(ecu), Some(km)) = (owner(0xa6), counter(0xa6)) {
         odometers.insert(ecu.request_id, km);
     }
     let mut frames = Vec::new();
@@ -696,8 +695,8 @@ pub(crate) fn inspection_counters(
         let Some(profile) = link.profiles.get(ecu.request_id) else {
             continue;
         };
-        let another_meter =
-            Some(ecu) != primary && profile.pids.iter().any(|ids| ids.contains(&0xa6));
+        let another_meter = !odometers.contains_key(ecu.request_id)
+            && profile.pids.iter().any(|ids| ids.contains(&0xa6));
         let conventional = !profile.pids[0].is_empty() || profile.supports(STORED);
         if !(another_meter || conventional)
             || optional_read(reach(adapter, link.rate, ecu))?.is_none()
@@ -1773,6 +1772,21 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn inspection_reads_physical_mileage_when_functional_mileage_is_unavailable() {
+        for advertised in [false, true] {
+            let mut car = Car::on((ENGINE.0, "7DF"), &[("01A6", "41A6FFFFFFFF")])
+                .with("7E0", &[("01A6", "41A6000186A0")]);
+            let mut connection = link(&[0xa6]);
+            connection.functional = true;
+            if !advertised {
+                connection.supported.clear();
+            }
+            let report = inspection_counters(&mut car, &mut connection).unwrap();
+            assert_eq!(report.odometers, BTreeMap::from([("7E0", 10000.0)]));
+        }
     }
 
     #[test]
