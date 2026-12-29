@@ -17,7 +17,6 @@
   {#if system.inspection}
     {@const chosen = system}
     <section class="panel">
-      <p>{s.inspection.intro}</p>
       {#if !scanned}<p class="muted">{s.inspection.scan}</p>{/if}
       <button class="primary" onclick={() => oninspect(chosen)}>{s.diagnostics.start}</button>
     </section>

@@ -302,7 +302,6 @@ const en = {
   },
   inspection: {
     summary: "Trip length, airbags, VINs and faults",
-    intro: "Check the car’s history once, then print or save the results. Nothing will be changed or cleared.",
     scan: "Scan the car first to include individual control units and airbag history. You can still run a limited check.",
     heading: "Vehicle history",
     trip: "Average trip length",
@@ -314,7 +313,6 @@ const en = {
       starts: "Estimated from mileage per start",
       recent: "Estimated since faults were last cleared",
     },
-    estimate: "The estimate assumes one trip per start. A reset or replacement can affect the count.",
     airbag: "Airbag deployment",
     deployed: "Deployment recorded",
     noneRecorded: "No deployment recorded in the available history",
@@ -324,7 +322,6 @@ const en = {
     unavailable: "Unavailable",
     records: (n: number) => n === 1 ? "1 record" : `${count(n)} records`,
     incomplete: "Some control units or fault records could not be checked.",
-    limits: "Cleared faults and earlier deployments may leave no readable record.",
     vinCheck: "VIN comparison",
     vinSingle: "Too few VINs to compare",
     vinMatch: "Available VINs agree",

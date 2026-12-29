@@ -127,9 +127,7 @@
         [history.faults, summary.faults ? history.records(summary.faults)
           : summary.incomplete ? labels.unavailable : labels.noCodes],
       ])}
-      {#if trip?.basis === "starts"}<p>{history.estimate}</p>{/if}
       {#if summary.incomplete}<p>{history.incomplete}</p>{/if}
-      <p>{history.limits}</p>
     {/if}
     {#if vin.conflicts.length}
       <h2>{labels.reportedVins}</h2>
