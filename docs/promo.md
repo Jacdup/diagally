@@ -19,7 +19,13 @@ requests and see how many the unit answered.
 
 In a decoding test on a Windows PC with a Ryzen 7 5800U, both programs
 returned the expected values for all 477 synthetic readings. Each run
-repeated that set 200 times. The median time over 11 runs was 97 ms for
-diagally and 939 ms for DDT4All 3.1.9, a 9.7× difference in decoding speed.
+repeated that set 200 times. The table shows the median of 11 runs.
+
+| Decoder | Time for 95,400 readings | Readings per second |
+| --- | ---: | ---: |
+| diagally | 97.15 ms | 981,971 |
+| DDT4All 3.1.9 | 939.45 ms | 101,548 |
+
+In this test, diagally decoded 9.7 times as many readings per second as DDT4All.
 The test excluded communication with the adapter and car, so it can’t tell
 us how long a vehicle scan takes.
