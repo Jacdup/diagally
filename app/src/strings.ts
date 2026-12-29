@@ -302,7 +302,7 @@ const en = {
   },
   inspection: {
     summary: "Mileage, accident history, vehicle condition and faults",
-    scan: "Scan the car first to include individual control units and airbag history. You can still run a limited check.",
+    scan: "Start check automatically looks for supported OBD-II and ISO diagnostics. For extra manufacturer-specific readings such as airbag history, scan in ECU Edit with a DDT database for your vehicle first.",
     heading: "Vehicle history",
     overview: "Inspection summary",
     mileageCheck: "Mileage comparison",

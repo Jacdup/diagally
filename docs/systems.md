@@ -8,7 +8,7 @@ This ports the SystemDiagnostic branch of ddt4all ([Jacdup/ddt4all](https://gith
 
 ## Used car inspection
 
-Open **Diagnostics → System checks → Used car inspection**. Scan the car first for the widest coverage. Without a scan you can still check the standard counters, fault codes and identification that the car provides.
+Open **Diagnostics → System checks → Used car inspection**. **Start check** automatically looks for supported OBD-II and ISO diagnostics to read standard counters, fault codes and vehicle identification. For additional manufacturer-specific readings, scan the car in **ECU Edit** with the appropriate DDT database first. On supported Renault and Nissan models, this can add details such as airbag history and faults from individual control units.
 
 **Start check** takes one snapshot. **Save HTML** and **Print / Save as PDF** use that snapshot without reading the car again.
 
