@@ -1780,6 +1780,77 @@ mod tests {
         }
     }
 
+    #[test]
+    fn suzuki_requires_rpm_and_voltage_before_accepting_group_one() {
+        for range in [12..14, 28..30] {
+            let mut data = [0; 30];
+            data[..2].copy_from_slice(&[0x61, 1]);
+            data[28..].copy_from_slice(&13000u16.to_be_bytes());
+            data[range].fill(0xff);
+            let mut car = Car::on(
+                ENGINE,
+                &[("1800FF00", "5800"), ("2101", hex::upper(&data).leak())],
+            );
+            let mut link = connect(&mut car, None).unwrap();
+            assert!(
+                link.dashboard_ids(&mut car, Some(Manufacturer::Suzuki))
+                    .is_err()
+            );
+            assert!(!car.log.iter().any(|q| q == "2182"));
+        }
+    }
+
+    #[test]
+    fn suzuki_recovers_missing_group_fields_without_reconnecting() {
+        let mut engine = [0; 30];
+        engine[..2].copy_from_slice(&[0x61, 1]);
+        engine[11..15].copy_from_slice(&[100, 0x05, 0xdc, 42]);
+        engine[28..].copy_from_slice(&13000u16.to_be_bytes());
+        let good: &'static str = hex::upper(&engine).leak();
+        let mut oil = [0; 32];
+        oil[..2].copy_from_slice(&[0x61, 0x51]);
+        oil[11] = 0xff;
+        let mut car = Car::on(
+            ENGINE,
+            &[
+                ("1800FF00", "5800"),
+                ("2101", good),
+                ("2151", hex::upper(&oil).leak()),
+                ("2182", "6182FFFF6900"),
+                ("2105", "610500000FA0138800"),
+            ],
+        );
+        let mut link = connect(&mut car, None).unwrap();
+        let ids = link
+            .dashboard_ids(&mut car, Some(Manufacturer::Suzuki))
+            .unwrap();
+        assert!(ids.contains(&0x5c) && ids.contains(&0xf2) && ids.contains(&0xf3));
+        assert!(!ids.contains(&0x3c));
+        let wanted = [5, 12, 13, 66, 0x5c, 0xf2, 0xf3];
+        let first = read(&mut car, &mut link, &wanted).unwrap();
+        assert_eq!(first[&12], 1500.);
+        assert!(!first.contains_key(&0xf2) && !first.contains_key(&0x5c));
+        engine[12..14].fill(255);
+        engine[28..].fill(255);
+        oil[11] = 120;
+        car = car.with(
+            "7E0",
+            &[
+                ("2101", hex::upper(&engine).leak()),
+                ("2151", hex::upper(&oil).leak()),
+                ("2182", "61826A006900"),
+            ],
+        );
+        assert_eq!(
+            read(&mut car, &mut link, &wanted).unwrap(),
+            BTreeMap::from([(5, 60.), (13, 42.), (0x5c, 80.), (0xf2, 66.), (0xf3, 65.)])
+        );
+        car = car.with("7E0", &[("2101", good), ("2182", "61826A00690000")]);
+        let last = read(&mut car, &mut link, &wanted).unwrap();
+        assert_eq!((last[&12], last[&66]), (1500., 13.));
+        assert!(!last.contains_key(&0xf2));
+    }
+
     fn long_suzuki_block() -> Vec<u8> {
         let mut block = vec![0xff; 210];
         block[..2].copy_from_slice(&[0x61, 0]);

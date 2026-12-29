@@ -250,10 +250,20 @@ An all-FF field is unavailable for that sample and can appear later.
 
 The profile also checks groups 21 01, 03, 04, 05, 06, 51, 82 and 85.
 Manual selection can use 21 01 when 21 00 is unavailable. Each connection
-keeps its own list of supported readings. A group is polled once per sample only when a chosen field needs it.
+keeps its own list of supported readings. A group is polled once per sample
+only when a chosen field needs it.
+
+For those groups the decoder accepts only the exact field spans in the
+referenced definitions (28, 6, 11, 6, 10, 30, 4 and 2 bytes respectively,
+excluding the two-byte echo). Shorter and longer layouts are ignored.
+These widths come from the full field definitions, including fields not
+displayed in diagally. They still need confirmation with vehicle captures.
+Group 01 must have plausible RPM and voltage at discovery. Later FF fields
+are omitted individually. A recognized group keeps its gauges selectable
+even when their first sample is unavailable.
 The fault lamp and timers in 21 06 are dashboard readings only. They
 never authorize a clear or populate a diagnostic readiness report.
-These groups need confirmation on a car. Field references include
+Field references include
 [OBDium 2.0](https://github.com/provrb/obdium/tree/v2.0.0) and
 [OBDb's Suzuki Baleno definitions](https://github.com/OBDb/Suzuki-Baleno/blob/main/signalsets/v3/default.json)
 (CC BY-SA 4.0), adapted to diagally's gauge IDs and units.

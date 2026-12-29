@@ -12,9 +12,12 @@ pub(super) struct Layout {
 // Offsets below start after the 61 xx echo. Use existing gauge IDs and
 // standard scales only for fields with the same representation.
 type Fields = &'static [(u8, usize)];
-const GROUPS: &[(u8, Fields)] = &[
+// Identifier, exact data width in bytes, fields. Widths cover the complete
+// documented variant, including fields we don't display (notably 51 and 85).
+const GROUPS: &[(u8, usize, Fields)] = &[
     (
         0x01,
+        28,
         &[
             (0x04, 0),
             (0x0b, 5),
@@ -31,13 +34,13 @@ const GROUPS: &[(u8, Fields)] = &[
             (0x42, 26),
         ],
     ),
-    (0x03, &[(0x06, 2), (0x07, 3), (0x0e, 4), (0x2e, 5)]),
-    (0x04, &[(0x44, 0), (0x24, 2), (0x15, 10)]),
-    (0x05, &[(0x3c, 2), (0x3e, 4)]),
-    (0x06, &[(0x01, 0), (0x21, 6), (0x4d, 8)]),
-    (0x51, &[(0x5c, 9)]),
-    (0x82, &[(0xf2, 0), (0xf3, 2)]),
-    (0x85, &[(0xa4, 0)]),
+    (0x03, 6, &[(0x06, 2), (0x07, 3), (0x0e, 4), (0x2e, 5)]),
+    (0x04, 11, &[(0x44, 0), (0x24, 2), (0x15, 10)]),
+    (0x05, 6, &[(0x3c, 2), (0x3e, 4)]),
+    (0x06, 10, &[(0x01, 0), (0x21, 6), (0x4d, 8)]),
+    (0x51, 30, &[(0x5c, 9)]),
+    (0x82, 4, &[(0xf2, 0), (0xf3, 2)]),
+    (0x85, 2, &[(0xa4, 0)]),
 ];
 
 // Byte positions count from the positive service byte (61). Where a field
@@ -143,7 +146,10 @@ fn decode(group: u8, reply: &[u8]) -> Option<BTreeMap<u8, f64>> {
         return block_values(reply).ok();
     }
     let bytes = reply.strip_prefix(&[0x61, group])?;
-    let fields = GROUPS.iter().find(|(key, _)| *key == group)?.1;
+    let &(_, width, fields) = GROUPS.iter().find(|(key, _, _)| *key == group)?;
+    if bytes.len() != width {
+        return None;
+    }
     let mut values = BTreeMap::new();
     for &(id, offset) in fields {
         let p = field(group, id);
@@ -153,13 +159,13 @@ fn decode(group: u8, reply: &[u8]) -> Option<BTreeMap<u8, f64>> {
         }
         let value = p.decode(data)?;
         if id == 0xa4 && value > 20. {
-            continue;
+            return None;
         }
         values.insert(id, value);
     }
     if group == 1
-        && !(values.get(&12).is_some_and(|rpm| *rpm <= 10000.)
-            && values.get(&66).is_some_and(|v| (5.0..=20.).contains(v)))
+        && (values.get(&12).is_some_and(|rpm| *rpm > 10000.)
+            || values.get(&66).is_some_and(|v| !(5.0..=20.).contains(v)))
     {
         return None;
     }
@@ -211,10 +217,14 @@ impl Layout {
         } else if !selected {
             return Ok(None);
         }
-        for &(group, _) in GROUPS {
+        for &(group, _, fields) in GROUPS {
             if let Some(values) = sample(adapter, group, block_len)? {
-                for id in values.into_keys() {
-                    groups.entry(id).or_insert(group);
+                // Require both identifying readings once. An FF field during
+                // later polling only makes that individual sample unavailable.
+                if group != 1 || (values.contains_key(&12) && values.contains_key(&66)) {
+                    for &(id, _) in fields {
+                        groups.entry(id).or_insert(group);
+                    }
                 }
             }
             if group == 1 && groups.is_empty() {
@@ -281,11 +291,15 @@ mod tests {
         assert_eq!(oxygen[&0x15], 0.5);
         let lamp = decode(6, &[0x61, 6, 0x82, 0, 0, 0, 0, 0, 0, 12, 0, 5]).unwrap();
         assert_eq!(lamp, BTreeMap::from([(1, 1.), (0x21, 12.), (0x4d, 5.)]));
-        let mut oil = [0x61, 0x51, 0, 0, 0, 0, 0, 0, 0, 0, 0, 130];
+        let mut oil = [0; 32];
+        oil[..2].copy_from_slice(&[0x61, 0x51]);
+        oil[11] = 130;
+        assert!(decode(0x51, &oil[..12]).is_none());
         assert_eq!(decode(0x51, &oil).unwrap()[&0x5c], 90.);
         oil[11] = 0xff;
         assert!(decode(0x51, &oil).unwrap().is_empty());
-        assert!(decode(0x85, &[0x61, 0x85, 99]).unwrap().is_empty());
+        assert!(decode(0x85, &[0x61, 0x85, 99, 0]).is_none());
+        assert!(decode(0x82, &[0x61, 0x82, 105, 0, 106, 0, 0]).is_none());
     }
 
     #[test]
