@@ -18,6 +18,12 @@ pub struct Inspection {
     pub average_km: Option<f64>,
     pub odometer_km: Option<f64>,
     pub starts: Option<u64>,
+    #[serde(default)]
+    pub total_starts: bool,
+    #[serde(default)]
+    pub total_hours: bool,
+    #[serde(default)]
+    pub negative_events: BTreeMap<String, Vec<String>>,
     pub deployed: Option<bool>,
     pub crash: Option<bool>,
     pub pretensioner: Option<bool>,
@@ -248,6 +254,21 @@ impl Inspection {
         result
     }
 
+    fn event(&mut self, key: &str, name: &str, value: Option<bool>) {
+        if value == Some(false) {
+            self.negative_events
+                .entry(key.into())
+                .or_default()
+                .push(name.into());
+        }
+        let flag = match key {
+            "deployed" => &mut self.deployed,
+            "crash" => &mut self.crash,
+            _ => &mut self.pretensioner,
+        };
+        *flag = (*flag).max(value);
+    }
+
     fn add(&mut self, name: &str, data: &EcuData, text: &str) {
         let Some(kind) = metric(name) else { return };
         match kind {
@@ -256,29 +277,33 @@ impl Inspection {
                 self.odometer_km = self.odometer_km.or_else(|| distance(data, text))
             }
             Metric::Starts => {
-                self.starts = self
-                    .starts
-                    .or_else(|| count(data, text).filter(|n| *n > 0.0).map(|n| n as u64))
+                let total = crate::squeeze(name).starts_with("total");
+                if (self.starts.is_none() || total)
+                    && let Some(n) = count(data, text).filter(|n| *n > 0.0)
+                {
+                    self.starts = Some(n as u64);
+                    self.total_starts = total;
+                }
             }
-            Metric::DeploymentCount | Metric::Deployed => {
-                self.deployed = self.deployed.max(deployment(
-                    data,
-                    text,
-                    matches!(kind, Metric::DeploymentCount),
-                ))
-            }
-            Metric::Crash(counter) => self.crash = self.crash.max(deployment(data, text, counter)),
+            Metric::DeploymentCount => self.event("deployed", name, deployment(data, text, true)),
+            Metric::Deployed => self.event("deployed", name, deployment(data, text, false)),
+            Metric::Crash(counter) => self.event("crash", name, deployment(data, text, counter)),
             Metric::Pretensioner(counter) => {
-                self.pretensioner = self.pretensioner.max(deployment(data, text, counter))
+                self.event("pretensioner", name, deployment(data, text, counter))
             }
             Metric::Hours => {
-                self.engine_hours = self.engine_hours.or_else(|| {
+                let total = crate::squeeze(name).starts_with("total");
+                let value = {
                     if data.unit.trim().is_empty() && crate::squeeze(name).ends_with("hours") {
                         number(data, text)
                     } else {
                         hours(data, text)
                     }
-                });
+                };
+                if value.is_some() && (self.engine_hours.is_none() || total) {
+                    self.engine_hours = value;
+                    self.total_hours = total;
+                }
             }
             Metric::DistanceSinceClear => {
                 self.distance_since_clear_km = self
@@ -363,6 +388,17 @@ mod tests {
         assert_eq!(result.crash, Some(true));
         assert_eq!(result.pretensioner, Some(false));
         assert_eq!(result.deployed, None);
+        result.add("Driver airbag deployed", &data, "0");
+        result.add("Passenger airbag deployed", &data, "Unknown");
+        assert_eq!(
+            result.negative_events["deployed"],
+            ["Driver airbag deployed"]
+        );
+        result.add("Engine starts", &data, "99");
+        assert!(!result.total_starts);
+        result.add("Total engine starts", &data, "1200");
+        assert!(result.total_starts);
+        assert_eq!(result.starts, Some(1200));
         assert!(!wanted("Pretensioner activation resistance"));
         assert!(!wanted("Engine run time since start"));
         assert!(!wanted("Requested maximum engine RPM"));

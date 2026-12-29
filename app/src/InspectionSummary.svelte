@@ -27,18 +27,24 @@
   <tr><th scope="row">{label}</th><td class={tone}>{value}</td></tr>
 {/snippet}
 
-{#snippet event(label: string, flag: boolean | undefined)}
-  {#if flag == null}
-    {@render row(label, t.unavailable)}
+{#snippet event(label: string, key: keyof typeof summary.negatives)}
+  {@const negatives = summary.negatives[key]}
+  {#if summary[key]}
+    {@render row(label, key === "deployed" ? t.deployed : t.recorded, "alert")}
   {:else}
-    {@render row(label, flag ? t.recorded : t.absent, flag ? "alert" : "")}
+    {@render row(label, negatives.length ? t.partial : t.unavailable)}
   {/if}
+  {#each negatives as field}
+    {@render row(field, t.noEvent)}
+  {/each}
 {/snippet}
 
 <h2>{t.overview}</h2>
 <table class="report-table">
   <tbody>
-    {#if spread == null}
+    {#if summary.meterConflict}
+      {@render row(t.mileageCheck, t.meterConflict, "review")}
+    {:else if spread == null}
       {@render row(t.mileageCheck, t.mileageSingle)}
     {:else}
       {@render row(t.mileageCheck, spread ? t.difference(spread) : t.mileageMatch, spread ? "review" : "match")}
@@ -48,10 +54,9 @@
     {:else}
       {@render row(t.vinCheck, vinCount > 1 ? t.vinMatch : t.vinSingle, vinCount > 1 ? "match" : "")}
     {/if}
-    {@render event(t.crash, summary.crash)}
-    {@render row(t.airbag, summary.deployed == null ? t.unavailable : summary.deployed ? t.deployed : t.noneRecorded,
-      summary.deployed ? "alert" : "")}
-    {@render event(t.pretensioner, summary.pretensioner)}
+    {@render event(t.crash, "crash")}
+    {@render event(t.airbag, "deployed")}
+    {@render event(t.pretensioner, "pretensioner")}
     {@render row(t.reset, measurement(summary.sinceClear, "km"))}
     {@render row(t.warmups, measurement(summary.warmups, ""))}
     {@render row(t.readiness, readiness.total ? t.ready(readiness.ready, readiness.total) : t.unavailable,
@@ -71,6 +76,9 @@
   <tbody>
     {@render row(t.mileage, measurement(summary.mileage, "km"))}
     {@render row(t.starts, measurement(summary.starts, ""))}
+    {#if counters?.ignition_cycles}
+      {@render row([t.cycles, unitName(counters.ignition_cycles.ecu)].join(" · "), measured(counters.ignition_cycles.value, ""))}
+    {/if}
     {@render row(t.trip, trip ? `${t.distance(trip.km)} · ${t.basis[trip.basis]}` : t.unavailable)}
     {@render row(t.hours, measurement(summary.hours, "h"))}
     {@render row(t.speed, measurement(summary.speed, "km/h"))}
@@ -81,7 +89,8 @@
   <table class="report-table">
     <tbody>
       {#each summary.odometers as meter}
-        {@render row(meter.name || unitName(meter.ecu), measured(meter.km, "km"))}
+        {@const source = meter.standard ? t.standardMeter : t.scannedMeter}
+        {@render row([meter.name || unitName(meter.ecu), source].join(" · "), measured(meter.km, "km"))}
       {/each}
     </tbody>
   </table>

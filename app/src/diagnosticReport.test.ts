@@ -86,3 +86,14 @@ test("standalone report escapes its title and includes print styles", () => {
   assert.match(html, /article\{color:black\}/);
   assert.match(html, /<article>Ready/);
 });
+
+test("approximate VINs cannot supply the header, corroborate it or contradict it", () => {
+  const info = { obd: [], uds: [], gateway_vin: null };
+  const row = { card: { bus: "CAN", address: "01" }, reading: { approximate: true, vin: "ZZZTEST0000000001" } };
+  assert.deepEqual(reportVin(info, [row]), { value: null, conflicts: [] });
+  for (const vin of [row.reading.vin, "ZZZTEST0000000002"]) {
+    const live = { ...info, gateway_vin: vin };
+    assert.equal(reportVins(live, [row]).length, 1);
+    assert.deepEqual(reportVin(live, [row]), { value: vin, conflicts: [] });
+  }
+});

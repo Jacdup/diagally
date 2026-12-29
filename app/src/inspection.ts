@@ -53,16 +53,29 @@ function faultCounts({ ecus, obd }: Diagnostics) {
   return states;
 }
 
-/** Don't let the same unit corroborate its own reading through two routes. */
+// Diagnostic addresses and CAN request IDs occupy different namespaces.
+function route(bus: string, address: string, canId?: string | null) {
+  const request = bus === "CAN" && canId;
+  const id = (request || address).toUpperCase().replace(/^0+(?=.)/, "");
+  return [bus, request ? "request" : "address", id].join(":");
+}
+
 function odometerReadings(ecus: Diagnostics["ecus"], counters?: InspectionCounters) {
   const readings = Object.entries(counters?.odometers ?? {}).map(([ecu, km]) => ({
-    ecu, km, name: ecus.find(({ reading }) => reading?.inspection?.can_id === ecu)?.card.name,
+    ecu, km, key: route("CAN", ecu, ecu), name: "", standard: true,
   }));
   for (const { card, reading } of ecus) {
     const unit = reading?.inspection;
     if (!unit || reading?.approximate || !distance(unit.odometer_km)) continue;
-    if (unit.can_id && readings.some(({ ecu }) => ecu === unit.can_id)) continue;
-    readings.push({ ecu: card.address, km: unit.odometer_km, name: card.name });
+    const key = route(card.bus, card.address, unit.can_id);
+    const km = unit.odometer_km;
+    const match = readings.find(row => row.key === key && row.km === km);
+    for (const meter of readings) {
+      if (meter.key === key && meter.standard) meter.name ||= card.name;
+    }
+    if (!match) {
+      readings.push({ ecu: card.address, key, km, name: card.name, standard: false });
+    }
   }
   return readings;
 }
@@ -70,25 +83,44 @@ function odometerReadings(ecus: Diagnostics["ecus"], counters?: InspectionCounte
 export function inspectionSummary(data: Diagnostics, counters?: InspectionCounters) {
   const { ecus, obd } = data;
   const units = ecus.flatMap(({ card, reading }) =>
-    reading?.inspection && !reading.approximate ? [{ name: card.name, ...reading.inspection }] : []);
+    reading?.inspection && !reading.approximate ? [{
+      name: card.name, key: route(card.bus, card.address, reading.inspection.can_id), ...reading.inspection,
+    }] : []);
   const odometers = odometerReadings(ecus, counters);
   const distances = odometers.map((row) => row.km);
-  // Round to the displayed metre before comparing independently scaled values.
-  const spread = distances.length > 1
+  // Equal readings on one route are already collapsed. A second value
+  // leaves that route without a reliable distance for either estimate.
+  const meters = new Map<string, number | undefined>();
+  for (const { key, km } of odometers) meters.set(key, meters.has(key) ? undefined : km);
+  const meterConflict = meters.size < odometers.length;
+  const spread = !meterConflict && distances.length > 1
     ? Math.round((Math.max(...distances) - Math.min(...distances)) * 1000) / 1000
     : undefined;
   const reported = units.map((row) => row.average_km).find(distance);
   const mileage = [counters?.odometer_km, ...distances].find(distance);
-  const starts = [counters?.starts, ...units.map((row) => row.starts)].find(count);
-  const hours = [counters?.engine_hours, ...units.map((row) => row.engine_hours)].find(distance);
-  const speed = hours && mileage != null ? mileage / hours : undefined;
+  // Pair only explicitly cumulative counters with the same responder's odometer.
+  const trips = units.find(u => u.total_starts && count(u.starts) && distance(meters.get(u.key)));
+  const starts = trips?.starts ?? units.map(u => u.starts).find(count);
+  const generic = counters?.engine_hours;
+  const hourSources = [
+    ...(generic ? [{ key: route("CAN", generic.ecu, generic.ecu), hours: generic.value }] : []),
+    ...units.filter(u => u.total_hours).map(u => ({ key: u.key, hours: u.engine_hours })),
+  ];
+  const speedPair = hourSources.flatMap(({ key, hours }) => {
+    const km = meters.get(key);
+    return distance(km) && distance(hours) && hours > 0 ? [{ km, hours }] : [];
+  })[0];
+  const hours = speedPair?.hours ?? generic?.value ?? units.map(u => u.engine_hours).find(distance);
+  const speed = speedPair && speedPair.km / speedPair.hours;
   const sinceClear = [counters?.distance_since_clear_km, ...units.map((row) => row.distance_since_clear_km)].find(distance);
   const warmups = [counters?.warmups, ...units.map((row) => row.warmups)].find(distance);
-  function recorded(key: "deployed" | "crash" | "pretensioner", pattern: RegExp) {
+  const negatives = { deployed: [] as string[], crash: [] as string[], pretensioner: [] as string[] };
+  function recorded(key: keyof typeof negatives, pattern: RegExp) {
+    negatives[key] = units.flatMap(unit => (unit.negative_events?.[key] ?? [])
+      .map(field => [unit.name, field].join(" · ")));
     if (units.some((unit) => unit[key] === true)) return true;
     if (ecus.some(({ faults, reading }) => !reading?.approximate && faults?.some((fault) =>
       Object.values(fault).some((value) => pattern.test(value.trim()))))) return true;
-    if (units.some((unit) => unit[key] === false)) return false;
   }
   const states = faultCounts(data);
   const faults = Object.values(states).reduce((a, b) => a + b, 0);
@@ -97,7 +129,7 @@ export function inspectionSummary(data: Diagnostics, counters?: InspectionCounte
   const checked = ecus.filter((row) => row.faults != null && !row.reading?.approximate).length;
   const checks = obd?.services.filter((row) => [3, 7, 10, 0x18, 0x19].includes(row.service));
   return {
-    mileage, starts, trip: average(reported, mileage, starts, counters),
+    mileage, starts, meterConflict, negatives, trip: average(reported, trips && meters.get(trips.key), trips?.starts ?? undefined, counters),
     deployed: recorded("deployed", deployment),
     crash: recorded("crash", /^(?:crash|collision) (?:recorded|detected|data stored)$/i),
     pretensioner: recorded("pretensioner", /^(?:seat ?belt )?pretensioner (?:activated|deployed|fired)$/i),

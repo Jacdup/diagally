@@ -591,10 +591,16 @@ impl Link {
 }
 
 #[derive(Debug, Serialize)]
+pub struct Counter<T> {
+    pub ecu: &'static str,
+    pub value: T,
+}
+
+#[derive(Debug, Serialize)]
 pub struct InspectionCounters {
     pub odometer_km: Option<f64>,
     pub odometers: BTreeMap<&'static str, f64>,
-    pub engine_hours: Option<f64>,
+    pub engine_hours: Option<Counter<f64>>,
     pub warmups: Option<f64>,
     pub voltage: Option<f64>,
     pub regen_km: Option<f64>,
@@ -603,7 +609,7 @@ pub struct InspectionCounters {
     pub cell_spread_mv: Option<f64>,
     pub since_programming_km: Option<f64>,
     pub frames: Vec<FreezeFrame>,
-    pub starts: Option<u16>,
+    pub ignition_cycles: Option<Counter<u16>>,
     pub distance_since_clear_km: Option<f64>,
     pub trips_since_clear: Option<f64>,
 }
@@ -674,11 +680,14 @@ pub(crate) fn inspection_counters(
         (n < signal(id)?.max).then_some(n)
     };
     let mut odometers = BTreeMap::new();
-    let primary = if link.functional {
-        counter(0xa6).map(|_| link.source)
-    } else {
-        link.owner(0xa6)
+    let owner = |id| {
+        if link.functional {
+            Some(link.source)
+        } else {
+            link.owner(id)
+        }
     };
+    let primary = owner(0xa6);
     if let (Some(ecu), Some(km)) = (primary, counter(0xa6)) {
         odometers.insert(ecu.request_id, km);
     }
@@ -722,14 +731,22 @@ pub(crate) fn inspection_counters(
         odometers,
         frames,
         cell_spread_mv,
-        engine_hours: counter(0x7f).map(|seconds| seconds / 3600.0),
+        engine_hours: counter(0x7f)
+            .zip(owner(0x7f))
+            .map(|(seconds, ecu)| Counter {
+                ecu: ecu.request_id,
+                value: seconds / 3600.0,
+            }),
         warmups: counter(0x30),
         voltage: value(0x42).filter(|v| *v > 0.0 && *v < 65.535),
         regen_km: counter(0x58b),
         regen_minutes: counter(0x48b),
         traction_health: value(0xbe).filter(|v| *v <= 100.0).or_else(|| value(0xb2)),
         since_programming_km: counter(0xc7),
-        starts: engine_starts(adapter, link)?,
+        ignition_cycles: ignition_cycles(adapter, link)?.map(|value| Counter {
+            ecu: link.source.request_id,
+            value,
+        }),
         distance_since_clear_km: counter(0x31),
         trips_since_clear: counter(0xd6),
     })
@@ -737,7 +754,7 @@ pub(crate) fn inspection_counters(
 
 /// ISO 15031-5 in-use performance tracking. The second two-byte item
 /// is the ignition counter on both spark and compression ignition engines.
-fn engine_starts(adapter: &mut impl Adapter, link: &Link) -> Result<Option<u16>, elm::Error> {
+fn ignition_cycles(adapter: &mut impl Adapter, link: &Link) -> Result<Option<u16>, elm::Error> {
     if let Err(error) = reach(adapter, link.rate, link.source) {
         return if error.requires_reconnect() {
             Err(error)
@@ -756,9 +773,9 @@ fn engine_starts(adapter: &mut impl Adapter, link: &Link) -> Result<Option<u16>,
             && *echo == kind
             && reply.len() == 3 + usize::from(*count) * 2
         {
-            let starts = u16::from_be_bytes([*hi, *lo]);
-            if starts != u16::MAX && starts != 0 {
-                return Ok(Some(starts));
+            let cycles = u16::from_be_bytes([*hi, *lo]);
+            if cycles != u16::MAX && cycles != 0 {
+                return Ok(Some(cycles));
             }
         }
     }
@@ -1598,7 +1615,7 @@ mod tests {
     }
 
     #[test]
-    fn inspection_validates_the_advertised_engine_start_counter() {
+    fn inspection_validates_the_advertised_ignition_counter() {
         let mut car = Car::on(
             ENGINE,
             &[
@@ -1607,12 +1624,12 @@ mod tests {
                 ("090B", "490B03001201F40000"),
             ],
         );
-        assert_eq!(engine_starts(&mut car, &link(&[])).unwrap(), Some(500));
+        assert_eq!(ignition_cycles(&mut car, &link(&[])).unwrap(), Some(500));
         let mut car = Car::on(
             ENGINE,
             &[("0900", "490001000000"), ("0908", "490B0200120025")],
         );
-        assert_eq!(engine_starts(&mut car, &link(&[])).unwrap(), None);
+        assert_eq!(ignition_cycles(&mut car, &link(&[])).unwrap(), None);
         assert!(!car.log.contains(&"090B".to_string()));
     }
 
@@ -1671,7 +1688,8 @@ mod tests {
             },
         );
         let counters = inspection_counters(&mut car, &mut connection).unwrap();
-        assert_eq!(counters.engine_hours, Some(2.0));
+        let hours = counters.engine_hours.unwrap();
+        assert_eq!((hours.ecu, hours.value), ("7E0", 2.0));
         assert_eq!(counters.distance_since_clear_km, Some(123.0));
         assert_eq!(counters.warmups, Some(11.0));
         assert_eq!(counters.odometer_km, Some(10000.0));
@@ -1696,7 +1714,7 @@ mod tests {
             ],
         );
         let counters = inspection_counters(&mut car, &mut link(&[0x7f, 0x8b, 0xb9, 0xbe])).unwrap();
-        assert_eq!(counters.engine_hours, None);
+        assert!(counters.engine_hours.is_none());
         assert_eq!(counters.regen_km, Some(200.0));
         assert_eq!(counters.regen_minutes, Some(60.0));
         assert_eq!(counters.traction_health, Some(80.0));

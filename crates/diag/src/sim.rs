@@ -599,11 +599,12 @@ mod tests {
     }
 
     #[test]
-    fn inspection_can_estimate_trip_length_in_demo_without_a_database() {
+    fn inspection_keeps_ignition_cycles_separate_from_engine_starts() {
         let mut session = Session::new(Simulator::new(Database::empty()));
         let counters = session.inspection_counters().unwrap();
-        assert_eq!(counters.starts, Some(500));
-        assert_eq!(counters.engine_hours, Some(250.0));
+        let cycles = counters.ignition_cycles.unwrap();
+        assert_eq!((cycles.ecu, cycles.value), ("7E0", 500));
+        assert_eq!(counters.engine_hours.unwrap().value, 250.0);
         assert_eq!(counters.frames.len(), 1);
         assert_eq!(counters.warmups, Some(16.0));
         assert!(counters.odometer_km.unwrap() >= 10000.0);

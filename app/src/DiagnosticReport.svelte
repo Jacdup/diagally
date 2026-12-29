@@ -218,7 +218,12 @@
     <h2>{inspection ? history.unitFaults : s.diagnostics.tabs.ecu}</h2>
     {#each data.ecus as row}
       <h3>{row.card.name}</h3>
-      {#if row.reading?.approximate}<p>{history.approximate}</p>{/if}
+      {#if row.reading?.approximate}
+        <p>{history.approximate}</p>
+        {#if row.reading.vin}
+          {@render fields([[history.unverifiedVin, row.reading.vin]])}
+        {/if}
+      {/if}
       {#if row.card.identification_rescan_required}<p>{labels.rescanForIdentification}</p>{/if}
       {#if row.faults}
         {#each row.faults as fault, index}

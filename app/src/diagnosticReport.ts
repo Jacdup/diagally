@@ -2,13 +2,13 @@ import type { api, Card, EcuReading, Fault, ObdFaults, Reading, Readiness, Vehic
 
 export function reportVins(information: VehicleInformation, ecus: EcuResult[] = []) {
   // Standard emissions replies use a CAN request ID, scanned units a diagnostic address.
-  const address = (id: string) => ecus.find((row) => row.card.bus === "CAN"
+  const address = (id: string) => ecus.find((row) => !row.reading?.approximate && row.card.bus === "CAN"
     && row.reading?.inspection?.can_id === id)?.card.address ?? id;
   const readings = [
     ...information.obd.flatMap(({ ecu, vin }) => vin ? [{ ecu: address(ecu), bus: "CAN", vin }] : []),
     ...information.uds.flatMap(({ ecu, bus, vin }) => vin ? [{ ecu: bus === "CAN" ? address(ecu) : ecu, bus, vin }] : []),
     ...(information.gateway_vin ? [{ ecu: null, bus: null, vin: information.gateway_vin }] : []),
-    ...ecus.flatMap(({ card, reading }) => reading?.vin
+    ...ecus.flatMap(({ card, reading }) => reading?.vin && !reading.approximate
       ? [{ ecu: card.address, bus: card.bus, vin: reading.vin }] : []),
   ];
   return readings.filter((row, index) => readings.findIndex((other) =>

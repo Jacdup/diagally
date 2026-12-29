@@ -119,7 +119,7 @@ export type Taking = { generation: number;
 export type InspectionCounters = {
   odometer_km: number | null;
   odometers: Record<string, number>;
-  engine_hours: number | null;
+  engine_hours: { ecu: string; value: number } | null;
   warmups: number | null;
   voltage: number | null;
   regen_km: number | null;
@@ -135,7 +135,7 @@ export type InspectionCounters = {
     rpm: number | null;
     load_percent: number | null;
   }[];
-  starts: number | null;
+  ignition_cycles: { ecu: string; value: number } | null;
   distance_since_clear_km: number | null;
   trips_since_clear: number | null;
 };
@@ -150,6 +150,9 @@ export type Inspection = {
   average_km: number | null;
   odometer_km: number | null;
   starts: number | null;
+  total_starts: boolean;
+  total_hours: boolean;
+  negative_events: Partial<Record<"deployed" | "crash" | "pretensioner", string[]>>;
   deployed: boolean | null;
   crash: boolean | null;
   pretensioner: boolean | null;
