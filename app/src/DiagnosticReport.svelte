@@ -2,7 +2,8 @@
   import { getContext, onMount } from "svelte";
   import { api, type Card, type InspectionCounters, type System, type VehicleInformation } from "./api";
   import { collect, documentHtml, identifyForReport, reportUnits, reportVin, reportVins, type Diagnostics } from "./diagnosticReport";
-  import { faultState, inspectionSummary } from "./inspection";
+  import { codeState, faultState, measured } from "./inspection";
+  import InspectionSummary from "./InspectionSummary.svelte";
   import { FaultScans, title } from "./faults";
   import { report, say } from "./notice.svelte";
   import { meanings, type CodeInfo } from "./obdCodes";
@@ -113,21 +114,8 @@
       [labels.date, stamp],
     ])}
     {#if inspection}
-      {@const summary = inspectionSummary(data, counters)}
-      {@const trip = summary.trip}
-      {@const compared = reportVins(identification, data.ecus).length > 1}
-      <h2>{history.heading}</h2>
-      {@render fields([
-        [history.trip, trip ? `${history.distance(trip.km)} · ${history.basis[trip.basis]}` : history.unavailable],
-        [history.mileage, summary.mileage != null ? history.distance(summary.mileage) : null],
-        [history.starts, summary.starts?.toLocaleString()],
-        [history.airbag, summary.deployed == null ? history.unavailable
-          : summary.deployed ? history.deployed : history.noneRecorded],
-        [history.vinCheck, vin.conflicts.length ? labels.vinConflict : compared ? history.vinMatch : history.vinSingle],
-        [history.faults, summary.faults ? history.records(summary.faults)
-          : summary.incomplete ? labels.unavailable : labels.noCodes],
-      ])}
-      {#if summary.incomplete}<p>{history.incomplete}</p>{/if}
+      <InspectionSummary {data} {counters} unitName={units.name}
+        vinCount={reportVins(identification, data.ecus).length} conflict={!!vin.conflicts.length} />
     {/if}
     {#if vin.conflicts.length}
       <h2>{labels.reportedVins}</h2>
@@ -166,6 +154,7 @@
           </thead>
           <tbody>
             {#each obd.codes as code}
+              {@const state = inspection && codeState(code)}
               <tr>
                 <td>{units.name(code.ecu)}</td>
                 <td>
@@ -175,6 +164,7 @@
                   {/if}
                 </td>
                 <td>
+                  {#if state}<div>{history[state]}</div>{/if}
                   {#if code.uds_status === null || inspection}
                     {kinds.filter((kind) => code[kind]).map((kind) => s.obd.kinds[kind]).join(", ")}
                   {/if}
@@ -194,6 +184,19 @@
       {/if}
     {:else}
       <p>{labels.unavailable}</p>
+    {/if}
+
+    {#if inspection && counters?.frames.length}
+      <h2>{history.atFault}</h2>
+      {#each counters.frames as frame}
+        <h3>{units.name(frame.ecu)} · {frame.code}</h3>
+        {@render fields([
+          [history.measurements.rpm, frame.rpm == null ? null : measured(frame.rpm, "rpm")],
+          [history.measurements.speed, frame.speed_kmh == null ? null : measured(frame.speed_kmh, "km/h")],
+          [history.measurements.coolant, frame.coolant_c == null ? null : measured(frame.coolant_c, "°C")],
+          [history.measurements.load, frame.load_percent == null ? null : measured(frame.load_percent, "%")],
+        ])}
+      {/each}
     {/if}
 
     <h2>{s.diagnostics.tabs.readiness}</h2>
@@ -218,14 +221,18 @@
       {#if row.reading?.approximate}<p>{history.approximate}</p>{/if}
       {#if row.card.identification_rescan_required}<p>{labels.rescanForIdentification}</p>{/if}
       {#if row.faults}
-        {#each row.faults as fault}
+        {#each row.faults as fault, index}
           {#if Object.keys(fault).length}
             {#if title(fault)}<h4>{title(fault)}</h4>{/if}
-            {#if inspection}
+            {#if inspection && !row.reading?.approximate}
               {@const state = faultState(fault)}
               {#if state}<p>{history[state]}</p>{/if}
             {/if}
-            {@render fields(Object.entries(fault))}
+            {@const details = row.reading?.inspection?.fault_history[index]}
+            {@render fields(Object.entries(fault).map(([name, text]): [string, string] => {
+              const item = details?.[name];
+              return item ? [history.measurements[item.kind], measured(item.value, item.unit)] : [name, text];
+            }))}
           {/if}
         {:else}
           <p>{s.ecuFaults.none}</p>

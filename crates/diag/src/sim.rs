@@ -218,6 +218,17 @@ impl<R: Read + Seek> Adapter for Simulator<R> {
             (Some(OBD_ENGINE), [0x01, pids @ ..]) => {
                 obd_reply(pids, self.started.elapsed(), self.obd_cleared)
             }
+            (Some(OBD_ENGINE), [2, id, 0]) if !self.obd_cleared => {
+                let value: &[u8] = match id {
+                    2 => &[0x04, 0x20],
+                    4 => &[128],
+                    5 => &[130],
+                    0x0c => &[0x1f, 0x40],
+                    0x0d => &[65],
+                    _ => return Err(elm::Error::UnsupportedService),
+                };
+                Some([&[0x42, *id, 0][..], value].concat())
+            }
             // The gearbox has PID 01 alone.
             (Some(_), [0x01, 0x00]) => Some(vec![0x41, 0x00, 0x80, 0x00, 0x00, 0x00]),
             (Some(ecu), [service @ (obd::STORED | obd::PENDING | obd::PERMANENT)]) => {
@@ -309,7 +320,7 @@ fn driving(pid: u8, at: Duration) -> Option<f64> {
 fn support(block: u8) -> [u8; 4] {
     let simulated = |pid: u32| {
         u8::try_from(pid).is_ok_and(|pid| {
-            matches!(pid, obd::MONITOR_STATUS | 0x14 | 0x67)
+            matches!(pid, obd::MONITOR_STATUS | 0x14 | 0x30 | 0x31 | 0x67 | 0x7f)
                 || driving(pid, Duration::ZERO).is_some()
         })
     };
@@ -338,6 +349,15 @@ fn obd_reply(pids: &[u8], at: Duration, cleared: bool) -> Option<Vec<u8>> {
             reply.extend([pid, 100, 130]);
         } else if pid == 0x67 {
             reply.extend([pid, 3, 128, 119]);
+        } else if pid == 0x30 {
+            reply.extend([pid, if cleared { 0 } else { 16 }]);
+        } else if pid == 0x31 {
+            reply.push(pid);
+            reply.extend(if cleared { 0u16 } else { 315 }.to_be_bytes());
+        } else if pid == 0x7f {
+            reply.extend([pid, 1]);
+            reply.extend(900000u32.to_be_bytes());
+            reply.extend([0; 8]);
         } else if let (Some(value), Some(known)) = (driving(pid, at), obd::find(pid)) {
             reply.push(pid);
             reply.extend(known.encode(value));
@@ -583,6 +603,9 @@ mod tests {
         let mut session = Session::new(Simulator::new(Database::empty()));
         let counters = session.inspection_counters().unwrap();
         assert_eq!(counters.starts, Some(500));
+        assert_eq!(counters.engine_hours, Some(250.0));
+        assert_eq!(counters.frames.len(), 1);
+        assert_eq!(counters.warmups, Some(16.0));
         assert!(counters.odometer_km.unwrap() >= 10000.0);
     }
 

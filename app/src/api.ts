@@ -118,9 +118,32 @@ export type Taking = { generation: number;
 };
 export type InspectionCounters = {
   odometer_km: number | null;
+  odometers: Record<string, number>;
+  engine_hours: number | null;
+  warmups: number | null;
+  voltage: number | null;
+  regen_km: number | null;
+  regen_minutes: number | null;
+  traction_health: number | null;
+  cell_spread_mv: number | null;
+  since_programming_km: number | null;
+  frames: {
+    ecu: string;
+    code: string;
+    speed_kmh: number | null;
+    coolant_c: number | null;
+    rpm: number | null;
+    load_percent: number | null;
+  }[];
   starts: number | null;
   distance_since_clear_km: number | null;
   trips_since_clear: number | null;
+};
+export type Measurement = {
+  kind: keyof typeof import("./strings").s.inspection.measurements;
+  cylinder: number | null;
+  value: number;
+  unit: string;
 };
 export type Inspection = {
   can_id: string | null;
@@ -128,6 +151,15 @@ export type Inspection = {
   odometer_km: number | null;
   starts: number | null;
   deployed: boolean | null;
+  crash: boolean | null;
+  pretensioner: boolean | null;
+  engine_hours: number | null;
+  warmups: number | null;
+  distance_since_clear_km: number | null;
+  manufactured: string | null;
+  programmed: string | null;
+  condition: Measurement[];
+  fault_history: Record<string, Measurement>[];
 };
 /** What was read from one ECU for a system; handed back for the next read. */
 export type Reading = {
@@ -218,6 +250,7 @@ export type Day = {
 /** A fault code an emissions ECU reports, as written, e.g. "P0420". */
 export type ObdCode = {
   uds_status: number | null;
+  test_failed: boolean | null;
   code: string;
   /** The ECU, by the ID it is asked on: "7E0" is the engine. */
   ecu: string;

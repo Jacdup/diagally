@@ -593,9 +593,66 @@ impl Link {
 #[derive(Debug, Serialize)]
 pub struct InspectionCounters {
     pub odometer_km: Option<f64>,
+    pub odometers: BTreeMap<&'static str, f64>,
+    pub engine_hours: Option<f64>,
+    pub warmups: Option<f64>,
+    pub voltage: Option<f64>,
+    pub regen_km: Option<f64>,
+    pub regen_minutes: Option<f64>,
+    pub traction_health: Option<f64>,
+    pub cell_spread_mv: Option<f64>,
+    pub since_programming_km: Option<f64>,
+    pub frames: Vec<FreezeFrame>,
     pub starts: Option<u16>,
     pub distance_since_clear_km: Option<f64>,
     pub trips_since_clear: Option<f64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct FreezeFrame {
+    ecu: &'static str,
+    code: String,
+    rpm: Option<f64>,
+    speed_kmh: Option<f64>,
+    coolant_c: Option<f64>,
+    load_percent: Option<f64>,
+}
+
+fn optional_read<T>(result: Result<T, elm::Error>) -> Result<Option<T>, elm::Error> {
+    match result {
+        Err(error) if error.requires_reconnect() => Err(error),
+        other => Ok(other.ok()),
+    }
+}
+
+/// ISO 15031-5 frame zero. Each reply must identify both the PID and
+/// the frame. A valid frame has its own DTC, even if the code list failed.
+fn freeze_frame(adapter: &mut impl Adapter, ecu: Ecu) -> Result<Option<FreezeFrame>, elm::Error> {
+    let mut read = |id| {
+        let reply = optional_read(query(adapter, &[2, id, 0]))?;
+        Ok::<_, elm::Error>(reply.and_then(|r| r.strip_prefix(&[0x42, id, 0]).map(<[u8]>::to_vec)))
+    };
+    let dtc = read(2)?;
+    let Some(&[hi, lo]) = dtc.as_deref() else {
+        return Ok(None);
+    };
+    if [hi, lo] == [0, 0] {
+        return Ok(None);
+    }
+    let mut value = |id| {
+        Ok::<_, elm::Error>(read(id)?.and_then(|bytes| {
+            let pid = find(id)?;
+            (pid.len() == bytes.len()).then(|| pid.decode(&bytes))?
+        }))
+    };
+    Ok(Some(FreezeFrame {
+        ecu: ecu.request_id,
+        code: fault_code(hi, lo),
+        rpm: value(0x0c)?,
+        speed_kmh: value(0x0d)?,
+        coolant_c: value(5)?,
+        load_percent: value(4)?,
+    }))
 }
 
 /// Each responder can have a different fault-clear date. Only pair counters
@@ -604,20 +661,74 @@ pub(crate) fn inspection_counters(
     adapter: &mut impl Adapter,
     link: &mut Link,
 ) -> Result<InspectionCounters, elm::Error> {
-    let mut ids = vec![0xa6];
-    if link.owner(0x31).is_some() && link.owner(0x31) == link.owner(0xd6) {
-        ids.extend([0x31, 0xd6]);
+    let mut ids = vec![0x30, 0x31, 0x42, 0x7f, 0x8b, 0xa6, 0xb2, 0xb9, 0xbe, 0xc7];
+    // Functional reads are filtered to the engine response ID. Otherwise
+    // the two counters must have the same physical owner.
+    if link.functional || (link.owner(0x31).is_some() && link.owner(0x31) == link.owner(0xd6)) {
+        ids.push(0xd6);
     }
     let data = records(adapter, link, &ids)?;
+    let value = |id: u16| signal(id)?.decode(data.get(&(id as u8))?);
     let counter = |id| {
-        let bytes = data.get(&id)?;
-        if bytes.iter().all(|&b| b == 0xff) {
-            return None;
-        }
-        find(id)?.decode(bytes)
+        let n = value(id)?;
+        (n < signal(id)?.max).then_some(n)
     };
+    let mut odometers = BTreeMap::new();
+    let primary = if link.functional {
+        counter(0xa6).map(|_| link.source)
+    } else {
+        link.owner(0xa6)
+    };
+    if let (Some(ecu), Some(km)) = (primary, counter(0xa6)) {
+        odometers.insert(ecu.request_id, km);
+    }
+    let mut frames = Vec::new();
+    for &ecu in &link.ecus {
+        let Some(profile) = link.profiles.get(ecu.request_id) else {
+            continue;
+        };
+        let another_meter =
+            Some(ecu) != primary && profile.pids.iter().any(|ids| ids.contains(&0xa6));
+        let conventional = !profile.pids[0].is_empty() || profile.supports(STORED);
+        if !(another_meter || conventional)
+            || optional_read(reach(adapter, link.rate, ecu))?.is_none()
+        {
+            continue;
+        }
+        if another_meter {
+            for (i, ids) in profile.pids.iter().enumerate() {
+                if ids.contains(&0xa6)
+                    && let Some(bytes) =
+                        optional_read(ask(adapter, i == 1, 0xa6, ProbeTiming::Normal))?
+                    && bytes.len() == 4
+                    && bytes != [0xff; 4]
+                    && let Some(km) = find(0xa6).and_then(|pid| pid.decode(&bytes))
+                {
+                    odometers.insert(ecu.request_id, km);
+                    break;
+                }
+            }
+        }
+        if conventional && let Some(frame) = freeze_frame(adapter, ecu)? {
+            frames.push(frame);
+        }
+    }
+    let cell_spread_mv = counter(0xb9)
+        .zip(counter(0x1b9))
+        .filter(|(low, high)| *low > 0.0 && low <= high)
+        .map(|(low, high)| ((high - low) * 1000.0).round());
     Ok(InspectionCounters {
         odometer_km: counter(0xa6),
+        odometers,
+        frames,
+        cell_spread_mv,
+        engine_hours: counter(0x7f).map(|seconds| seconds / 3600.0),
+        warmups: counter(0x30),
+        voltage: value(0x42).filter(|v| *v > 0.0 && *v < 65.535),
+        regen_km: counter(0x58b),
+        regen_minutes: counter(0x48b),
+        traction_health: value(0xbe).filter(|v| *v <= 100.0).or_else(|| value(0xb2)),
+        since_programming_km: counter(0xc7),
         starts: engine_starts(adapter, link)?,
         distance_since_clear_km: counter(0x31),
         trips_since_clear: counter(0xd6),
@@ -627,10 +738,6 @@ pub(crate) fn inspection_counters(
 /// ISO 15031-5 in-use performance tracking. The second two-byte item
 /// is the ignition counter on both spark and compression ignition engines.
 fn engine_starts(adapter: &mut impl Adapter, link: &Link) -> Result<Option<u16>, elm::Error> {
-    let optional = |result: Result<Vec<u8>, elm::Error>| match result {
-        Err(error) if error.requires_reconnect() => Err(error),
-        other => Ok(other.ok()),
-    };
     if let Err(error) = reach(adapter, link.rate, link.source) {
         return if error.requires_reconnect() {
             Err(error)
@@ -638,13 +745,13 @@ fn engine_starts(adapter: &mut impl Adapter, link: &Link) -> Result<Option<u16>,
             Ok(None)
         };
     }
-    let support = optional(query(adapter, &[9, 0]))?;
+    let support = optional_read(query(adapter, &[9, 0]))?;
     let Some([0x49, 0, a, b, _, _]) = support.as_deref() else {
         return Ok(None);
     };
     for (kind, supported) in [(8, a & 1 != 0), (11, b & 0x20 != 0)] {
         if supported
-            && let Some(reply) = optional(query(adapter, &[9, kind]))?
+            && let Some(reply) = optional_read(query(adapter, &[9, kind]))?
             && let [0x49, echo, count, _, _, hi, lo, ..] = reply.as_slice()
             && *echo == kind
             && reply.len() == 3 + usize::from(*count) * 2
@@ -970,6 +1077,8 @@ pub struct Faults {
 pub struct Code {
     /// Raw UDS status. A missing format identifier precludes SAE lookup.
     pub uds_status: Option<u8>,
+    /// Only meaningful when the ECU supports the testFailed status bit.
+    pub test_failed: Option<bool>,
     /// As written, e.g. "P0420".
     pub code: String,
     /// The ECU reporting it, by the ID it is asked on: "7E0" is the engine.
@@ -1152,6 +1261,7 @@ fn read_faults<A: Adapter + ?Sized>(
                                     pending: false,
                                     permanent: false,
                                     uds_status: None,
+                                    test_failed: None,
                                 });
                                 report.codes.len() - 1
                             });
@@ -1263,7 +1373,7 @@ fn uds_codes<A: Adapter + ?Sized>(
     timing: ProbeTiming,
 ) -> Result<Vec<Code>, elm::Error> {
     let reply = query_at(adapter, &READ_FAULTS, timing)?;
-    let [0x59, 0x02, _, ref data @ ..] = reply[..] else {
+    let [0x59, 0x02, available, ref data @ ..] = reply[..] else {
         return Err(unexpected(&reply));
     };
     let (items, []) = data.as_chunks::<4>() else {
@@ -1284,6 +1394,7 @@ fn uds_codes<A: Adapter + ?Sized>(
             ecu,
             code,
             uds_status: Some(status),
+            test_failed: (available & 1 != 0).then_some(status & 1 != 0),
             stored: status & 8 != 0,
             pending: status & 4 != 0,
             permanent: false,
@@ -1511,6 +1622,7 @@ mod tests {
             ENGINE,
             &[
                 ("0131A6D6", "413100FAA6000186A0D6000A"),
+                ("0131A6", "413100FAA6000186A0"),
                 ("01A6", "41A6000186A0"),
             ],
         );
@@ -1530,8 +1642,119 @@ mod tests {
         );
         let values = inspection_counters(&mut car, &mut connection).unwrap();
         assert_eq!(values.odometer_km, Some(10000.0));
-        assert_eq!(values.distance_since_clear_km, None);
+        assert_eq!(values.distance_since_clear_km, Some(250.0));
         assert_eq!(values.trips_since_clear, None);
+    }
+
+    #[test]
+    fn inspection_reads_lifetime_hours_and_each_odometer_and_keeps_frozen_conditions_together() {
+        let mut car = Car::on(
+            ENGINE,
+            &[
+                (
+                    "013031427FA6",
+                    "41300B31007B4236B07F0100001C200000000000000000A6000186A0",
+                ),
+                ("020200", "4202000420"),
+                ("020C00", "420C001F40"),
+                ("020D00", "420D0128"),
+                ("020500", "42050078"),
+            ],
+        )
+        .with("7E1", &[("01A6", "41A60001870A"), ("020200", "4202000000")]);
+        let mut connection = link(&[0x30, 0x31, 0x42, 0x7f, 0xa6]);
+        connection.profiles.insert(
+            "7E1",
+            Capabilities {
+                pids: [vec![0xa6], vec![]],
+                ..Default::default()
+            },
+        );
+        let counters = inspection_counters(&mut car, &mut connection).unwrap();
+        assert_eq!(counters.engine_hours, Some(2.0));
+        assert_eq!(counters.distance_since_clear_km, Some(123.0));
+        assert_eq!(counters.warmups, Some(11.0));
+        assert_eq!(counters.odometer_km, Some(10000.0));
+        assert_eq!(counters.odometers["7E1"], 10010.6);
+        assert_eq!(counters.frames.len(), 1);
+        let frame = &counters.frames[0];
+        assert_eq!((frame.ecu, frame.code.as_str()), ("7E0", "P0420"));
+        assert_eq!(frame.rpm, Some(2000.0));
+        assert_eq!(frame.coolant_c, Some(80.0));
+        assert_eq!(frame.speed_kmh, None);
+    }
+
+    #[test]
+    fn inspection_respects_support_bits_and_decodes_composite_vehicle_health_records() {
+        let mut car = Car::on(
+            ENGINE,
+            &[
+                ("017F", "417F0000001C200000000000000000"),
+                ("018B", "418B600000003C00C8"),
+                ("01B9", "41B90FA00FBA"),
+                ("01BE", "41BE00C80000000000000000"),
+            ],
+        );
+        let counters = inspection_counters(&mut car, &mut link(&[0x7f, 0x8b, 0xb9, 0xbe])).unwrap();
+        assert_eq!(counters.engine_hours, None);
+        assert_eq!(counters.regen_km, Some(200.0));
+        assert_eq!(counters.regen_minutes, Some(60.0));
+        assert_eq!(counters.traction_health, Some(80.0));
+        assert_eq!(counters.cell_spread_mv, Some(26.0));
+    }
+
+    #[test]
+    fn inspection_only_classifies_faults_when_the_latest_test_result_is_supported() {
+        let mut car = Car::on(ENGINE, &[("19020C", "59020C01020308")]);
+        reach(&mut car, ENGINE.0, ELEVEN_BIT[0]).unwrap();
+        let codes = uds_codes(&mut car, ENGINE.1, ProbeTiming::Normal).unwrap();
+        assert_eq!(codes[0].test_failed, None);
+        let mut car = Car::on(ENGINE, &[("19020C", "59020D0102030804050609")]);
+        reach(&mut car, ENGINE.0, ELEVEN_BIT[0]).unwrap();
+        let codes = uds_codes(&mut car, ENGINE.1, ProbeTiming::Normal).unwrap();
+        assert_eq!(codes[0].test_failed, Some(false));
+        assert_eq!(codes[1].test_failed, Some(true));
+    }
+
+    #[test]
+    fn inspection_attributes_functional_mileage_and_trip_counts_to_the_engine() {
+        let mut car = Car::on(
+            (ENGINE.0, "7DF"),
+            &[
+                ("01A6", "41A6000186A0"),
+                ("0131", "413100FA"),
+                ("01D6", "41D6000A"),
+            ],
+        )
+        .with("7E1", &[("01A6", "41A60001870A")]);
+        let mut connection = link(&[]);
+        connection.functional = true;
+        connection.supported = vec![0xa6, 0x31, 0xd6];
+        connection.profiles.insert(
+            "7E1",
+            Capabilities {
+                pids: [vec![0xa6], vec![]],
+                ..Default::default()
+            },
+        );
+        let report = inspection_counters(&mut car, &mut connection).unwrap();
+        assert_eq!(
+            report.odometers,
+            BTreeMap::from([("7E0", 10000.0), ("7E1", 10010.6)])
+        );
+        assert_eq!(report.distance_since_clear_km, Some(250.0));
+        assert_eq!(report.trips_since_clear, Some(10.0));
+        assert_eq!(
+            &car.log[..4],
+            ["can 7DF Some(Kbps500)", "0131", "01A6", "01D6"]
+        );
+        assert_eq!(
+            car.log
+                .iter()
+                .filter(|line| line.starts_with("can 7DF "))
+                .count(),
+            1
+        );
     }
 
     #[test]

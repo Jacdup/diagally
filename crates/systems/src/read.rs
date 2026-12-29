@@ -217,11 +217,18 @@ pub fn read<A: Adapter>(
     if system.inspection
         && let Some(file) = session.ecu()
     {
-        reading.inspection = Some(Inspection::from_values(file, &reading.values));
+        let mut history = Inspection::from_values(file, &reading.values);
+        history.read_dates(session)?;
+        reading.inspection = Some(history);
     }
     if first {
         match session.read_faults() {
-            Ok(faults) => reading.faults = Some(faults),
+            Ok(faults) => {
+                if let (Some(history), Some(file)) = (&mut reading.inspection, session.ecu()) {
+                    history.fault_details(file, &faults);
+                }
+                reading.faults = Some(faults);
+            }
             Err(error @ Error::Adapter(elm::Error::Io(_))) => return Err(error),
             Err(error) => reading.note(format!("faults not read ({error})")),
         }
@@ -359,6 +366,8 @@ mod tests {
             ("10C0", "50C0".to_owned()),
             ("2101", "61010105".to_owned()),
             ("2102", "610203".to_owned()),
+            ("22F18B", "62F18B220414".to_owned()),
+            ("22F199", "62F1993230323530333031".to_owned()),
             ("2180", format!("6180{vin}")),
             ("1902FF", "5902FF00123400".to_owned()),
         ];
@@ -372,6 +381,27 @@ mod tests {
             log: Rc::clone(&log),
         };
         (Session::new(fake), log)
+    }
+
+    #[test]
+    fn inspection_reads_manufacturing_and_programming_dates_on_capable_units() {
+        let system = System::built_in()
+            .into_iter()
+            .find(|s| s.inspection)
+            .unwrap();
+        let file = EcuFile::from_json(ECU.replace("2101", "220101").as_bytes()).unwrap();
+        let (mut session, log) = car();
+        let part = Part {
+            ecu: "Test".into(),
+            role: None,
+            approximate: false,
+        };
+        let reading = read(&mut session, file, &system, part, None).unwrap();
+        let history = reading.inspection.unwrap();
+        assert_eq!(history.manufactured.as_deref(), Some("2022-04-14"));
+        assert_eq!(history.programmed.as_deref(), Some("2025-03-01"));
+        assert_eq!(log.borrow()[1..], ["2180", "22F18B", "22F199", "1902FF"]);
+        assert_eq!(reading.faults.unwrap().len(), 1);
     }
 
     #[test]
