@@ -96,6 +96,7 @@ export type Progress = {
  */
 export type System = {
   name: string;
+  inspection: boolean;
   instructions: string;
   ecus: { role: string; name: string }[];
   checks: { title: string; precondition: boolean; independent: boolean }[];
@@ -115,9 +116,61 @@ export type Taking = { generation: number;
   /** Its role's name; without one, it is read only for its VIN and faults. */
   role: string | null;
 };
+export type InspectionCounters = {
+  odometer_km: number | null;
+  odometers: Record<string, number>;
+  engine_hours: { ecu: string; value: number } | null;
+  warmups: number | null;
+  voltage: number | null;
+  regen_km: number | null;
+  regen_minutes: number | null;
+  traction_health: number | null;
+  cell_spread_mv: number | null;
+  since_programming_km: number | null;
+  frames: {
+    ecu: string;
+    code: string;
+    speed_kmh: number | null;
+    coolant_c: number | null;
+    rpm: number | null;
+    load_percent: number | null;
+  }[];
+  ignition_cycles: { ecu: string; value: number } | null;
+  distance_since_clear_km: number | null;
+  trips_since_clear: number | null;
+};
+export type Measurement = {
+  kind: keyof typeof import("./strings").s.inspection.measurements;
+  cylinder: number | null;
+  value: number;
+  unit: string;
+};
+export type Inspection = {
+  can_id: string | null;
+  average_km: number | null;
+  odometer_km: number | null;
+  starts: number | null;
+  total_starts: boolean;
+  total_hours: boolean;
+  negative_events: Partial<Record<"deployed" | "crash" | "pretensioner", string[]>>;
+  deployed: boolean | null;
+  crash: boolean | null;
+  pretensioner: boolean | null;
+  engine_hours: number | null;
+  warmups: number | null;
+  distance_since_clear_km: number | null;
+  manufactured: string | null;
+  programmed: string | null;
+  condition: Measurement[];
+  fault_history: Record<string, Measurement>[];
+};
 /** What was read from one ECU for a system; handed back for the next read. */
 export type Reading = {
   ecu: string;
+  faults: Fault[] | null;
+  vin: string | null;
+  inspection: Inspection | null;
+  approximate: boolean;
   role: string | null;
   values: Record<string, string | null>;
   problems: string[];
@@ -200,6 +253,7 @@ export type Day = {
 /** A fault code an emissions ECU reports, as written, e.g. "P0420". */
 export type ObdCode = {
   uds_status: number | null;
+  test_failed: boolean | null;
   code: string;
   /** The ECU, by the ID it is asked on: "7E0" is the engine. */
   ecu: string;
@@ -381,6 +435,7 @@ export const api = {
   history: () => invoke<Record<string, Day>>("history"),
   saveDiagnostics: (html: string) => invoke<boolean>("save_diagnostics", { html }),
   vehicleInformation: () => invoke<VehicleInformation>("vehicle_information"),
+  inspectionCounters: () => invoke<InspectionCounters>("inspection_counters"),
   obdReadiness: () => invoke<Readiness[]>("obd_readiness"),
   obdFaults: () => invoke<ObdFaults>("obd_faults"),
   /** Only a live, exact match with a fresh confirmation can be cleared. */

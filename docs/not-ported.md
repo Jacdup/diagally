@@ -56,6 +56,7 @@ the cable, and can't reach an ECU through it:
 
 - The connection panel saves the serial speed, RTS/CTS, DSR/DTR, prompt timeout, CAN timeout and second-line selection per port. Presets cover standard ELM327, OBDLink, VLinker, VGate, ELS27 V5 and Derlek serial settings. Only ELS27 V5 requests `ATSP6` and `ATSH81` at startup. Defaults preserve automatic speed detection, no flow control and the full CAN timeout. A successful speed change requires a new identity response. The ELM327 handshake also checks the banner and final acknowledgement. The Renolink cable keeps its verified speed and timing.
 - An explicitly selected second CAN line requires an identified STN and successful `STP 53`. CAN setup uses `STP 53` or `54` and `STPBR` for the selected speed. A failed setup stops the operation. There is no automatic fallback to a different physical bus. These options have scripted tests only.
+- Windows serial connections use writes with a timeout and skip the extra flush, which can block port closure if a link stalls.
 - Ethernet accepts a gateway address and optional port in addition to discovery. The timeout covers connection, activation and ordinary replies. The gateway check asks for entity status and diagnostic power over UDP.
 - The Command tab shows the last 100 adapter exchanges and error counters. CAN scan markers and named ECU opens are recorded in the session log. Write Mode allows individual adapter status queries. Free-form changes to framing and raw bus traffic remain excluded from this input.
 
@@ -192,6 +193,9 @@ Trip recordings are stored locally in `vehicle-trips.json` in the app data folde
 Older estimates in `history.json` are excluded from Trip Stats and CSV exports.
 
 Diagnostics adds a combined HTML and printable report. It reads the car again using the existing fault and readiness commands and records missing replies alongside the results.
+The used car inspection adds a single-pass system profile with a printable and HTML summary of trip length, airbag history, VIN differences and fault records.
+It reads the odometer (A6), ignition counter (Mode 09, 08 or 0B) and paired distance and trip counters since fault clearing (31 and D6) where supported. The system reader supplements these with explicitly named readings from the user's definitions. Coverage depends on the installed units and the history they retain.
+The inspection compares independent A6 readings, counts warm-ups (30), uses total engine runtime (7F), and reads supply voltage, regeneration intervals, traction battery health, cell voltages and distance since programming (42, 8B, B2/BE, B9, C7). Mode 02 frame zero supplies operating conditions for its recorded code. Scanned units using service 22 can also supply manufacturing and programming dates (F18B and F199). Dates accept year-first ASCII or packed decimal with two-digit years interpreted as 1980–2079. Named readings and fault fields supplement the standard values. The report shows measured differences and leaves cause and severity to the inspector.
 Identification reads use ISO 15031-5 Mode 09 over CAN for VIN and calibration information,
 then ISO 14229 identifiers for ECU versions and other identification. The report compares
 live VINs from the ECUs and the connected Ethernet gateway. Identification has a limited

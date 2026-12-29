@@ -106,6 +106,10 @@ impl<A: Adapter> Session<A> {
                 .filter(|d| *d < Duration::from_secs(5)),
         ))
     }
+    pub fn inspection_counters(&mut self) -> Result<obd::InspectionCounters, Error> {
+        self.with_obd(obd::inspection_counters)
+    }
+
     pub fn readiness(&mut self) -> Result<Vec<obd::Readiness>, Error> {
         self.with_obd(|a, l| obd::readiness(a, l))
     }

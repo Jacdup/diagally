@@ -6,7 +6,24 @@ Only values and faults are read. Nothing is written to the car.
 
 This ports the SystemDiagnostic branch of ddt4all ([Jacdup/ddt4all](https://github.com/Jacdup/ddt4all/tree/SystemDiagnostic), `plugins/system_diag_lib`). The code is the `systems` crate; the app only adds the menu.
 
-## How a check runs
+## Used car inspection
+
+Open **Diagnostics → System checks → Used car inspection**. **Start check** automatically looks for supported OBD-II and ISO diagnostics to read standard counters, fault codes and vehicle identification. For additional manufacturer-specific readings, scan the car in **ECU Edit** with the appropriate DDT database first. On supported Renault and Nissan models, this can add details such as airbag history and faults from individual control units.
+
+**Start check** takes one snapshot. **Save HTML** and **Print / Save as PDF** use that snapshot without reading the car again.
+
+- **Average trip length** uses a reported average when available. Otherwise the estimate divides the odometer by an explicit total of engine starts from the same unit. Ignition cycles are displayed separately. This assumes one trip per start and can be skewed by a counter reset, rollover or replacement unit. If those readings are missing, a separate estimate uses distance and trips since faults were cleared, both from the same control unit.
+- **Airbag deployment** looks for explicit deployment flags, counts or fault descriptions. A circuit fault or a crash count alone does not establish deployment. Negative fields are listed by unit and leave the overall history incomplete.
+- **VIN comparison** includes VINs read from the scanned units and live vehicle identification. When they disagree the report lists the VINs and where each was found. A single VIN cannot establish agreement. VINs from approximate matches appear only in unit details as unverified.
+- **Fault records** include stored, pending and permanent codes and individual control unit records, including faults no longer active. The same problem can appear in several records. Cleared faults or earlier deployments may no longer be readable.
+- **Mileage comparison** lists independent odometers and their spread. A difference can reflect rounding or different update intervals. Conflicting readings from one unit are listed separately and excluded from estimates. Average speed uses mileage and total engine hours from the same unit. Idling and electric driving can affect this estimate.
+- **Fault clearing and coverage** show the distance and warm-ups since clearing, completed emissions checks and the number of scanned units with reliable fault lists. Status counts use explicit test results or labels. A stored code alone has unknown activity. A freeze frame shows the operating conditions recorded for its own code. Some units also report occurrence counts and mileage at the first and last occurrences.
+- **Accident records** distinguish crash events, seat belt pretensioner activations and airbag deployments. **Control unit history** lists reported manufacturing and programming dates and distance since programming or replacement where available.
+- **Vehicle condition** shows the readings the car provides, including overheating events, peak engine speed, misfires, oil degradation, filter loads and regeneration intervals, injector corrections, transmission wear and adaptations, battery health, voltage, charging cycles and cell imbalance.
+
+The built-in [inspection profile](../crates/systems/data/used-car.json) uses `"inspection": true` and empty `ecus` and `checks` lists. It checks all scanned units with definitions. Standard readings supply the odometer and ignition cycle count where available. The inspection also looks for named history readings in the user's definitions. Approximate matches are flagged and excluded from the trip and deployment summary.
+
+## How a live check runs
 
 **Start check** reads every ECU taking part, then works out the checkpoints, the findings and the verdict, and does it again until **Stop**:
 

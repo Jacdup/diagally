@@ -6,7 +6,7 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
   import { operating } from "./operations";
-  import type { Card } from "./api";
+  import type { Card, System } from "./api";
   import Icon from "./Icon.svelte";
   import { s } from "./strings";
   import DiagnosticReport from "./DiagnosticReport.svelte";
@@ -15,7 +15,7 @@
   import Readiness from "./Readiness.svelte";
   import SystemChecks from "./SystemChecks.svelte";
 
-  let exporting = $state(false);
+  let exporting = $state.raw<"general" | System>();
   let { cards, expert, inventory, children, tab = $bindable() }: {
     cards: Card[];
     expert: boolean;
@@ -29,7 +29,8 @@
 </script>
 
 {#if exporting}
-  <DiagnosticReport {cards} {inventory} onclose={() => (exporting = false)} />
+  <DiagnosticReport {cards} {inventory} inspection={exporting === "general" ? undefined : exporting}
+    onclose={() => (exporting = undefined)} />
 {:else}
   <nav class="tabs" aria-label={s.screens.diagnostics}>
     {#each tabs as name (name)}
@@ -38,7 +39,7 @@
       </button>
     {/each}
     <span class="grow"></span>
-    <button disabled={$operating} onclick={() => (exporting = true)}>
+    <button disabled={$operating} onclick={() => (exporting = "general")}>
       <Icon name="export" />{s.diagnosticReport.export}
     </button>
   </nav>
@@ -52,6 +53,8 @@
   {:else if tab === "readiness"}
     {#key inventory}<Readiness />{/key}
   {:else}
-    {#key inventory}<SystemChecks scanned={defined.length > 0} />{/key}
+    {#key inventory}
+      <SystemChecks scanned={defined.length > 0} oninspect={(system) => (exporting = system)} />
+    {/key}
   {/if}
 {/if}

@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use diag::db::{EcuEntry, EcuFile, Fault, Match, Obd, Protocol};
+use diag::db::{Addressing, EcuEntry, EcuFile, Fault, Match, Obd, Protocol};
 use diag::identification::{READ_BUDGET, VehicleInformation};
 use diag::obd;
 use diag::session::{Error, Found, Session};
@@ -55,6 +55,14 @@ pub async fn vehicle_information(app: AppHandle) -> Result<VehicleInformation> {
         on_session(state, app, Job::ReadOnly, |session| {
             session.vehicle_information(deadline)
         })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn inspection_counters(app: AppHandle) -> Result<obd::InspectionCounters> {
+    work(app, |state, app| {
+        on_session(state, app, Job::ReadOnly, Session::inspection_counters)
     })
     .await
 }
@@ -312,7 +320,15 @@ pub async fn system_ecus(app: AppHandle, system: System) -> Result<Vec<Taking>> 
                 generation,
                 address: participant.found.address.clone(),
                 bus: participant.found.bus,
-                name: card(db, participant.found).name,
+                name: if system.inspection {
+                    Addressing::builtin()
+                        .names
+                        .get(&participant.found.address)
+                        .map(|(_, description)| description.clone())
+                        .unwrap_or_else(|| card(db, participant.found).name)
+                } else {
+                    card(db, participant.found).name
+                },
                 role: participant.role.map(|role| role.name.clone()),
             })
             .collect())

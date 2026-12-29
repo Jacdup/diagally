@@ -9,7 +9,7 @@ use diag::hex;
 use diag::session::{Adapter, Error, Found, Session};
 use serde::{Deserialize, Serialize};
 
-use crate::{Role, System, fits, values};
+use crate::{Inspection, Role, System, fits, inspection, values};
 
 /// Data names ECUs give their VIN under.
 const VIN_NAMES: [&str; 4] = ["VIN", "V.I.N. in ASCII", "Vin In Ascii", "n° VIN"];
@@ -35,6 +35,7 @@ pub struct Reading {
     /// `None` if they couldn't be read.
     pub faults: Option<Vec<Fault>>,
     pub vin: Option<String>,
+    pub inspection: Option<Inspection>,
     /// What couldn't be read, and why.
     pub problems: Vec<String>,
 }
@@ -157,7 +158,9 @@ pub fn read<A: Adapter>(
     let names = || available.keys().copied();
     let first = previous.is_none();
     let mut wanted = BTreeSet::new();
-    if let Some(role) = part.role {
+    if system.inspection {
+        wanted.extend(names().filter(|name| inspection::wanted(name)));
+    } else if let Some(role) = part.role {
         wanted = checked(system, &role.role, names());
         if first {
             wanted.extend(names().filter(|name| role.owner || system.related.covers(name)));
@@ -211,9 +214,21 @@ pub fn read<A: Adapter>(
             }
         }
     }
+    if system.inspection
+        && let Some(file) = session.ecu()
+    {
+        let mut history = Inspection::from_values(file, &reading.values);
+        history.read_dates(session)?;
+        reading.inspection = Some(history);
+    }
     if first {
         match session.read_faults() {
-            Ok(faults) => reading.faults = Some(faults),
+            Ok(faults) => {
+                if let (Some(history), Some(file)) = (&mut reading.inspection, session.ecu()) {
+                    history.fault_details(file, &faults);
+                }
+                reading.faults = Some(faults);
+            }
             Err(error @ Error::Adapter(elm::Error::Io(_))) => return Err(error),
             Err(error) => reading.note(format!("faults not read ({error})")),
         }
@@ -351,6 +366,8 @@ mod tests {
             ("10C0", "50C0".to_owned()),
             ("2101", "61010105".to_owned()),
             ("2102", "610203".to_owned()),
+            ("22F18B", "62F18B220414".to_owned()),
+            ("22F199", "62F1993230323530333031".to_owned()),
             ("2180", format!("6180{vin}")),
             ("1902FF", "5902FF00123400".to_owned()),
         ];
@@ -364,6 +381,56 @@ mod tests {
             log: Rc::clone(&log),
         };
         (Session::new(fake), log)
+    }
+
+    #[test]
+    fn inspection_reads_manufacturing_and_programming_dates_on_capable_units() {
+        let system = System::built_in()
+            .into_iter()
+            .find(|s| s.inspection)
+            .unwrap();
+        let file = EcuFile::from_json(ECU.replace("2101", "220101").as_bytes()).unwrap();
+        let (mut session, log) = car();
+        let part = Part {
+            ecu: "Test".into(),
+            role: None,
+            approximate: false,
+        };
+        let reading = read(&mut session, file, &system, part, None).unwrap();
+        let history = reading.inspection.unwrap();
+        assert_eq!(history.manufactured.as_deref(), Some("2022-04-14"));
+        assert_eq!(history.programmed.as_deref(), Some("2025-03-01"));
+        assert_eq!(log.borrow()[1..], ["2180", "22F18B", "22F199", "1902FF"]);
+        assert_eq!(reading.faults.unwrap().len(), 1);
+    }
+
+    #[test]
+    fn inspection_reads_history_without_a_role_and_skips_writes() {
+        let system = System::built_in()
+            .into_iter()
+            .find(|s| s.inspection)
+            .unwrap();
+        let definition = ECU
+            .replace("OH_ACCompRequest", "Airbag deployed")
+            .replace("Not requested", "Not deployed")
+            .replace("Requested", "Deployed")
+            .replace("OH_ACCompForbidden", "Odometer")
+            .replace("IH_BlowerSpeed", "Number of engine starts");
+        let file = EcuFile::from_json(definition.as_bytes()).unwrap();
+        let (mut session, log) = car();
+        let part = Part {
+            ecu: "Test".into(),
+            role: None,
+            approximate: false,
+        };
+        let reading = read(&mut session, file, &system, part, None).unwrap();
+        let history = reading.inspection.unwrap();
+        assert_eq!(history.deployed, Some(true));
+        assert_eq!(history.starts, Some(3));
+        assert_eq!(history.odometer_km, None);
+        assert!(reading.vin.is_some());
+        assert_eq!(reading.faults.unwrap().len(), 1);
+        assert!(!log.borrow().contains(&"2E0100".to_owned()));
     }
 
     #[test]

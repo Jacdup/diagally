@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { collect, documentHtml, identifyForReport, reportUnits, reportVin } from "./diagnosticReport.ts";
+import { collect, documentHtml, identifyForReport, reportUnits, reportVin, reportVins } from "./diagnosticReport.ts";
 
 test("compares live VINs and retains each source when they disagree", () => {
   const gateway_vin = "ZZZTEST0000000003";
@@ -16,6 +16,22 @@ test("compares live VINs and retains each source when they disagree", () => {
     { value: obd[0].vin, conflicts: [] });
   assert.deepEqual(reportVin({ obd: [], uds: [], gateway_vin }), { value: gateway_vin, conflicts: [] });
   assert.deepEqual(reportVin({ obd: [], uds: [], gateway_vin: null }), { value: null, conflicts: [] });
+});
+
+test("an inspection compares scanned VINs even when the fault list is unavailable", async () => {
+  const vin = "ZZZTEST0000000001";
+  const card = { address: "01", bus: "CAN", name: "Body" };
+  const data = await collect({
+    obdFaults: async () => ({ readiness: [] }),
+    readEcuFaults: async () => ({ vin, inspection: { can_id: "701" }, faults: null }),
+  }, [card], () => {});
+  assert.equal(data.ecus[0].faults, undefined);
+  const info = { obd: [{ ecu: "701", vin }], uds: [{ ecu: "01", bus: "CAN", vin }], gateway_vin: null };
+  assert.equal(reportVins(info, data.ecus).length, 1);
+  const other = "ZZZTEST0000000002";
+  const result = reportVin({ obd: [], uds: [], gateway_vin: other }, data.ecus);
+  assert.equal(result.value, null);
+  assert.deepEqual(result.conflicts.map((item) => item.vin), [other, vin]);
 });
 
 test("a stalled identification read does not prevent a report", async () => {
@@ -69,4 +85,15 @@ test("standalone report escapes its title and includes print styles", () => {
   assert.ok(!html.includes("<script>"));
   assert.match(html, /article\{color:black\}/);
   assert.match(html, /<article>Ready/);
+});
+
+test("approximate VINs cannot supply the header, corroborate it or contradict it", () => {
+  const info = { obd: [], uds: [], gateway_vin: null };
+  const row = { card: { bus: "CAN", address: "01" }, reading: { approximate: true, vin: "ZZZTEST0000000001" } };
+  assert.deepEqual(reportVin(info, [row]), { value: null, conflicts: [] });
+  for (const vin of [row.reading.vin, "ZZZTEST0000000002"]) {
+    const live = { ...info, gateway_vin: vin };
+    assert.equal(reportVins(live, [row]).length, 1);
+    assert.deepEqual(reportVin(live, [row]), { value: vin, conflicts: [] });
+  }
 });

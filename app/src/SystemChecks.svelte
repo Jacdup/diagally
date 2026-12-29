@@ -5,7 +5,7 @@
   import SystemCheck from "./SystemCheck.svelte";
 
   /** `scanned`: whether ECU Edit's scan matched an ECU to a definition. */
-  let { scanned }: { scanned: boolean } = $props();
+  let { scanned, oninspect }: { scanned: boolean; oninspect: (system: System) => void } = $props();
 
   /** The system being checked, in place of the list. */
   let system = $state.raw<System | null>(null);
@@ -14,16 +14,24 @@
 
 {#if system}
   <Back title={system.name} onback={() => (system = null)} />
-  <SystemCheck {system} />
+  {#if system.inspection}
+    {@const chosen = system}
+    <section class="panel">
+      {#if !scanned}<p class="muted">{s.inspection.scan}</p>{/if}
+      <button class="primary" onclick={() => oninspect(chosen)}>{s.diagnostics.start}</button>
+    </section>
+  {:else}
+    <SystemCheck {system} />
+  {/if}
 {:else}
   <section class="panel">
     <p class="muted">{scanned ? s.diagnostics.intro : s.diagnostics.scanFirst}</p>
     {#await listed then { systems, folder, problems }}
       <div class="cards">
         {#each systems as chosen (chosen.name)}
-          <button class="card" onclick={() => (system = chosen)} disabled={!scanned}>
+          <button class="card" onclick={() => (system = chosen)} disabled={!scanned && !chosen.inspection}>
             <span class="title">{chosen.name}</span>
-            <span class="muted small">{s.diagnostics.checkpoints(chosen.checks.length)}</span>
+            <span class="muted small">{chosen.inspection ? s.inspection.summary : s.diagnostics.checkpoints(chosen.checks.length)}</span>
           </button>
         {/each}
       </div>

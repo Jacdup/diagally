@@ -1,7 +1,9 @@
 <script lang="ts">
   import { getContext, onMount } from "svelte";
-  import { api, type Card, type VehicleInformation } from "./api";
-  import { collect, documentHtml, identifyForReport, reportUnits, reportVin, type Diagnostics } from "./diagnosticReport";
+  import { api, type Card, type InspectionCounters, type System, type VehicleInformation } from "./api";
+  import { collect, documentHtml, identifyForReport, reportUnits, reportVin, reportVins, type Diagnostics } from "./diagnosticReport";
+  import { codeState, faultState, measured } from "./inspection";
+  import InspectionSummary from "./InspectionSummary.svelte";
   import { FaultScans, title } from "./faults";
   import { report, say } from "./notice.svelte";
   import { meanings, type CodeInfo } from "./obdCodes";
@@ -10,11 +12,14 @@
   import "./report.css";
   import css from "./report.css?inline";
 
-  let { cards, inventory, onclose }: {
-    cards: Card[]; inventory: number; onclose: () => void;
+  let { cards, inventory, inspection, onclose }: {
+    cards: Card[]; inventory: number; inspection?: System; onclose: () => void;
   } = $props();
   const scans = getContext<FaultScans>(FaultScans);
   const labels = $derived(s.diagnosticReport);
+  const heading = $derived(inspection?.name ?? labels.title);
+  const history = $derived(s.inspection);
+  let counters = $state.raw<InspectionCounters>();
   const stamp = new Date().toLocaleString();
   const kinds = ["stored", "pending", "permanent"] as const;
   let article = $state<HTMLElement>();
@@ -22,7 +27,7 @@
   let data = $state.raw<Diagnostics>();
   const noIdentification: VehicleInformation = { obd: [], uds: [], gateway_vin: null };
   let identification = $state.raw<VehicleInformation>(noIdentification);
-  const vin = $derived(reportVin(identification));
+  const vin = $derived(reportVin(identification, data?.ecus));
   let sourceInventory = $state<number>();
   const stale = $derived(sourceInventory !== undefined && sourceInventory !== inventory);
   let info = $state.raw<Record<string, CodeInfo>>({});
@@ -30,13 +35,30 @@
   onMount(() => {
     operations.run(async () => {
       sourceInventory = inventory;
+      const system = inspection;
+      const participants = system && cards.some((card) => card.matched !== "unknown")
+        ? await api.systemEcus(system).catch(() => []) : [];
+      const participant = (card: Card) => participants.find((unit) =>
+        unit.address === card.address && unit.bus === card.bus);
+      const units = system ? cards.map((card, index) => ({
+        ...card, name: participant(card)?.name || labels.unnamedUnit(index + 1),
+      })) : cards;
       const result = await collect({
-        ...api,
         obdFaults: () => scans.scanObd(api.obdFaults),
         obdReadiness: () => scans.scanReadiness(api.obdReadiness),
-        readEcuFaults: (card) => scans.ecu(card, () => api.readEcuFaults(card), true),
-      }, cards, (card) => status = s.diagnostics.reading(card.name));
+        readEcuFaults: async (card) => {
+          if (!system) return scans.ecu(card, () => api.readEcuFaults(card), true);
+          const ecu = participant(card);
+          if (!ecu || stale) throw new Error(labels.unavailable);
+          return api.readSystemEcu(system, ecu, null);
+        },
+      }, units, (card) => status = s.diagnostics.reading(card.name));
       if (stale) return;
+      if (system) {
+        status = history.trip;
+        counters = await api.inspectionCounters().catch(() => undefined);
+        if (stale) return;
+      }
       status = labels.readingIdentification;
       identification = await identifyForReport(api.vehicleInformation) ?? noIdentification;
       if (result.obd?.codes.some((code) => code.uds_status === null)) {
@@ -52,7 +74,7 @@
 
   async function save() {
     if (!article) return;
-    const html = documentHtml(labels.title, document.documentElement.lang, css, article.outerHTML);
+    const html = documentHtml(heading, document.documentElement.lang, css, article.outerHTML);
     if (await api.saveDiagnostics(html)) say(labels.saved);
   }
 </script>
@@ -86,11 +108,15 @@
   {@const faultChecks = obd?.services.filter((row) => [3, 7, 10, 0x18, 0x19].includes(row.service)) ?? []}
   {@const available = faultChecks.some((row) => row.status === "Available")}
   <article class="diagnostic-report" bind:this={article}>
-    <h1>{labels.title}</h1>
+    <h1>{heading}</h1>
     {@render fields([
       [s.utilities.vin, vin.conflicts.length ? labels.vinConflict : vin.value ?? labels.vinUnavailable],
       [labels.date, stamp],
     ])}
+    {#if inspection}
+      <InspectionSummary {data} {counters} unitName={units.name}
+        vinCount={reportVins(identification, data.ecus).length} conflict={!!vin.conflicts.length} />
+    {/if}
     {#if vin.conflicts.length}
       <h2>{labels.reportedVins}</h2>
       {@render fields(vin.conflicts.map(({ ecu, bus, vin }): [string, string] => [
@@ -115,7 +141,7 @@
       <p>{labels.identityUnavailable}</p>
     {/each}
 
-    <h2>{s.diagnostics.tabs.obd}</h2>
+    <h2>{inspection ? history.otherFaults : s.diagnostics.tabs.obd}</h2>
     {#if obd}
       {#if obd.codes.length || obd.kwp_codes.length}
         <table class="report-table report-faults">
@@ -128,6 +154,7 @@
           </thead>
           <tbody>
             {#each obd.codes as code}
+              {@const state = inspection && codeState(code)}
               <tr>
                 <td>{units.name(code.ecu)}</td>
                 <td>
@@ -137,7 +164,8 @@
                   {/if}
                 </td>
                 <td>
-                  {#if code.uds_status === null}
+                  {#if state}<div>{history[state]}</div>{/if}
+                  {#if code.uds_status === null || inspection}
                     {kinds.filter((kind) => code[kind]).map((kind) => s.obd.kinds[kind]).join(", ")}
                   {/if}
                 </td>
@@ -158,6 +186,19 @@
       <p>{labels.unavailable}</p>
     {/if}
 
+    {#if inspection && counters?.frames.length}
+      <h2>{history.atFault}</h2>
+      {#each counters.frames as frame}
+        <h3>{units.name(frame.ecu)} · {frame.code}</h3>
+        {@render fields([
+          [history.measurements.rpm, frame.rpm == null ? null : measured(frame.rpm, "rpm")],
+          [history.measurements.speed, frame.speed_kmh == null ? null : measured(frame.speed_kmh, "km/h")],
+          [history.measurements.coolant, frame.coolant_c == null ? null : measured(frame.coolant_c, "°C")],
+          [history.measurements.load, frame.load_percent == null ? null : measured(frame.load_percent, "%")],
+        ])}
+      {/each}
+    {/if}
+
     <h2>{s.diagnostics.tabs.readiness}</h2>
     {#each data.readiness ?? [] as row}
       <h3>{units.name(row.ecu)}</h3>
@@ -174,15 +215,29 @@
       <p>{labels.unavailable}</p>
     {/each}
 
-    <h2>{s.diagnostics.tabs.ecu}</h2>
+    <h2>{inspection ? history.unitFaults : s.diagnostics.tabs.ecu}</h2>
     {#each data.ecus as row}
       <h3>{row.card.name}</h3>
+      {#if row.reading?.approximate}
+        <p>{history.approximate}</p>
+        {#if row.reading.vin}
+          {@render fields([[history.unverifiedVin, row.reading.vin]])}
+        {/if}
+      {/if}
       {#if row.card.identification_rescan_required}<p>{labels.rescanForIdentification}</p>{/if}
       {#if row.faults}
-        {#each row.faults as fault}
+        {#each row.faults as fault, index}
           {#if Object.keys(fault).length}
             {#if title(fault)}<h4>{title(fault)}</h4>{/if}
-            {@render fields(Object.entries(fault))}
+            {#if inspection && !row.reading?.approximate}
+              {@const state = faultState(fault)}
+              {#if state}<p>{history[state]}</p>{/if}
+            {/if}
+            {@const details = row.reading?.inspection?.fault_history[index]}
+            {@render fields(Object.entries(fault).map(([name, text]): [string, string] => {
+              const item = details?.[name];
+              return item ? [history.measurements[item.kind], measured(item.value, item.unit)] : [name, text];
+            }))}
           {/if}
         {:else}
           <p>{s.ecuFaults.none}</p>

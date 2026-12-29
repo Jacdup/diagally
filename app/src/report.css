@@ -61,6 +61,17 @@
 .diagnostic-report .report-table tr {
   break-inside: avoid;
 }
+.diagnostic-report .report-table .alert {
+  color: #a11923;
+  font-weight: 700;
+}
+.diagnostic-report .report-table .review {
+  color: #854700;
+  font-weight: 600;
+}
+.diagnostic-report .report-table .match {
+  color: #146340;
+}
 @media print {
   .diagnostic-report {
     max-width: none;
