@@ -75,8 +75,13 @@ const fn ecu(request_id: &'static str, response_id: &'static str) -> Ecu {
     }
 }
 
+// Keep the receive filter on the engine. This address is never added to
+// ecus or profiles, which also drive identification, diagnostics and clears.
+const FUNCTIONAL_ENGINE: Ecu = ecu("7DF", "7E8");
+
 mod catalog;
 mod field;
+mod suzuki;
 pub use field::{Pid, find, signal};
 use field::{field, record};
 
@@ -102,7 +107,8 @@ pub(crate) struct Link {
     rate: CanBitRate,
     ecus: Vec<Ecu>,
     source: Ecu,
-    dashboard_manufacturer: Option<Manufacturer>,
+    functional: bool,
+    dashboard: Option<suzuki::Layout>,
     profiles: BTreeMap<&'static str, Capabilities>,
     pub supported: Vec<u8>,
     fields: BTreeMap<u8, Vec<u16>>,
@@ -267,7 +273,7 @@ fn discover_pass<A: Adapter + ?Sized>(
                 break;
             }
         }
-        if rejected.contains(&rate) || (source.is_none() && !include_faults) {
+        if rejected.contains(&rate) {
             continue;
         }
         let mut supported: Vec<_> = profiles
@@ -276,11 +282,33 @@ fn discover_pass<A: Adapter + ?Sized>(
             .collect();
         supported.sort_unstable();
         supported.dedup();
+        let mut functional = false;
+        if best < 2 {
+            reach(adapter, rate, FUNCTIONAL_ENGINE)?;
+            match support_bitmap(adapter, false, 0, timing) {
+                Ok(bits) => {
+                    adapter.confirm_obd_rate(rate);
+                    let ids = supported_functional(adapter, bits)?;
+                    if !ids.is_empty() {
+                        functional = true;
+                        source = Some(ELEVEN_BIT[0]);
+                        supported = ids;
+                    }
+                }
+                Err(error) => {
+                    availability(error)?;
+                }
+            }
+        }
+        if source.is_none() && !include_faults {
+            continue;
+        }
         let source_ecu = source.unwrap_or(ecus[0]);
         let mut link = Link {
             rate,
             ecus,
-            dashboard_manufacturer: None,
+            functional,
+            dashboard: None,
             fields: BTreeMap::new(),
             source: source_ecu,
             profiles,
@@ -311,6 +339,17 @@ fn discover_pass<A: Adapter + ?Sized>(
         }
     }
     Ok(None)
+}
+
+fn supported_functional<A: Adapter + ?Sized>(
+    adapter: &mut A,
+    bits: u32,
+) -> Result<Vec<u8>, elm::Error> {
+    // A functional request cannot send flow control to a specific responder.
+    // Allow only one PID at a time with room for the service and PID echo.
+    let mut ids = supported(adapter, false, bits)?;
+    ids.retain(|&id| is_dashboard_pid(id) && record(id).is_some_and(|(len, _)| len <= 5));
+    Ok(ids)
 }
 
 fn supported<A: Adapter + ?Sized>(
@@ -477,43 +516,6 @@ pub(crate) fn vehicle_information<A: Adapter>(
 // A local identifier is specific to the manufacturer and the ECU.
 const SUZUKI_BLOCK: [u8; 2] = [0x21, 0];
 
-// Byte positions count from the positive service byte (61). Where a field
-// has standard PID scaling, reuse the existing decoder.
-const SUZUKI_STANDARD_SIGNALS: [(u8, usize); 12] = [
-    (0x05, 44),  // Coolant temperature
-    (0x06, 19),  // Short-term fuel trim
-    (0x07, 20),  // Long-term fuel trim
-    (0x0B, 43),  // Manifold pressure
-    (0x0C, 37),  // RPM
-    (0x0D, 42),  // Vehicle speed
-    (0x0E, 29),  // Ignition timing
-    (0x0F, 45),  // Intake air temperature
-    (0x11, 66),  // Throttle position
-    (0x2F, 101), // Fuel level
-    (0x33, 46),  // Barometric pressure
-    (0x42, 99),  // Module voltage
-];
-
-// These gauge definitions are only offered by the Swift profile. The generic
-// PID decoder does not use them. F0 and F1 are local dashboard IDs.
-const fn pid(
-    id: u16,
-    unit: &'static str,
-    len: usize,
-    scale: f64,
-    offset: f64,
-    range: (f64, f64),
-) -> Pid {
-    field(id, unit, (0, len * 8), (scale, offset), range)
-}
-
-const SUZUKI_EXTRA_SIGNALS: [(Pid, usize); 4] = [
-    (pid(0x14, "V", 1, 0.005, 0.0, (0.0, 1.275)), 76),
-    (pid(0x15, "V", 1, 0.005, 0.0, (0.0, 1.275)), 77),
-    (pid(0xF0, "ms", 2, 0.001, 0.0, (0.0, 20.0)), 25),
-    (pid(0xF1, "%", 1, 100.0 / 128.0, -100.0, (-25.0, 25.0)), 23),
-];
-
 #[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize, Serialize)]
 pub enum Manufacturer {
     Suzuki,
@@ -522,66 +524,13 @@ pub enum Manufacturer {
 /// The unit is saved alongside each daily reading for offline history.
 pub fn unit(id: u16) -> &'static str {
     signal(id)
-        .or_else(|| {
-            SUZUKI_EXTRA_SIGNALS
-                .iter()
-                .map(|(p, _)| p)
-                .find(|p| p.id == id)
-        })
+        .or_else(|| suzuki::extra(id))
         .map_or("", |p| p.unit)
-}
-
-impl Manufacturer {
-    fn request(self) -> &'static [u8] {
-        match self {
-            Self::Suzuki => &SUZUKI_BLOCK,
-        }
-    }
-
-    fn values(self, reply: &[u8]) -> Result<BTreeMap<u8, f64>, elm::Error> {
-        match self {
-            Self::Suzuki => suzuki_values(reply),
-        }
-    }
-
-    fn dashboard_ids(self) -> Vec<u8> {
-        match self {
-            Self::Suzuki => {
-                let mut ids: Vec<_> = SUZUKI_STANDARD_SIGNALS
-                    .iter()
-                    .map(|&(id, _)| id)
-                    .chain(SUZUKI_EXTRA_SIGNALS.iter().map(|(pid, _)| pid.id as u8))
-                    .collect();
-                ids.sort_unstable();
-                ids
-            }
-        }
-    }
-
-    fn recognizes(self, reply: &[u8], values: &BTreeMap<u8, f64>) -> bool {
-        match self {
-            Self::Suzuki => {
-                // Match unused regions of the verified 146-byte layout, as
-                // well as decoded sensor values. Length and echo alone can
-                // match a different manufacturer's packet.
-                [2..17, 30..36, 52..60, 104..115]
-                    .into_iter()
-                    .all(|range| reply[range].iter().all(|&byte| byte == 0xff))
-                    && [
-                        (0x05, -40.0..=150.0),
-                        (0x0F, -40.0..=150.0),
-                        (0x33, 35.0..=115.0),
-                    ]
-                    .into_iter()
-                    .all(|(id, range)| values.get(&id).is_some_and(|value| range.contains(value)))
-            }
-        }
-    }
 }
 
 impl Link {
     pub(crate) fn dashboard_manufacturers(&self) -> &'static [Manufacturer] {
-        if self.dashboard_manufacturer.is_none()
+        if self.dashboard.is_none()
             && self.rate == CanBitRate::Kbps500
             && !self.supported.iter().any(|&id| is_dashboard_pid(id))
             && self
@@ -600,77 +549,45 @@ impl Link {
         adapter: &mut A,
         manufacturer: Option<Manufacturer>,
     ) -> Result<Vec<u8>, elm::Error> {
-        if let Some(manufacturer) = manufacturer {
-            if !self.dashboard_manufacturers().contains(&manufacturer) {
-                return Err(elm::Error::UnsupportedService);
-            }
-            self.detect_dashboard(adapter, manufacturer, true)?;
-        } else {
-            for &candidate in self.dashboard_manufacturers() {
-                self.detect_dashboard(adapter, candidate, false)?;
-                if self.dashboard_manufacturer.is_some() {
-                    break;
-                }
-            }
+        let choices = self.dashboard_manufacturers();
+        if manufacturer.is_some_and(|m| !choices.contains(&m)) {
+            return Err(elm::Error::UnsupportedService);
+        }
+        if !choices.is_empty() {
+            self.detect_dashboard(adapter, manufacturer)?;
         }
         Ok(self
             .supported
             .iter()
             .copied()
-            .filter(|&id| self.dashboard_manufacturer.is_some() || find(id).is_some())
+            .filter(|&id| self.dashboard.is_some() || find(id).is_some())
             .collect())
     }
 
     fn detect_dashboard<A: Adapter + ?Sized>(
         &mut self,
         adapter: &mut A,
-        manufacturer: Manufacturer,
-        selected: bool,
+        selection: Option<Manufacturer>,
     ) -> Result<(), elm::Error> {
         let engine = ELEVEN_BIT[0];
         reach(adapter, self.rate, engine)?;
-        let result = query(adapter, manufacturer.request()).and_then(|reply| {
-            let values = manufacturer.values(&reply)?;
-            Ok((reply, values))
-        });
-        match result {
-            Ok((reply, values)) if selected || manufacturer.recognizes(&reply, &values) => {
-                self.dashboard_manufacturer = Some(manufacturer);
-                self.source = engine;
-                self.supported = manufacturer.dashboard_ids();
-            }
-            Err(error) if selected || error.requires_reconnect() => return Err(error),
-            _ => {}
+        let reply = match query(adapter, &SUZUKI_BLOCK) {
+            Ok(reply) => reply,
+            Err(error) if error.requires_reconnect() => return Err(error),
+            Err(_) if selection.is_some() => Vec::new(),
+            Err(_) => return Ok(()),
+        };
+        if let Some(layout) = suzuki::Layout::discover(adapter, &reply, selection.is_some())? {
+            self.supported = layout.ids();
+            self.dashboard = Some(layout);
+        } else if selection.is_some() {
+            return Err(elm::Error::Invalid("Unrecognized live data layout".into()));
+        } else {
+            return Ok(());
         }
+        self.source = engine;
         Ok(())
     }
-}
-
-fn suzuki_values(reply: &[u8]) -> Result<BTreeMap<u8, f64>, elm::Error> {
-    let invalid = || elm::Error::Invalid("Unrecognized live data layout".into());
-    if reply.len() != 146 || !reply.starts_with(&[0x61, 0]) {
-        return Err(invalid());
-    }
-    let rpm = u16::from_be_bytes([reply[37], reply[38]]);
-    let mv = u16::from_be_bytes([reply[99], reply[100]]);
-    if rpm > 40000 || !(5000..=20000).contains(&mv) {
-        return Err(invalid());
-    }
-
-    let standard = SUZUKI_STANDARD_SIGNALS
-        .iter()
-        .map(|&(id, offset)| (find(id).expect("mapped standard PID"), offset));
-    let extra = SUZUKI_EXTRA_SIGNALS
-        .iter()
-        .map(|(pid, offset)| (pid, *offset));
-    Ok(standard
-        .chain(extra)
-        .filter_map(|(pid, offset)| {
-            let field = &reply[offset..offset + pid.len()];
-            // The layout uses all-FF fields for unreported values.
-            (!field.iter().all(|&byte| byte == 0xff)).then_some((pid.id as u8, pid.decode(field)?))
-        })
-        .collect())
 }
 
 /// Collect complete records before decoding. An absent optional sensor does
@@ -681,6 +598,24 @@ fn records<A: Adapter + ?Sized>(
     ids: &[u8],
 ) -> Result<BTreeMap<u8, Vec<u8>>, elm::Error> {
     let mut values = BTreeMap::new();
+    if link.functional {
+        if !ids.is_empty() {
+            reach(adapter, link.rate, FUNCTIONAL_ENGINE)?;
+        }
+        for &id in ids {
+            if !link.supported.contains(&id) || values.contains_key(&id) {
+                continue;
+            }
+            match query(adapter, &[CURRENT_DATA, id]).and_then(|reply| parse(&reply, false, &[id]))
+            {
+                Ok(item) => values.extend(item),
+                Err(error) => {
+                    availability(error)?;
+                }
+            }
+        }
+        return Ok(values);
+    }
     // Keep overlapping counters on the same ECU even across a failed read.
     for ecu in
         iter::once(link.source).chain(link.ecus.iter().copied().filter(|e| *e != link.source))
@@ -770,17 +705,8 @@ impl Link {
         adapter: &mut A,
         ids: &[u8],
     ) -> Result<Vec<Pid>, elm::Error> {
-        if self.dashboard_manufacturer.is_some() {
-            return Ok(ids
-                .iter()
-                .filter_map(|&id| {
-                    SUZUKI_EXTRA_SIGNALS
-                        .iter()
-                        .find(|(p, _)| p.id == u16::from(id))
-                        .map(|(p, _)| *p)
-                        .or_else(|| find(id).copied())
-                })
-                .collect());
+        if let Some(layout) = &self.dashboard {
+            return Ok(ids.iter().filter_map(|&id| layout.gauge(id)).collect());
         }
         // Probe only records with a field mask or optional banks. Remember
         // support for this connection, never the actual sensor readings.
@@ -834,14 +760,9 @@ pub(crate) fn read<A: Adapter + ?Sized>(
     if link.supported.is_empty() {
         return Err(elm::Error::UnsupportedService);
     }
-    if let Some(manufacturer) = link.dashboard_manufacturer {
+    if let Some(dashboard) = &link.dashboard {
         reach(adapter, link.rate, link.source)?;
-        let values = manufacturer.values(&query(adapter, manufacturer.request())?)?;
-        return Ok(values
-            .into_iter()
-            .map(|(id, v)| (u16::from(id), v))
-            .filter(|(id, _)| pids.contains(id))
-            .collect());
+        return dashboard.read(adapter, pids);
     }
     let fields: Vec<_> = pids
         .iter()
@@ -1481,7 +1402,8 @@ mod tests {
     fn link(supported: &[u8]) -> Link {
         Link {
             rate: ENGINE.0,
-            dashboard_manufacturer: None,
+            functional: false,
+            dashboard: None,
             fields: BTreeMap::new(),
             source: ELEVEN_BIT[0],
             ecus: ELEVEN_BIT.to_vec(),
@@ -1706,6 +1628,33 @@ mod tests {
     }
 
     #[test]
+    fn functional_discovery_reads_only_single_frame_engine_data() {
+        // The engine ignores physical requests. A long record cannot safely
+        // use functional ISO-TP flow control, even when advertised.
+        let mut car = Car::on(
+            (ENGINE.0, "7DF"),
+            &[
+                ("0100", "410000180001"),
+                ("0120", "412000000001"),
+                ("0140", "414000000001"),
+                ("0160", "416000000002"),
+                ("010C", "410C1770"),
+                ("010D", "410D32"),
+            ],
+        );
+        let mut link = connect(&mut car, None).unwrap();
+        assert_eq!(link.dashboard_ids(&mut car, None).unwrap(), [12, 13]);
+        car.log.clear();
+        let values = read(&mut car, &mut link, &[12, 13]).unwrap();
+        assert_eq!(values, BTreeMap::from([(12, 1500.), (13, 50.)]));
+        assert_eq!(car.log, ["can 7DF Some(Kbps500)", "010C", "010D"]);
+        assert!(!link.ecus.iter().any(|ecu| ecu.request_id == "7DF"));
+        car.log.clear();
+        let _ = read_faults(&mut car, &mut link, None, ProbeTiming::Normal);
+        assert!(!car.log.iter().any(|line| line.contains("7DF")));
+    }
+
+    #[test]
     fn finds_the_bus_the_engine_answers_on() {
         let mut car = Car::on(
             (CanBitRate::Kbps250, "18DA10F1"),
@@ -1808,6 +1757,187 @@ mod tests {
         assert!(session.obd_read(&[13]).unwrap().1.is_none());
     }
 
+    #[test]
+    fn one_suzuki_choice_handles_both_block_lengths() {
+        for len in [146, 210] {
+            let mut block = suzuki_dashboard_block().to_vec();
+            block.resize(len, 0xff);
+            block[6] = 1; // Different unused region, request manual identification.
+            block[66] = 51;
+            block[101] = 153;
+            let reply = hex::upper(&block).leak();
+            let mut car = Car::on(ENGINE, &[("1800FF00", "5800"), ("2100", reply)]);
+            let mut link = connect(&mut car, None).unwrap();
+            assert!(link.dashboard_ids(&mut car, None).unwrap().is_empty());
+            assert_eq!(link.dashboard_manufacturers(), [Manufacturer::Suzuki]);
+            let ids = link
+                .dashboard_ids(&mut car, Some(Manufacturer::Suzuki))
+                .unwrap();
+            assert!(ids.contains(&0x2f));
+            let sample = read(&mut car, &mut link, &[0x11, 0x2f]).unwrap();
+            assert!((sample[&0x11] - 20.).abs() < 1e-9);
+            assert!((sample[&0x2f] - 60.).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn suzuki_requires_rpm_and_voltage_before_accepting_group_one() {
+        for range in [12..14, 28..30] {
+            let mut data = [0; 30];
+            data[..2].copy_from_slice(&[0x61, 1]);
+            data[28..].copy_from_slice(&13000u16.to_be_bytes());
+            data[range].fill(0xff);
+            let mut car = Car::on(
+                ENGINE,
+                &[("1800FF00", "5800"), ("2101", hex::upper(&data).leak())],
+            );
+            let mut link = connect(&mut car, None).unwrap();
+            assert!(
+                link.dashboard_ids(&mut car, Some(Manufacturer::Suzuki))
+                    .is_err()
+            );
+            assert!(!car.log.iter().any(|q| q == "2182"));
+        }
+    }
+
+    #[test]
+    fn suzuki_recovers_missing_group_fields_without_reconnecting() {
+        let mut engine = [0; 30];
+        engine[..2].copy_from_slice(&[0x61, 1]);
+        engine[11..15].copy_from_slice(&[100, 0x05, 0xdc, 42]);
+        engine[28..].copy_from_slice(&13000u16.to_be_bytes());
+        let good: &'static str = hex::upper(&engine).leak();
+        let mut oil = [0; 32];
+        oil[..2].copy_from_slice(&[0x61, 0x51]);
+        oil[11] = 0xff;
+        let mut car = Car::on(
+            ENGINE,
+            &[
+                ("1800FF00", "5800"),
+                ("2101", good),
+                ("2151", hex::upper(&oil).leak()),
+                ("2182", "6182FFFF6900"),
+                ("2105", "610500000FA0138800"),
+            ],
+        );
+        let mut link = connect(&mut car, None).unwrap();
+        let ids = link
+            .dashboard_ids(&mut car, Some(Manufacturer::Suzuki))
+            .unwrap();
+        assert!(ids.contains(&0x5c) && ids.contains(&0xf2) && ids.contains(&0xf3));
+        assert!(!ids.contains(&0x3c));
+        let wanted = [5, 12, 13, 66, 0x5c, 0xf2, 0xf3];
+        let first = read(&mut car, &mut link, &wanted).unwrap();
+        assert_eq!(first[&12], 1500.);
+        assert!(!first.contains_key(&0xf2) && !first.contains_key(&0x5c));
+        engine[12..14].fill(255);
+        engine[28..].fill(255);
+        oil[11] = 120;
+        car = car.with(
+            "7E0",
+            &[
+                ("2101", hex::upper(&engine).leak()),
+                ("2151", hex::upper(&oil).leak()),
+                ("2182", "61826A006900"),
+            ],
+        );
+        assert_eq!(
+            read(&mut car, &mut link, &wanted).unwrap(),
+            BTreeMap::from([(5, 60.), (13, 42.), (0x5c, 80.), (0xf2, 66.), (0xf3, 65.)])
+        );
+        car = car.with("7E0", &[("2101", good), ("2182", "61826A00690000")]);
+        let last = read(&mut car, &mut link, &wanted).unwrap();
+        assert_eq!((last[&12], last[&66]), (1500., 13.));
+        assert!(!last.contains_key(&0xf2));
+    }
+
+    fn long_suzuki_block() -> Vec<u8> {
+        let mut block = vec![0xff; 210];
+        block[..2].copy_from_slice(&[0x61, 0]);
+        block[2..6].copy_from_slice(&[0, 1, 2, 0]);
+        block[37..39].copy_from_slice(&6000u16.to_be_bytes());
+        block[42..47].copy_from_slice(&[30, 40, 119, 70, 96]);
+        block[99..101].copy_from_slice(&13000u16.to_be_bytes());
+        block
+    }
+
+    #[test]
+    fn suzuki_uses_the_long_block_when_smaller_groups_are_unsupported() {
+        let reply = hex::upper(&long_suzuki_block()).leak();
+        let mut car = Car::on(
+            ENGINE,
+            &[
+                ("0100", "7F0111"),
+                ("22F400", "7F2211"),
+                ("1800FF00", "5800"),
+                ("2100", reply),
+                ("2101", "7F2131"),
+            ],
+        );
+        let mut link = connect(&mut car, None).unwrap();
+        let ids = link.dashboard_ids(&mut car, None).unwrap();
+        assert!(ids.contains(&12) && ids.contains(&13) && ids.contains(&0x2f));
+        car.log.clear();
+        assert_eq!(
+            read(&mut car, &mut link, &[5, 12, 13, 66]).unwrap(),
+            BTreeMap::from([(5, 79.), (12, 1500.), (13, 30.), (66, 13.)])
+        );
+        assert_eq!(car.log, ["can 7E0 Some(Kbps500)", "2100"]);
+        let wrong = hex::upper(&suzuki_dashboard_block()).leak();
+        car = car.with("7E0", &[("2100", wrong)]);
+        assert!(read(&mut car, &mut link, &[12]).is_err());
+    }
+
+    #[test]
+    fn suzuki_groups_poll_once_each_and_tolerate_an_optional_dropout() {
+        let mut small = vec![0; 30];
+        small[..2].copy_from_slice(&[0x61, 1]);
+        small[10..15].copy_from_slice(&[96, 120, 0x05, 0xdc, 50]);
+        small[28..30].copy_from_slice(&13750u16.to_be_bytes());
+        let block: &'static str = hex::upper(&small).leak();
+        let mut car = Car::on(
+            ENGINE,
+            &[
+                ("1800FF00", "5800"),
+                ("2101", block),
+                ("2103", "6103000080904080"),
+                ("2105", "610500000FA01388"),
+                ("2182", "618269006A00"),
+                ("2185", "61850480"),
+                ("2104", "610300"),
+            ],
+        );
+        let mut link = connect(&mut car, None).unwrap();
+        let ids = link
+            .dashboard_ids(&mut car, Some(Manufacturer::Suzuki))
+            .unwrap();
+        assert!(ids.contains(&0x06) && !ids.contains(&0x15));
+        let gauges = link.signals(&mut car, &ids).unwrap();
+        assert_eq!(gauges.len(), ids.len());
+        car.log.clear();
+        let values = read(&mut car, &mut link, &[12, 13, 66, 0x3c, 0xf2, 0xa4]).unwrap();
+        assert_eq!(
+            values,
+            BTreeMap::from([
+                (12, 1500.),
+                (13, 50.),
+                (66, 13.75),
+                (0x3c, 360.),
+                (0xf2, 65.),
+                (0xa4, 4.)
+            ])
+        );
+        assert_eq!(
+            car.log,
+            ["can 7E0 Some(Kbps500)", "2101", "2105", "2182", "2185"]
+        );
+        car = car.with("7E0", &[("2101", block), ("2105", "610500")]);
+        assert_eq!(
+            read(&mut car, &mut link, &[13, 0x3c]).unwrap(),
+            BTreeMap::from([(13, 50.)])
+        );
+    }
+
     fn suzuki_dashboard_block() -> [u8; 146] {
         let mut block = [0xff; 146];
         block[..2].copy_from_slice(&[0x61, 0]);
@@ -1823,16 +1953,46 @@ mod tests {
         let car = Car::on(ENGINE, &[("1800FF00", "5800"), ("2100", reply)]);
         let mut session = crate::session::Session::new(car);
         session.obd_faults().unwrap();
-        assert_eq!(
-            session.obd_pids().unwrap(),
-            Manufacturer::Suzuki.dashboard_ids()
-        );
+        assert_eq!(session.obd_pids().unwrap(), suzuki::block_ids());
         assert!(session.dashboard_manufacturers().is_empty());
         assert_eq!(
             session.obd_read(&[12, 13, 66]).unwrap().0,
             BTreeMap::from([(12, 1500.), (13, 32.), (66, 13.25)])
         );
         assert!(session.obd_faults().unwrap().targets.is_empty());
+    }
+
+    #[test]
+    fn suzuki_prefers_a_valid_reading_then_the_block_for_shared_fields() {
+        let mut block = suzuki_dashboard_block();
+        // Both trims are missing in the block. Only the long-term trim
+        // is available in group 03 at discovery.
+        let group = "61030000FF908000";
+        let mut car = Car::on(
+            ENGINE,
+            &[
+                ("1800FF00", "5800"),
+                ("2100", hex::upper(&block).leak()),
+                ("2103", group),
+            ],
+        );
+        let mut link = connect(&mut car, None).unwrap();
+        link.dashboard_ids(&mut car, None).unwrap();
+        let trims = [0x06, 0x07];
+        assert_eq!(
+            read(&mut car, &mut link, &trims).unwrap(),
+            BTreeMap::from([(7, 12.5)])
+        );
+
+        block[19] = 96;
+        car = car.with(
+            "7E0",
+            &[("2100", hex::upper(&block).leak()), ("2103", group)],
+        );
+        assert_eq!(
+            read(&mut car, &mut link, &trims).unwrap(),
+            BTreeMap::from([(6, -25.), (7, 12.5)])
+        );
     }
 
     #[test]
@@ -1870,7 +2030,7 @@ mod tests {
             session
                 .select_dashboard_manufacturer(generation, Manufacturer::Suzuki)
                 .unwrap(),
-            Manufacturer::Suzuki.dashboard_ids()
+            suzuki::block_ids()
         );
         session.replace_adapter(car()).unwrap();
         assert!(session.obd_pids().unwrap().is_empty());
@@ -1893,10 +2053,10 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_standard_oxygen_sensor_without_requesting_a_swift_block() {
+    fn reads_the_standard_oxygen_sensor_without_requesting_a_suzuki_block() {
         let mut car = Car::on(ENGINE, &[("0100", "410000100800"), ("0115", "41156480")]);
         // The standard bitmap has engine speed and PID 15, whose generic
-        // response would be a different layout from the Swift voltage field.
+        // response would be a different layout from the Suzuki voltage field.
         let mut link = connect(&mut car, None).unwrap();
         assert_eq!(link.supported, [0x0c, 0x15]);
         assert_eq!(link.dashboard_ids(&mut car, None).unwrap(), [0x0c, 0x15]);
@@ -1908,7 +2068,7 @@ mod tests {
     }
 
     #[test]
-    fn decodes_swift_sensors_and_omits_unavailable_bytes() {
+    fn decodes_suzuki_sensors_and_omits_unavailable_bytes() {
         let mut block = [0xff; 146];
         block[..2].copy_from_slice(&[0x61, 0]);
         for (offset, byte) in [
@@ -1949,7 +2109,7 @@ mod tests {
             (0xf0, 2.75),
             (0xf1, 12.5),
         ];
-        let values = suzuki_values(&block).unwrap();
+        let values = suzuki::block_values(&block).unwrap();
         assert_eq!(values.len(), expected.len());
         for (id, value) in expected {
             assert!((values[&id] - value).abs() < 1e-9, "PID {id:02X}");
@@ -1957,23 +2117,23 @@ mod tests {
 
         block[25..27].fill(0xff);
         block[44] = 0xff;
-        let values = suzuki_values(&block).unwrap();
+        let values = suzuki::block_values(&block).unwrap();
         assert!(!values.contains_key(&0xf0));
         assert!(!values.contains_key(&0x05));
         assert_eq!(values[&0x0c], 2000.);
     }
 
     #[test]
-    fn refuses_wrong_swift_layout_and_out_of_range_values() {
+    fn refuses_wrong_suzuki_layout_and_out_of_range_values() {
         let mut block = [0xff; 146];
         block[..2].copy_from_slice(&[0x61, 0]);
-        assert!(suzuki_values(&block).is_err());
+        assert!(suzuki::block_values(&block).is_err());
         block[37..39].fill(0);
         block[99..101].copy_from_slice(&12000u16.to_be_bytes());
-        assert_eq!(suzuki_values(&block).unwrap()[&12], 0.);
-        assert!(suzuki_values(&block[..145]).is_err());
+        assert_eq!(suzuki::block_values(&block).unwrap()[&12], 0.);
+        assert!(suzuki::block_values(&block[..145]).is_err());
         block[1] = 1;
-        assert!(suzuki_values(&block).is_err());
+        assert!(suzuki::block_values(&block).is_err());
         let mut car = Car::on(ENGINE, &[("0100", "410000180000"), ("1800FF00", "5800")]);
         let mut link = connect(&mut car, None).unwrap();
         assert!(

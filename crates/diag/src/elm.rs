@@ -494,7 +494,10 @@ impl<T: Transport> Elm<T> {
         self.mark("Init CAN");
         let extended = tx.len() > 3;
         let manual_flow = self.flow == Flow::Manual;
-        let flow_control = if manual_flow {
+        // A broadcast must never trigger automatic ISO-TP flow control,
+        // including on chips that normally reassemble replies themselves.
+        let functional = tx == "7DF";
+        let flow_control = if manual_flow || functional {
             command::AUTO_FLOW_CONTROL_OFF
         } else {
             command::AUTO_FLOW_CONTROL_ON
@@ -512,7 +515,7 @@ impl<T: Transport> Elm<T> {
         // An STN chip does ISO-TP itself: it adds and strips the frame headers
         // (CAF1), splits and joins messages (STCSEGT, STCSEGR) and answers the
         // ECU's first frames (STCFCPA). Plain ELMs get CAF0 again, as in ddt4all.
-        let isotp = self.stn_isotp();
+        let isotp = !functional && self.stn_isotp();
         let formatting = if isotp {
             [
                 command::CAN_FORMATTING_ON,
@@ -536,14 +539,14 @@ impl<T: Transport> Elm<T> {
         .chain(formatting.iter().copied())
         .chain([flow_control])
         .map(String::from);
-        let addressing: Vec<String> = header
-            .into_iter()
-            .chain([
+        let mut addressing = header;
+        if !functional {
+            addressing.extend([
                 format!("{} {tx}", command::SET_FLOW_CONTROL_HEADER),
                 command::FLOW_CONTROL_CONTINUE_WITHOUT_LIMITS.into(),
                 command::USE_CUSTOM_FLOW_CONTROL_HEADER_AND_DATA.into(),
-            ])
-            .collect();
+            ]);
+        }
         let mut protocol = vec![
             self.can_timeout.clone(),
             command::ADAPTIVE_TIMING_OFF.into(),
@@ -589,6 +592,10 @@ impl<T: Transport> Elm<T> {
             }
             self.mask_fault_reads = true;
             return self.connect_can(&tx, &rx, rate);
+        }
+        if functional {
+            // Protocol selection can reset adapter settings.
+            self.configure(command::AUTO_FLOW_CONTROL_OFF)?;
         }
         if self.is_renolink() {
             self.configure(renolink::REPLY_TIMEOUT)?;
@@ -905,6 +912,9 @@ impl<T: Transport> Elm<T> {
             Bus::KLine { .. } => self
                 .kline_request(&payload)
                 .and_then(|reply| self.await_pending(&payload, reply)),
+            Bus::Can { ref request_id, .. } if request_id == "7DF" => {
+                self.functional_read(&payload)
+            }
             Bus::Can { .. } => self
                 .keep_session_alive()
                 .and_then(|()| self.can_request(&payload))
@@ -980,6 +990,32 @@ impl<T: Transport> Elm<T> {
             _ if self.bus == Bus::None => Err(Error::NotConnected),
             _ => Ok(()),
         }
+    }
+
+    // Never ask for consecutive frames or send a tester present on 7DF.
+    fn functional_read(&mut self, payload: &[u8]) -> Result<Vec<u8>, Error> {
+        if !matches!(payload, [0x01, _]) {
+            return Err(Error::UnsupportedService);
+        }
+        let reply = if self.is_renolink() {
+            self.renolink_exchange(payload)?
+        } else {
+            self.send_paced(payload, false)?
+        };
+        if reply
+            .frames
+            .iter()
+            .any(|frame| frame.len() > 8 || !matches!(frame.first(), Some(1..=7)))
+        {
+            return Err(Error::Frames(isotp::Error::BadReply(
+                "expected a single-frame response",
+            )));
+        }
+        let message = reply.reassemble(payload)?;
+        if is_pending(&message) {
+            return Err(Error::PendingTimeout);
+        }
+        Ok(message)
     }
 
     fn can_request(&mut self, payload: &[u8]) -> Result<Vec<u8>, Error> {
@@ -1393,6 +1429,64 @@ mod tests {
         ])
     }
 
+    fn functional_setup() -> Script {
+        oks(&[
+            "AT WS",
+            "AT E1",
+            "AT S0",
+            "AT H0",
+            "AT L0",
+            "AT AL",
+            "AT CAF0",
+            "AT CAF0",
+            "AT CFC0",
+            "AT SH 7DF",
+            "AT ST FF",
+            "AT AT 0",
+            "AT SP 6",
+            "AT CAF0",
+            "AT S0",
+            "AT AL",
+            "AT AT 1",
+            "AT CRA 7E8",
+            "AT CFC0",
+        ])
+    }
+
+    #[test]
+    fn functional_reads_never_send_flow_control_or_follow_pending() {
+        for (flow, stn) in [
+            (Flow::Auto, None),
+            (Flow::Manual, None),
+            (Flow::Auto, Stn::parse("STN2255 v5.10.3")),
+        ] {
+            let mut script = functional_setup();
+            script.extend([
+                says("020100", &["100A410000180000"]),
+                says("020100", &["037F0178"]),
+                says("020100", &["06410000180000"]),
+            ]);
+            let mut adapter = elm(script, Bus::None);
+            adapter.flow = flow;
+            adapter.stn = stn;
+            adapter
+                .connect_can("7DF", "7E8", Some(CanBitRate::Kbps500))
+                .unwrap();
+            assert!(adapter.request(&[4]).is_err());
+            assert!(adapter.request(&[1, 0, 1]).is_err());
+            assert!(matches!(
+                adapter.request(&[1, 0]),
+                Err(Error::Frames(isotp::Error::BadReply(_)))
+            ));
+            assert!(matches!(
+                adapter.request(&[1, 0]),
+                Err(Error::PendingTimeout)
+            ));
+            assert_eq!(adapter.request(&[1, 0]).unwrap(), [0x41, 0, 0, 0x18, 0, 0]);
+            adapter.transport.assert_finished();
+        }
+    }
+
     fn kline() -> Bus {
         Bus::KLine {
             address: "7A".into(),
@@ -1661,6 +1755,8 @@ mod tests {
                 script.extend([ok("AT ST 20"), says(request, &["NO DATA"]), ok("AT ST FF")]);
             }
         }
+        script.extend(functional_setup());
+        script.extend([ok("AT ST 20"), says("020100", &["NO DATA"]), ok("AT ST FF")]);
         for n in 0..8 {
             script.extend(setup(
                 &format!("{:X}", 0x7e0 + n),

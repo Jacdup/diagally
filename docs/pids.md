@@ -2,7 +2,7 @@
 
 The catalogue covers 211 current-data PIDs and 700 selectable measurements and
 states. The wire IDs run from 01 through DC except the support bitmaps, AD,
-CA and DB. There are no definitions here for DD through FF. The Swift profile
+CA and DB. There are no definitions here for DD through FF. The Suzuki profile
 has its own local measurements. The list has been checked against the public
 sources below. Completeness against the current licensed SAE Digital Annex
 has not been verified.
@@ -13,10 +13,10 @@ has not been verified.
   define current-data reads. The app uses service 01 and the corresponding
   F4xx identifiers with service 22 under [ISO 27145](https://www.iso.org/standard/46276.html),
   ISO 14229 and SAE J1979-2. Both paths use the same decoder.
-- ISO 15765-2 and ISO 15765-4 carry the requests on CAN. The existing physical
-  addressing and adapter restrictions still apply. Generic reads over
+- ISO 15765-2 and ISO 15765-4 carry the requests on CAN. When physical discovery yields no gauges,
+  service 01 can also use 7DF for single-frame readings from 7E8. Generic reads over
   ISO 14230-4 K-line, SAE J1850 and DoIP are outside this implementation.
-  The existing KWP2000 fault and Swift reads remain separate.
+  KWP2000 fault reads and the Suzuki dashboard profile remain separate.
 - [SAE J2012](https://saemobilus.sae.org/standards/supplements) defines trouble
   codes. A freeze-frame cause is displayed as a trouble code. Stored fault
   lists, other freeze-frame services, test results, vehicle identification

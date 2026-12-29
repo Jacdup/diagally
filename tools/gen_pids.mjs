@@ -27,6 +27,7 @@ const names = {
   16: "Air flow", 17: "Throttle", 31: "Engine runtime", 47: "Fuel level", 49: "Distance since faults cleared",
   51: "Air pressure", 66: "Battery", 70: "Outside temperature", 81: "Fuel type", 92: "Oil temperature",
   94: "Fuel rate", 166: "Odometer", 240: "Injection pulse width", 241: "Total fuel trim",
+  242: "Transmission fluid temperature", 243: "Torque converter temperature",
 };
 const ranges = {
   5: [-40,130], 6: [-25,25], 7: [-25,25], 12: [0,7000], 13: [0,220], 15: [-40,80],

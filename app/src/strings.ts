@@ -563,6 +563,8 @@ const en = {
       0xdc: "Total run time with EI-AECD #21 timer 1 active",
       0xf0: "Injection pulse width",
       0xf1: "Total fuel trim",
+      0xf2: "Transmission fluid temperature",
+      0xf3: "Torque converter temperature",
       0x101: "Number of DTCs stored in this ECU",
       0x103: "Fuel system 2 status",
       0x106: "Short term fuel trim, bank 3",

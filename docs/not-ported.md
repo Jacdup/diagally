@@ -213,8 +213,14 @@ checks for slower responders before discovery reports failure.
 If an address format only yields fault responders, discovery also checks the
 other format at the confirmed bitrate for dashboard values. Fault reports
 include the responders from both probed formats.
-Functional CAN requests with multiple source IDs are still unsupported. Discovery
-uses physical requests to 7E0-7E7 or 18DA10F1 and 18DA18F1. The [standard readings](pids.md) on Dashboards and Logs include
+Discovery uses physical requests to 7E0-7E7 or 18DA10F1 and 18DA18F1.
+When neither format provides gauges, it tries service 01 on 7DF with
+the receive filter fixed to 7E8. Only single-frame readings are requested,
+one PID at a time. The adapter disables automatic flow control and skips
+STN pairing on 7DF. The host rejects segmented replies and never sends
+a continuation or tester present on this route. This route never supplies
+fault or clear targets.
+Functional requests with multiple source IDs are still unsupported. The [standard readings](pids.md) on Dashboards and Logs include
 values unique to other responders. A source with engine speed is preferred
 for shared PIDs. Faults can come from other addresses. Service 01 and
 UDS F4 identifiers are checked separately. Conventional services 03, 07 and 0A
@@ -229,19 +235,41 @@ ECUs and reuses confirmed KWP routing. A positive reply must contain the adverti
 number of two-byte codes and their status bytes. The app shows these raw values
 per ECU and never uses them to authorize a clear.
 
-If OBD and UDS offer no dashboard values, Dashboards tries the 21 00 engine
-block on a 500 kbit/s KWP engine at 7E0. It recognizes the 146-byte Suzuki
-layout tested on the 2024 Swift using the reply length, unused byte ranges and
-sensor values. When the signature is inconclusive, the driver can select a
-manufacturer. An explicit Suzuki selection still checks the echo, length, RPM
-and voltage before accepting the block. Both routes apply to the current
-connection only.
+If standard OBD and UDS offer no dashboard values, Dashboards tries the
+21 00 engine block on a 500 kbit/s KWP engine at 7E0. A single Suzuki
+profile detects 146-byte and 210-byte layouts using the reply echo, unused
+regions and sensor ranges. Selecting Suzuki manually relaxes the signature
+check. Length, echo, RPM and voltage checks still apply. A change in block
+length during polling invalidates that sample.
 
-The Swift's RPM and voltage were checked on the car. Other fields share
-offsets and scales with the [Jimny ECM data block](https://www.bigjimny.com/mediawiki/index.php/ECU_diagnostic_CAN_addresses#ECM_data_block_(21_00)_layout).
-All-FF fields are unavailable for that sample. The dashboard still offers every
-mapped gauge. Other Suzuki layouts need separate
-verification before they can supply gauges.
+The two layouts share 16 gauge definitions. The [Jimny engine data reference](https://www.bigjimny.com/mediawiki/index.php/ECU_diagnostic_CAN_addresses#ECM_data_block_(21_00)_layout)
+documents these sensor positions in the longer block. The shorter block's
+RPM and voltage were checked on a Swift. Longer blocks have been replayed
+from a Baleno, but the individual readings still need live verification.
+An all-FF field is unavailable for that sample and can appear later.
+
+The profile also checks groups 21 01, 03, 04, 05, 06, 51, 82 and 85.
+Manual selection can use 21 01 when 21 00 is unavailable. Each connection
+keeps its own list of supported readings. A group is polled once per sample
+only when a chosen field needs it.
+
+For those groups the decoder accepts only the exact field spans in the
+referenced definitions (28, 6, 11, 6, 10, 30, 4 and 2 bytes respectively,
+excluding the two-byte echo). Shorter and longer layouts are ignored.
+These widths come from the full field definitions, including fields not
+displayed in diagally. They still need confirmation with vehicle captures.
+Group 01 must have plausible RPM and voltage at discovery. Later FF fields
+are omitted individually. A recognized group keeps its gauges selectable
+even when their first sample is unavailable. For a shared gauge, discovery
+prefers a source with a reading. If neither has a reading, the main block
+supplies later samples.
+The fault lamp and timers in 21 06 are dashboard readings only. They
+never authorize a clear or populate a diagnostic readiness report.
+Field references include
+[OBDium 2.0](https://github.com/provrb/obdium/tree/v2.0.0) and
+[OBDb's Suzuki Baleno definitions](https://github.com/OBDb/Suzuki-Baleno/blob/main/signalsets/v3/default.json)
+(CC BY-SA 4.0), adapted to diagally's gauge IDs and units.
+
 Generic OBD over K-line, J1850 and DoIP is unsupported.
 
 ## Trip stats
