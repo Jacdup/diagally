@@ -11,6 +11,7 @@
 //! [`evaluate`] the readings into checkpoints, findings and one verdict. Only
 //! reads and fault reads are sent: nothing here changes the car.
 
+mod inspection;
 mod read;
 mod report;
 mod values;
@@ -19,6 +20,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
+pub use inspection::Inspection;
 pub use read::{Part, Participant, Reading, participants, read};
 pub use report::{Finding, Kind, Level, Outcome, Report, State, Verdict, evaluate};
 
@@ -34,6 +36,9 @@ pub struct System {
     /// What the user does before and during the check.
     #[serde(default)]
     pub instructions: String,
+    /// Collect vehicle history once across all units instead of testing a control chain.
+    #[serde(default)]
+    pub inspection: bool,
     /// The ECUs taking part, by role.
     pub ecus: Vec<Role>,
     /// Which values of the ECUs that don't own the system belong to it.
@@ -145,6 +150,9 @@ impl System {
     /// and values it can't test.
     pub fn parse(json: &str) -> Result<Self, String> {
         let system: Self = serde_json::from_str(json).map_err(|e| e.to_string())?;
+        if system.inspection && (!system.ecus.is_empty() || !system.checks.is_empty()) {
+            return Err("A used car inspection has no roles or checkpoints.".into());
+        }
         let roles: BTreeSet<&str> = system.ecus.iter().map(|r| r.role.as_str()).collect();
         for check in &system.checks {
             let named = check.expect.iter().flat_map(|e| &e.read).map(|s| &s.ecu);

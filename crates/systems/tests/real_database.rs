@@ -13,7 +13,7 @@ fn database() -> Database {
     Database::open(path).expect("database opens")
 }
 
-/// Two passes over every ECU taking part, as the app makes before its first verdict.
+/// Run live checks twice, or make a single inspection pass.
 fn check<A: Adapter>(
     session: &mut Session<A>,
     db: &mut Database,
@@ -25,7 +25,8 @@ fn check<A: Adapter>(
         .map(|p| (p.href.to_owned(), p.role, p.approximate))
         .collect();
     let mut readings = vec![None; taking.len()];
-    for _ in 0..2 {
+    let passes = if system.inspection { 1 } else { 2 };
+    for _ in 0..passes {
         for ((href, role, approximate), reading) in taking.iter().zip(&mut readings) {
             let part = Part {
                 ecu: db.ecus[href].name.clone(),
@@ -69,6 +70,14 @@ fn checks_a_simulated_car() {
     let found = session.scan(&db, Some("X84"), |_, _, _| {}).expect("scans");
     for system in System::built_in() {
         let (report, readings) = check(&mut session, &mut db, &system, &found);
+        if system.inspection {
+            assert!(
+                readings
+                    .iter()
+                    .any(|r| r.inspection.is_some() && (r.faults.is_some() || r.answered > 0))
+            );
+            continue;
+        }
         show(&system, &report, &readings);
         assert!(
             report.checks.iter().any(|o| o.state != State::Unavailable),
@@ -85,7 +94,10 @@ fn checks_ecus_picked_by_hand() {
     let mut db = database();
     let mut session = Session::new(Simulator::new(database()));
     let mut found = session.scan(&db, Some("X84"), |_, _, _| {}).expect("scans");
-    let system = System::built_in().remove(0);
+    let system = System::built_in()
+        .into_iter()
+        .find(|s| !s.inspection)
+        .unwrap();
     let owner = system
         .ecus
         .iter()

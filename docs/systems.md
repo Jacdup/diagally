@@ -6,7 +6,20 @@ Only values and faults are read. Nothing is written to the car.
 
 This ports the SystemDiagnostic branch of ddt4all ([Jacdup/ddt4all](https://github.com/Jacdup/ddt4all/tree/SystemDiagnostic), `plugins/system_diag_lib`). The code is the `systems` crate; the app only adds the menu.
 
-## How a check runs
+## Used car inspection
+
+Open **Diagnostics → System checks → Used car inspection**. Scan the car first for the widest coverage. Without a scan you can still check the standard counters, fault codes and identification that the car provides.
+
+**Start check** takes one snapshot. **Save HTML** and **Print / Save as PDF** use that snapshot without reading the car again.
+
+- **Average trip length** uses a reported average when available. Otherwise the estimate divides the odometer by the number of engine starts. This assumes one trip per start and can be skewed by a counter reset, rollover or replacement unit. If those readings are missing, a separate estimate uses distance and trips since faults were cleared, both from the same control unit.
+- **Airbag deployment** looks for explicit deployment flags, counts or fault descriptions. A circuit fault or a crash count alone does not establish deployment. Missing history is shown as unavailable.
+- **VIN comparison** includes VINs read from the scanned units and live vehicle identification. When they disagree the report lists the VINs and where each was found. A single VIN cannot establish agreement.
+- **Fault records** include stored, pending and permanent codes and individual control unit records, including faults no longer active. The same problem can appear in several records. Cleared faults or earlier deployments may no longer be readable.
+
+The built-in [inspection profile](../crates/systems/data/used-car.json) uses `"inspection": true` and empty `ecus` and `checks` lists. It checks all scanned units with definitions. Standard readings supply the odometer and start count where available. The inspection also looks for named history readings in the user's definitions. Approximate matches are flagged and excluded from the trip and deployment summary.
+
+## How a live check runs
 
 **Start check** reads every ECU taking part, then works out the checkpoints, the findings and the verdict, and does it again until **Stop**:
 

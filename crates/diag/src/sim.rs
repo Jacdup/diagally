@@ -197,7 +197,12 @@ impl<R: Read + Seek> Adapter for Simulator<R> {
             _ => None,
         };
         let reply = match (obd, payload) {
-            (Some(OBD_ENGINE), [0x09, 0x00]) => Some(vec![0x49, 0x00, 0x54, 0x40, 0x00, 0x00]),
+            (Some(OBD_ENGINE), [0x09, 0x00]) => Some(vec![0x49, 0x00, 0x55, 0x40, 0x00, 0x00]),
+            (Some(OBD_ENGINE), [0x09, 0x08]) => {
+                let mut reply = vec![0x49, 0x08, 16, 0, 100, 0x01, 0xf4];
+                reply.resize(35, 0);
+                Some(reply)
+            }
             (Some(OBD_ENGINE), [0x09, 0x02]) => {
                 Some([&[0x49, 0x02, 0x01][..], b"ZZZTEST0000000001"].concat())
             }
@@ -571,6 +576,14 @@ mod tests {
         assert_eq!(adapter.request(&[0x21, 1]).unwrap(), [0x61, 1, 5]);
         assert!(adapter.request(&[0x21, 0x80]).is_err());
         assert!(adapter.request(&[0x22, 0xf1, 0xa0]).is_err());
+    }
+
+    #[test]
+    fn inspection_can_estimate_trip_length_in_demo_without_a_database() {
+        let mut session = Session::new(Simulator::new(Database::empty()));
+        let counters = session.inspection_counters().unwrap();
+        assert_eq!(counters.starts, Some(500));
+        assert!(counters.odometer_km.unwrap() >= 10000.0);
     }
 
     #[test]

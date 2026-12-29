@@ -96,6 +96,7 @@ export type Progress = {
  */
 export type System = {
   name: string;
+  inspection: boolean;
   instructions: string;
   ecus: { role: string; name: string }[];
   checks: { title: string; precondition: boolean; independent: boolean }[];
@@ -115,9 +116,26 @@ export type Taking = { generation: number;
   /** Its role's name; without one, it is read only for its VIN and faults. */
   role: string | null;
 };
+export type InspectionCounters = {
+  odometer_km: number | null;
+  starts: number | null;
+  distance_since_clear_km: number | null;
+  trips_since_clear: number | null;
+};
+export type Inspection = {
+  can_id: string | null;
+  average_km: number | null;
+  odometer_km: number | null;
+  starts: number | null;
+  deployed: boolean | null;
+};
 /** What was read from one ECU for a system; handed back for the next read. */
 export type Reading = {
   ecu: string;
+  faults: Fault[] | null;
+  vin: string | null;
+  inspection: Inspection | null;
+  approximate: boolean;
   role: string | null;
   values: Record<string, string | null>;
   problems: string[];
@@ -381,6 +399,7 @@ export const api = {
   history: () => invoke<Record<string, Day>>("history"),
   saveDiagnostics: (html: string) => invoke<boolean>("save_diagnostics", { html }),
   vehicleInformation: () => invoke<VehicleInformation>("vehicle_information"),
+  inspectionCounters: () => invoke<InspectionCounters>("inspection_counters"),
   obdReadiness: () => invoke<Readiness[]>("obd_readiness"),
   obdFaults: () => invoke<ObdFaults>("obd_faults"),
   /** Only a live, exact match with a fresh confirmation can be cleared. */

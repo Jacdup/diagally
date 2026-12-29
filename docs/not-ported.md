@@ -192,6 +192,8 @@ Trip recordings are stored locally in `vehicle-trips.json` in the app data folde
 Older estimates in `history.json` are excluded from Trip Stats and CSV exports.
 
 Diagnostics adds a combined HTML and printable report. It reads the car again using the existing fault and readiness commands and records missing replies alongside the results.
+The used car inspection adds a single-pass system profile with a printable and HTML summary of trip length, airbag history, VIN differences and fault records.
+It reads the odometer (A6), ignition counter (Mode 09, 08 or 0B) and paired distance and trip counters since fault clearing (31 and D6) where supported. The system reader supplements these with explicitly named readings from the user's definitions. Coverage depends on the installed units and the history they retain.
 Identification reads use ISO 15031-5 Mode 09 over CAN for VIN and calibration information,
 then ISO 14229 identifiers for ECU versions and other identification. The report compares
 live VINs from the ECUs and the connected Ethernet gateway. Identification has a limited

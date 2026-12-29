@@ -9,7 +9,7 @@ use diag::hex;
 use diag::session::{Adapter, Error, Found, Session};
 use serde::{Deserialize, Serialize};
 
-use crate::{Role, System, fits, values};
+use crate::{Inspection, Role, System, fits, inspection, values};
 
 /// Data names ECUs give their VIN under.
 const VIN_NAMES: [&str; 4] = ["VIN", "V.I.N. in ASCII", "Vin In Ascii", "n° VIN"];
@@ -35,6 +35,7 @@ pub struct Reading {
     /// `None` if they couldn't be read.
     pub faults: Option<Vec<Fault>>,
     pub vin: Option<String>,
+    pub inspection: Option<Inspection>,
     /// What couldn't be read, and why.
     pub problems: Vec<String>,
 }
@@ -157,7 +158,9 @@ pub fn read<A: Adapter>(
     let names = || available.keys().copied();
     let first = previous.is_none();
     let mut wanted = BTreeSet::new();
-    if let Some(role) = part.role {
+    if system.inspection {
+        wanted.extend(names().filter(|name| inspection::wanted(name)));
+    } else if let Some(role) = part.role {
         wanted = checked(system, &role.role, names());
         if first {
             wanted.extend(names().filter(|name| role.owner || system.related.covers(name)));
@@ -210,6 +213,11 @@ pub fn read<A: Adapter>(
                 reading.values.insert(name, value);
             }
         }
+    }
+    if system.inspection
+        && let Some(file) = session.ecu()
+    {
+        reading.inspection = Some(Inspection::from_values(file, &reading.values));
     }
     if first {
         match session.read_faults() {
@@ -364,6 +372,35 @@ mod tests {
             log: Rc::clone(&log),
         };
         (Session::new(fake), log)
+    }
+
+    #[test]
+    fn inspection_reads_history_without_a_role_and_skips_writes() {
+        let system = System::built_in()
+            .into_iter()
+            .find(|s| s.inspection)
+            .unwrap();
+        let definition = ECU
+            .replace("OH_ACCompRequest", "Airbag deployed")
+            .replace("Not requested", "Not deployed")
+            .replace("Requested", "Deployed")
+            .replace("OH_ACCompForbidden", "Odometer")
+            .replace("IH_BlowerSpeed", "Number of engine starts");
+        let file = EcuFile::from_json(definition.as_bytes()).unwrap();
+        let (mut session, log) = car();
+        let part = Part {
+            ecu: "Test".into(),
+            role: None,
+            approximate: false,
+        };
+        let reading = read(&mut session, file, &system, part, None).unwrap();
+        let history = reading.inspection.unwrap();
+        assert_eq!(history.deployed, Some(true));
+        assert_eq!(history.starts, Some(3));
+        assert_eq!(history.odometer_km, None);
+        assert!(reading.vin.is_some());
+        assert_eq!(reading.faults.unwrap().len(), 1);
+        assert!(!log.borrow().contains(&"2E0100".to_owned()));
     }
 
     #[test]

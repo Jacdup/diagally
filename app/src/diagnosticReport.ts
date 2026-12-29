@@ -1,11 +1,22 @@
-import type { api, Card, Fault, ObdFaults, Readiness, VehicleInformation } from "./api";
+import type { api, Card, EcuReading, Fault, ObdFaults, Reading, Readiness, VehicleInformation } from "./api";
 
-export function reportVin(information: VehicleInformation) {
+export function reportVins(information: VehicleInformation, ecus: EcuResult[] = []) {
+  // Standard emissions replies use a CAN request ID, scanned units a diagnostic address.
+  const address = (id: string) => ecus.find((row) => row.card.bus === "CAN"
+    && row.reading?.inspection?.can_id === id)?.card.address ?? id;
   const readings = [
-    ...information.obd.flatMap(({ ecu, vin }) => vin ? [{ ecu, bus: "CAN", vin }] : []),
-    ...information.uds.flatMap(({ ecu, bus, vin }) => vin ? [{ ecu, bus, vin }] : []),
+    ...information.obd.flatMap(({ ecu, vin }) => vin ? [{ ecu: address(ecu), bus: "CAN", vin }] : []),
+    ...information.uds.flatMap(({ ecu, bus, vin }) => vin ? [{ ecu: bus === "CAN" ? address(ecu) : ecu, bus, vin }] : []),
     ...(information.gateway_vin ? [{ ecu: null, bus: null, vin: information.gateway_vin }] : []),
+    ...ecus.flatMap(({ card, reading }) => reading?.vin
+      ? [{ ecu: card.address, bus: card.bus, vin: reading.vin }] : []),
   ];
+  return readings.filter((row, index) => readings.findIndex((other) =>
+    other.ecu === row.ecu && other.bus === row.bus && other.vin === row.vin) === index);
+}
+
+export function reportVin(information: VehicleInformation, ecus: EcuResult[] = []) {
+  const readings = reportVins(information, ecus);
   const vin = readings[0]?.vin ?? null;
   const conflicts = readings.some((row) => row.vin !== vin);
   return { value: conflicts ? null : vin, conflicts: conflicts ? readings : [] };
@@ -25,8 +36,10 @@ export async function identifyForReport(read: () => Promise<VehicleInformation>,
   }
 }
 
-type Reader = Pick<typeof api, "obdFaults" | "obdReadiness" | "readEcuFaults">;
-type EcuResult = { card: Card; faults?: Fault[] };
+type Reader = Pick<typeof api, "obdFaults" | "obdReadiness"> & {
+  readEcuFaults: (card: Card) => Promise<EcuReading | Reading>;
+};
+type EcuResult = { card: Card; faults?: Fault[]; reading?: Reading };
 
 export type Diagnostics = {
   obd?: ObdFaults;
@@ -93,7 +106,9 @@ export async function collect(reader: Reader, cards: Card[], progress: (card: Ca
     if (card.matched === "unknown") continue;
     progress(card);
     try {
-      row.faults = (await reader.readEcuFaults(card)).faults;
+      const reading = await reader.readEcuFaults(card);
+      row.faults = reading.faults ?? undefined;
+      if ("inspection" in reading) row.reading = reading;
     } catch {
       // Leave the faults unavailable for this unit and continue with the next.
     }

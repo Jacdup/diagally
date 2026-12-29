@@ -590,6 +590,74 @@ impl Link {
     }
 }
 
+#[derive(Debug, Serialize)]
+pub struct InspectionCounters {
+    pub odometer_km: Option<f64>,
+    pub starts: Option<u16>,
+    pub distance_since_clear_km: Option<f64>,
+    pub trips_since_clear: Option<f64>,
+}
+
+/// Each responder can have a different fault-clear date. Only pair counters
+/// from one responder, and never mix them with the lifetime odometer.
+pub(crate) fn inspection_counters(
+    adapter: &mut impl Adapter,
+    link: &mut Link,
+) -> Result<InspectionCounters, elm::Error> {
+    let mut ids = vec![0xa6];
+    if link.owner(0x31).is_some() && link.owner(0x31) == link.owner(0xd6) {
+        ids.extend([0x31, 0xd6]);
+    }
+    let data = records(adapter, link, &ids)?;
+    let counter = |id| {
+        let bytes = data.get(&id)?;
+        if bytes.iter().all(|&b| b == 0xff) {
+            return None;
+        }
+        find(id)?.decode(bytes)
+    };
+    Ok(InspectionCounters {
+        odometer_km: counter(0xa6),
+        starts: engine_starts(adapter, link)?,
+        distance_since_clear_km: counter(0x31),
+        trips_since_clear: counter(0xd6),
+    })
+}
+
+/// ISO 15031-5 in-use performance tracking. The second two-byte item
+/// is the ignition counter on both spark and compression ignition engines.
+fn engine_starts(adapter: &mut impl Adapter, link: &Link) -> Result<Option<u16>, elm::Error> {
+    let optional = |result: Result<Vec<u8>, elm::Error>| match result {
+        Err(error) if error.requires_reconnect() => Err(error),
+        other => Ok(other.ok()),
+    };
+    if let Err(error) = reach(adapter, link.rate, link.source) {
+        return if error.requires_reconnect() {
+            Err(error)
+        } else {
+            Ok(None)
+        };
+    }
+    let support = optional(query(adapter, &[9, 0]))?;
+    let Some([0x49, 0, a, b, _, _]) = support.as_deref() else {
+        return Ok(None);
+    };
+    for (kind, supported) in [(8, a & 1 != 0), (11, b & 0x20 != 0)] {
+        if supported
+            && let Some(reply) = optional(query(adapter, &[9, kind]))?
+            && let [0x49, echo, count, _, _, hi, lo, ..] = reply.as_slice()
+            && *echo == kind
+            && reply.len() == 3 + usize::from(*count) * 2
+        {
+            let starts = u16::from_be_bytes([*hi, *lo]);
+            if starts != u16::MAX && starts != 0 {
+                return Ok(Some(starts));
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// Collect complete records before decoding. An absent optional sensor does
 /// not mean the ECU failed the batch or that another route should be tried.
 fn records<A: Adapter + ?Sized>(
@@ -1416,6 +1484,63 @@ mod tests {
             )]),
             supported: supported.to_vec(),
         }
+    }
+
+    #[test]
+    fn inspection_validates_the_advertised_engine_start_counter() {
+        let mut car = Car::on(
+            ENGINE,
+            &[
+                ("0900", "490001200000"),
+                ("0908", "49081000120025"),
+                ("090B", "490B03001201F40000"),
+            ],
+        );
+        assert_eq!(engine_starts(&mut car, &link(&[])).unwrap(), Some(500));
+        let mut car = Car::on(
+            ENGINE,
+            &[("0900", "490001000000"), ("0908", "490B0200120025")],
+        );
+        assert_eq!(engine_starts(&mut car, &link(&[])).unwrap(), None);
+        assert!(!car.log.contains(&"090B".to_string()));
+    }
+
+    #[test]
+    fn inspection_uses_trip_counters_only_from_the_same_unit() {
+        let mut car = Car::on(
+            ENGINE,
+            &[
+                ("0131A6D6", "413100FAA6000186A0D6000A"),
+                ("01A6", "41A6000186A0"),
+            ],
+        );
+        let mut connection = link(&[0x31, 0xa6, 0xd6]);
+        let values = inspection_counters(&mut car, &mut connection).unwrap();
+        assert_eq!(values.odometer_km, Some(10000.0));
+        assert_eq!(values.distance_since_clear_km, Some(250.0));
+        assert_eq!(values.trips_since_clear, Some(10.0));
+
+        connection.profiles.get_mut("7E0").unwrap().pids[0].pop();
+        connection.profiles.insert(
+            "7E1",
+            Capabilities {
+                pids: [vec![0xd6], vec![]],
+                ..Default::default()
+            },
+        );
+        let values = inspection_counters(&mut car, &mut connection).unwrap();
+        assert_eq!(values.odometer_km, Some(10000.0));
+        assert_eq!(values.distance_since_clear_km, None);
+        assert_eq!(values.trips_since_clear, None);
+    }
+
+    #[test]
+    fn inspection_discards_saturated_counters() {
+        let mut car = Car::on(ENGINE, &[("0131A6D6", "4131FFFFA6FFFFFFFFD6FFFF")]);
+        let values = inspection_counters(&mut car, &mut link(&[0x31, 0xa6, 0xd6])).unwrap();
+        assert_eq!(values.odometer_km, None);
+        assert_eq!(values.distance_since_clear_km, None);
+        assert_eq!(values.trips_since_clear, None);
     }
 
     #[test]
