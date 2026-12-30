@@ -181,7 +181,7 @@
 </script>
 
 <header class="bar">
-  <img class="brand" src="/diagally-logo.svg" alt={s.brand} width="203" height="56" />
+  <img class="brand" src="/diagally-logo.svg" alt={s.brand} width="175" height="48" />
   <nav class="menus">
     <button disabled={$operating} onclick={() => (showSettings = true)}>
       <Icon name="settings" />{s.settings}
