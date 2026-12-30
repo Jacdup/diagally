@@ -561,10 +561,16 @@ impl<A: Adapter> Session<A> {
 
     /// A replacement adapter can be connected to a different car.
     pub fn replace_adapter(&mut self, adapter: A) -> Result<(), Error> {
-        self.connection = Default::default();
-        self.ecu = None;
+        self.forget_vehicle();
         self.adapter = adapter;
         Ok(())
+    }
+
+    /// Keep the adapter, discard the previous vehicle's routes, open ECU,
+    /// samples and clear confirmations before another selection is made.
+    pub fn forget_vehicle(&mut self) {
+        self.connection = Default::default();
+        self.ecu = None;
     }
 
     /// The adapter is no longer set up for the open ECU, nor the ECU in its session.

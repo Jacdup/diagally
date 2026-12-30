@@ -97,6 +97,18 @@
     if (await run("scan", (request) => api.scan(vehicle, request))) scanned = true;
   }
 
+  async function selectVehicle(next: string) {
+    try {
+      await operations.run(api.forgetVehicle);
+      cards = [];
+      searched = false;
+      scanned = false;
+      vehicle = next;
+    } catch (error) {
+      report(error);
+    }
+  }
+
   async function findClosest() {
     cancelled = false;
     // Cancelled, the ECUs searched in full keep their match and the button
@@ -155,8 +167,12 @@
   <div class="toolbar">
     <label class="field inline">
       <span>{s.vehicle.vehicle}</span>
-      <select bind:value={vehicle} disabled={!!busy || $operating}
-        onchange={() => { cards = []; searched = false; scanned = false; }}>
+      <select value={vehicle} disabled={!!busy || $operating}
+        onchange={(event) => {
+          const next = event.currentTarget.value;
+          event.currentTarget.value = vehicle;
+          void selectVehicle(next);
+        }}>
         <option value="">{s.vehicle.all}</option>
         {#each vehicles as [code, name] (code)}
           <option value={code}>{name}</option>

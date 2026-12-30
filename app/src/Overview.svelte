@@ -88,7 +88,7 @@
       {#if demo}<span class="tag warn">{s.connect.modes.demo}</span>{/if}
       <span class="grow"></span>
       <button class="primary" disabled={$operating} onclick={() => operations.run(scan)}>
-        <Icon name="diagnostics" />{data.time ? s.vehicle.rescan : s.vehicle.scan}
+        <Icon name="diagnostics" />{data.attempted ? s.vehicle.rescan : s.vehicle.scan}
       </button>
       <button disabled={$operating} onclick={() => ondiagnostics("obd")}><Icon name="faults" />{labels.view}</button>
       <button disabled={$operating} onclick={onlive}><Icon name="live" />{labels.live}</button>
@@ -100,7 +100,7 @@
       <div><dt>{voltage == null && supply != null ? labels.supply : labels.battery}</dt>
         <dd>{voltage != null ? labels.volts(voltage) : supply != null ? labels.volts(supply) : labels.unavailable}</dd>
       </div>
-      <div><dt>{labels.last}</dt><dd>{data.time?.toLocaleString() ?? labels.statuses.unscanned}</dd></div>
+      <div><dt>{labels.last}</dt><dd>{data.time?.toLocaleString() ?? (data.attempted ? labels.unavailable : labels.statuses.unscanned)}</dd></div>
     </dl>
 
     <div class="status" role="status">
@@ -119,10 +119,12 @@
       <button disabled={$operating} onclick={() => ondiagnostics("obd")}>
         <Icon name="faults" />{labels.standard}
         <strong>{result.standard == null ? labels.unavailable : s.faults.count(result.standard)}</strong>
+        {#if data.time}<small>{data.time.toLocaleString()}</small>{/if}
       </button>
       <button disabled={$operating} onclick={() => ondiagnostics("readiness")}>
         <Icon name="readiness" />{s.diagnostics.tabs.readiness}
         <strong>{result.monitors.total ? labels.monitors(result.monitors.ready, result.monitors.total) : labels.unavailable}</strong>
+        {#if data.readinessTime}<small>{data.readinessTime.toLocaleString()}</small>{/if}
       </button>
     </div>
 
@@ -141,6 +143,7 @@
           <span>{row.card.name}</span>
           {#if row.card.matched !== "exact"}<span class="tag warn">{labels.unidentified}</span>{/if}
           <span class="grow"></span>
+          {#if row.time}<small>{row.time.toLocaleString()}</small>{/if}
           <strong>{row.faults == null ? labels.unavailable : s.faults.count(row.faults)}</strong>
         </li>
       {/each}
@@ -173,6 +176,7 @@
     white-space: normal;
   }
   .results strong { grid-column: 2; font-size: 1.35rem; }
+  small { grid-column: 2; color: var(--muted); }
   .status, li { display: flex; align-items: center; flex-wrap: wrap; gap: .75rem; }
   li { padding: .75rem 0; }
 </style>

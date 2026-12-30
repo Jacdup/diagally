@@ -1,9 +1,14 @@
 import type { VehicleInformation } from "./api";
 import type { Diagnostics } from "./diagnosticReport";
 
-export type Snapshot = Diagnostics & { time?: Date };
+export type Snapshot = Omit<Diagnostics, "ecus"> & {
+  attempted?: boolean;
+  time?: Date;
+  readinessTime?: Date;
+  ecus: (Diagnostics["ecus"][number] & { time?: Date })[];
+};
 
-export function summarize({ time, obd, readiness = [], ecus }: Snapshot, info?: VehicleInformation) {
+export function summarize({ attempted, obd, readiness = [], ecus }: Snapshot, info?: VehicleInformation) {
   const services = obd?.services ?? [];
   const responders = new Set([
     ...services.map(row => row.ecu), ...readiness.map(row => row.ecu),
@@ -15,7 +20,7 @@ export function summarize({ time, obd, readiness = [], ecus }: Snapshot, info?: 
     || [...responders].some(id => !answered.has(id));
   const codes = (obd?.codes.length ?? 0) + (obd?.kwp_codes.length ?? 0);
   const standard = codes > 0 || (answered.size > 0 && !incomplete) ? codes : undefined;
-  const units = ecus.map(({ card, faults }) => ({ card, faults: faults?.length }));
+  const units = ecus.map(({ card, faults, time }) => ({ card, time, faults: faults?.length }));
   // Scanned units and standard responders have different addressing schemes.
   // Never add both totals and count the same control unit twice.
   const named = new Set(info?.obd.filter(row => row.ecu_name || row.calibration_ids.length).map(row => row.ecu));
@@ -29,7 +34,7 @@ export function summarize({ time, obd, readiness = [], ecus }: Snapshot, info?: 
     || readiness.some(row => row.lamp != null || row.monitors.length);
   const partial = incomplete || standard == null || !readiness.length || readiness.some(row => row.lamp == null)
     || units.some(row => row.faults == null || row.card.matched !== "exact");
-  const status = !time ? "unscanned" : !someResults ? "failed" : partial ? "partial" : "complete";
+  const status = !attempted ? "unscanned" : !someResults ? "failed" : partial ? "partial" : "complete";
   return { status, standard, identified, unidentified: total - identified, total, units,
     monitors: { total: monitors.length, ready: monitors.filter(row => row.ready).length } } as const;
 }

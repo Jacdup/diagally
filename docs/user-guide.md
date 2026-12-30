@@ -37,6 +37,8 @@ Leave **CAN speed** and **Connection settings → Adapter preset** on **Automati
 
 An incomplete check shows only the results that came back. An unavailable count means the app could not verify the number of faults. The adapter can report battery voltage. If it cannot, Overview shows the control unit voltage when available after a scan.
 
+Each reading shows when it was collected. Refreshing readiness leaves the time of the standard fault scan unchanged. Selecting a different vehicle clears the previous units and results.
+
 > [!WARNING]
 > Leave **Settings → Write Mode** off for normal checks. Changing a setting in the car can disable a vehicle function. Save a report before clearing faults. Clearing emissions codes resets self-tests. Permanent codes remain until the car passes its tests.
 

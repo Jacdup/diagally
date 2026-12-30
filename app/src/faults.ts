@@ -12,12 +12,13 @@ export class FaultScans {
   private report?: Promise<ObdFaults>;
   private readiness?: Promise<Readiness[]>;
   private readings = new WeakMap<Card, Promise<EcuReading>>();
-  private time?: Date;
+  private times = new WeakMap<Promise<unknown>, Date>();
+  private attempted = false;
   private revision = 0;
 
   reset(card?: Card) {
     this.revision++;
-    this.time = undefined;
+    this.attempted = false;
     this.report = undefined;
     this.readiness = undefined;
     if (card) this.readings.delete(card);
@@ -31,17 +32,26 @@ export class FaultScans {
     const [obd, readiness, ecus] = await Promise.all([
       this.report?.catch(() => undefined),
       this.readiness?.catch(() => undefined),
-      Promise.all(cards.map(async (card) => ({
-        card, faults: (await this.readings.get(card)?.catch(() => undefined))?.faults,
-      }))),
+      Promise.all(cards.map(async (card) => {
+        const request = this.readings.get(card);
+        const reading = await request?.catch(() => undefined);
+        return { card, faults: reading?.faults, time: request && this.times.get(request) };
+      })),
     ]);
     if (revision !== this.revision) return { ecus: [] };
-    return { time: this.time, obd, readiness, ecus };
+    return {
+      attempted: this.attempted, obd, readiness, ecus,
+      time: this.report && this.times.get(this.report),
+      readinessTime: this.readiness && this.times.get(this.readiness),
+    };
   }
 
-  private started() {
+  // A timestamp belongs to the reply it accompanies. Refreshing one panel
+  // must not update the age of results from other panels.
+  private track<T>(request: Promise<T>, failed: () => void) {
     this.revision++;
-    this.time = new Date();
+    this.attempted = true;
+    request.then(() => this.times.set(request, new Date()), failed);
   }
 
   /** Opening the tab can reuse a scan, but must never initiate one. */
@@ -54,7 +64,7 @@ export class FaultScans {
     this.report = request;
     // A fault scan includes the same self-tests as a standalone Readiness scan.
     this.scanReadiness(() => request.then((report) => report.readiness));
-    request.catch(() => {
+    this.track(request, () => {
       if (this.report === request) this.report = undefined;
     });
     return request;
@@ -65,10 +75,9 @@ export class FaultScans {
   }
 
   scanReadiness(read: () => Promise<Readiness[]>) {
-    this.started();
     const request = read();
     this.readiness = request;
-    request.catch(() => {
+    this.track(request, () => {
       if (this.readiness === request) this.readiness = undefined;
     });
     return request;
@@ -77,10 +86,9 @@ export class FaultScans {
   ecu(card: Card, read: () => Promise<EcuReading>, refresh = false) {
     const cached = this.readings.get(card);
     if (!refresh && cached) return cached;
-    this.started();
     const request = read();
     this.readings.set(card, request);
-    request.catch(() => {
+    this.track(request, () => {
       if (this.readings.get(card) === request) this.readings.delete(card);
     });
     return request;

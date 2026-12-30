@@ -70,3 +70,24 @@ test("disconnect or switching cars drops results including a late response", asy
   assert.equal((await old).obd, undefined);
   assert.equal(summarize(await scans.snapshot([])).status, "unscanned");
 });
+
+test("refreshing readiness or one unit never dates a cached fault scan as new", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1000 });
+  const scans = new FaultScans();
+  const card = { matched: "exact" };
+  await scans.scanObd(async () => clean);
+  t.mock.timers.tick(1000);
+  await scans.scanReadiness(async () => readiness);
+  t.mock.timers.tick(1000);
+  await scans.ecu(card, async () => ({ faults: [] }));
+  const data = await scans.snapshot([card]);
+  assert.equal(data.time.getTime(), 1000);
+  assert.equal(data.readinessTime.getTime(), 2000);
+  assert.equal(data.ecus[0].time.getTime(), 3000);
+  t.mock.timers.tick(1000);
+  await assert.rejects(scans.scanReadiness(async () => { throw Error(); }));
+  const failed = await scans.snapshot([card]);
+  assert.equal(failed.time.getTime(), 1000);
+  assert.equal(failed.readinessTime, undefined);
+  assert.equal(summarize(failed).status, "partial");
+});

@@ -30,7 +30,7 @@ const en = {
   },
   overview: {
     statuses: { unscanned: "Not scanned", failed: "Scan failed", partial: "Incomplete", complete: "Scan complete" },
-    last: "Last scan",
+    last: "Last standard scan",
     vehicle: "Vehicle",
     conflicting: "Vehicle numbers disagree",
     unknown: "Not identified",

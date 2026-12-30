@@ -50,7 +50,7 @@ Pick the first open task whose prerequisites are available on `origin/main`. **E
 
 - [x] Open Overview first on every main-window launch, including a fresh install.
 
-  Completed · 2026-12-30 · Codex · Formatting, Clippy, workspace tests, Svelte check, 84 UI tests and production build passed. See [Overview tests](../app/src/overview.test.ts) and `supply_voltage_requires_one_finite_voltage_reading`. A headless browser with synthetic replies verified startup, Demo, complete, partial and failed checks, report preview and reconnection. No hardware run.
+  Completed · 2026-12-30 · Codex · Formatting, Clippy, workspace tests, Svelte check, 85 UI tests and production build passed. See [Overview tests](../app/src/overview.test.ts) and `choosing_a_definition_after_changing_projects_cannot_restore_old_units`. A headless browser with synthetic replies verified startup, Demo, complete, partial and failed checks, live data navigation, report export, reconnection and project selection. No hardware run.
 
   Put Connect and Demo on the disconnected overview. After connection, show vehicle identity when known, adapter status, battery voltage when available, identified and unidentified units, fault counts, readiness and last scan time. Provide direct actions to scan, view faults, open live data and save a report.
 
