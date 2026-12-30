@@ -88,6 +88,10 @@ h3 {
   font-size: 0.85rem;
 }
 
+.grow {
+  flex: 1;
+}
+
 /* Header */
 .bar {
   display: flex;
