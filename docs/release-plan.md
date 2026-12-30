@@ -24,7 +24,9 @@ Pick the first open task whose prerequisites are available on `origin/main`. **E
 
 ### 1. Release credits · `release/credits`
 
-- [ ] Document the origin and licence of the code and data shipped with the app.
+- [x] Document the origin and licence of the code and data shipped with the app.
+
+  Completed · 2026-12-30 · Codex · [Release notices](../NOTICE.md) and [package checks](../tools/release-notices.test.mjs). Both notice tests and Windows staging checks passed. Linux CI verifies the extracted Debian package. See the notices for unresolved terms.
 
   Check DDT4All, the PyRen references, OBD descriptions, addressing data, translations and bundled assets. Match the README, build notes, source licence and package notices to the findings. Record unresolved terms accurately. Verify that the release files include the notices and identify the corresponding source revision. Keep user-supplied ECU databases out of the packages.
 
