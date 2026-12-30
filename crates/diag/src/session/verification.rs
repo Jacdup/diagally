@@ -11,6 +11,23 @@ pub(super) struct Verified {
     pub(super) checked: Instant,
 }
 
+// Discovery accepts prefixes and empty fields. A change needs every field
+// in full. Ignore only trailing space, zero and FF padding on wire fields.
+fn complete_match(known: &AutoIdent, live: &AutoIdent) -> bool {
+    [
+        (&known.diagnostic_version, &live.diagnostic_version),
+        (&known.supplier_code, &live.supplier_code),
+        (&known.soft_version, &live.soft_version),
+        (&known.version, &live.version),
+    ]
+    .into_iter()
+    .all(|(expected, actual)| {
+        let padding = [' ', '\0', '\u{ff}'];
+        let expected = expected.trim_end_matches(padding);
+        !expected.is_empty() && expected == actual.trim_end_matches(padding)
+    })
+}
+
 impl<A: Adapter> Session<A> {
     pub(super) fn scan_identity<R>(
         &mut self,
@@ -21,11 +38,15 @@ impl<A: Adapter> Session<A> {
             return Ok(None);
         };
         // The database also matches definitions from *other* addresses.
-        if !db.ecus.get(href).is_some_and(|entry| {
-            entry.protocol == found.bus && entry.address.eq_ignore_ascii_case(&found.address)
-        }) || found.ident.soft_version.is_empty()
-            || found.ident.version.is_empty()
-        {
+        let mut matching = db.ecus.iter().filter(|(_, entry)| {
+            entry.protocol == found.bus
+                && entry.address.eq_ignore_ascii_case(&found.address)
+                && entry
+                    .autoidents
+                    .iter()
+                    .any(|known| complete_match(known, &found.ident))
+        });
+        if matching.next().map(|(name, _)| name) != Some(href) || matching.next().is_some() {
             return Ok(None);
         }
         let checked = Instant::now();
@@ -103,6 +124,7 @@ impl<A: Adapter> Session<A> {
             session: self,
             definition,
             target: None,
+            emissions: false,
         })
     }
 }
@@ -111,6 +133,7 @@ struct Utility<'a, A> {
     session: &'a mut Session<A>,
     definition: Option<&'a str>,
     target: Option<Found>,
+    emissions: bool,
 }
 
 impl<A: Adapter> Utility<'_, A> {
@@ -141,7 +164,9 @@ impl<A: Adapter> Adapter for Utility<'_, A> {
         rate: Option<CanBitRate>,
     ) -> Result<(), elm::Error> {
         self.target = None;
+        self.emissions = false;
         self.session.adapter.connect_can(address, tx, rx, rate)?;
+        self.emissions = self.definition.is_none() && obd::physical_route(tx, rx);
         self.select(
             address,
             Protocol::Can,
@@ -155,6 +180,7 @@ impl<A: Adapter> Adapter for Utility<'_, A> {
 
     fn connect_kline(&mut self, address: &str, init: KLineInit) -> Result<(), elm::Error> {
         self.target = None;
+        self.emissions = false;
         self.session.adapter.connect_kline(address, init)?;
         let bus = match init {
             KLineInit::Slow | KLineInit::Fast => Protocol::Kwp2000,
@@ -166,6 +192,7 @@ impl<A: Adapter> Adapter for Utility<'_, A> {
 
     fn connect_doip(&mut self, address: &str) -> Result<(), elm::Error> {
         self.target = None;
+        self.emissions = false;
         self.session.adapter.connect_doip(address)?;
         self.select(address, Protocol::Doip, None);
         Ok(())
@@ -178,7 +205,13 @@ impl<A: Adapter> Adapter for Utility<'_, A> {
 
     fn request(&mut self, request: &[u8]) -> Result<Vec<u8>, elm::Error> {
         allowed(request, self.session.expert).map_err(|_| elm::Error::UnverifiedTarget)?;
-        if !SAFE_SERVICES.contains(&request[0]) {
+        let emissions_read = self.emissions
+            && match request {
+                [0x01, pids @ ..] => (1..=6).contains(&pids.len()),
+                [0x02, _, _] | [0x03 | 0x07 | 0x0a] | [0x06 | 0x09, _] => true,
+                _ => false,
+            };
+        if !emissions_read && !SAFE_SERVICES.contains(&request[0]) {
             let found = self.target.as_ref().ok_or(elm::Error::UnverifiedTarget)?;
             self.session.verify_change(found, request)?;
         }

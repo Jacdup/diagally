@@ -61,6 +61,12 @@ const ELEVEN_BIT: [Ecu; 8] = [
 // would find them, once the adapter can take several replies.
 const TWENTY_NINE_BIT: [Ecu; 2] = [ecu("18DA10F1", "18DAF110"), ecu("18DA18F1", "18DAF118")];
 
+pub(crate) fn physical_route(tx: &str, rx: &str) -> bool {
+    ELEVEN_BIT.iter().chain(&TWENTY_NINE_BIT).any(|ecu| {
+        ecu.request_id.eq_ignore_ascii_case(tx) && ecu.response_id.eq_ignore_ascii_case(rx)
+    })
+}
+
 /// An emissions ECU: the IDs it is asked and answers on.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Ecu {

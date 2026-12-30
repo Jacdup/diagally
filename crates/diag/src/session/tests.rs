@@ -300,12 +300,10 @@ fn scans_a_vehicle_like_ddt4all() {
         "22F194",
         "22F195",
         "1001",
-        "22F190",
         // Injection on K-line: 5-baud init, session, record.
         "kline 7A Slow",
         "10C0",
         "2180",
-        "22F190",
     ];
     assert_eq!(session.adapter.log, expected);
 }
@@ -318,7 +316,7 @@ fn scans_iso9141_without_starting_a_diagnostic_session() {
     let mut session = Session::new(vehicle());
     let found = session.scan(&db, None, |_, _, _| {}).unwrap();
     assert_eq!(found[0].definition, Some(("INJ.json".into(), Match::Exact)));
-    assert_eq!(session.adapter.log, ["kline 7A Iso9141", "2180", "22F190"]);
+    assert_eq!(session.adapter.log, ["kline 7A Iso9141", "2180"]);
 }
 
 #[test]
@@ -678,6 +676,7 @@ fn opened() -> Session<Fake> {
         "745",
         &[
             ("22F190", &format!("62F190{}", ascii("ZZZTEST0000000001"))),
+            ("22F18A", &format!("62F18A{}", ascii("CONTI   "))),
             ("1003", "5003"),
             ("10C0", "50C0"),
             ("3E00", "7E00"),
@@ -698,6 +697,27 @@ fn opened() -> Session<Fake> {
         .open_found(EcuFile::from_json(UCH.as_bytes()).unwrap(), &scan[1])
         .unwrap();
     session
+}
+
+#[test]
+fn prefix_missing_and_ambiguous_identities_allow_reads_only() {
+    for version in ["10", "", "1000"] {
+        let mut db = database();
+        db.ecus.get_mut("UCH.json").unwrap().autoidents[0].version = version.into();
+        if version == "1000" {
+            db.ecus
+                .insert("Twin.json".into(), db.ecus["UCH.json"].clone());
+        }
+        let mut session = opened();
+        session.expert = true;
+        let file = session.ecu().unwrap().clone();
+        let found = session.scan(&db, Some("X84"), |_, _, _| {}).unwrap();
+        assert!(matches!(found[1].definition, Some((_, Match::Exact))));
+        session.open_found(file, &found[1]).unwrap();
+        assert!(session.send_command(&[0x21, 1]).is_ok());
+        assert!(session.send_command(&[0x2e, 1, 0, 130]).is_err());
+        assert!(!session.adapter.log.iter().any(|s| s.starts_with("2E")));
+    }
 }
 
 #[test]

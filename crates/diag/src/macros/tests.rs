@@ -98,6 +98,38 @@ fn play(adapter: &mut Fake, definitions: &Definitions, text: &str) -> Screen {
 }
 
 #[test]
+fn emissions_reads_work_without_a_definition_but_clearing_stays_blocked() {
+    let mut session = crate::session::Session::new(Fake::default());
+    session.expert = true;
+    let play = |adapter: &mut dyn Adapter, script: &str| {
+        run(
+            adapter,
+            &Definitions::default(),
+            &lines(script),
+            &mut Screen::default(),
+        )
+    };
+    session.run_utility(None, |adapter| {
+        play(adapter, "can500\n0100\n03\n0902").unwrap();
+        assert!(play(adapter, "04").is_err());
+        assert!(play(adapter, "0301").is_err());
+        assert!(play(adapter, "$addr = 26\ncan500\n0100").is_err());
+    });
+    session.run_on_adapter(|a| {
+        assert_eq!(
+            a.log,
+            [
+                "can 7E0 7E8 Some(Kbps500)",
+                "0100",
+                "03",
+                "0902",
+                "can 745 765 Some(Kbps500)"
+            ]
+        )
+    });
+}
+
+#[test]
 fn unverified_macros_stop_before_raw_or_diagnostic_writes() {
     let mut session = crate::session::Session::new(Fake::default());
     session.expert = true;
