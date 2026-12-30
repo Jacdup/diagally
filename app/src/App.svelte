@@ -11,6 +11,7 @@
   import { s } from "./strings";
   import type { Units } from "./units";
   import Connect from "./Connect.svelte";
+  import Overview from "./Overview.svelte";
   import LanguageSelector from "./LanguageSelector.svelte";
   import Dashboards from "./Dashboards.svelte";
   import Diagnostics, { type DiagnosticTab } from "./Diagnostics.svelte";
@@ -38,6 +39,10 @@
   let vehicles = $state<[string, string][]>([]);
   let vehicle = $state("");
   let cards = $state<Card[]>([]);
+  function replaceCards(next: Card[]) {
+    scans.reset();
+    cards = next;
+  }
   let searched = $state(false);
   let ecu = $state<EcuView | null>(null);
   let expert = $state(false);
@@ -157,6 +162,7 @@
 
   function onconnected(identity: string) {
     scans.reset();
+    inventory++;
     diagnosticTab = "obd";
     adapter = identity;
     ecuTab = "vehicle";
@@ -170,6 +176,8 @@
   let inventory = $state(0);
   let disconnecting = $state(false);
   function disconnect() {
+    scans.reset();
+    inventory++;
     trip = undefined;
     disconnecting = true;
     adapter = "";
@@ -216,13 +224,19 @@
   <main bind:this={main}>
     {#if disconnecting}
       <p role="status">{s.disconnect}</p>
-    {:else if screen.needs && !connected}
+    {:else if !connected && (screen.needs || active === "overview")}
       <Connect {onconnected} />
+    {:else if active === "overview"}
+      {#key inventory}
+        <Overview {adapter} {cards} {inventory}
+          ondiagnostics={(tab) => { diagnosticTab = tab; active = "diagnostics"; }}
+          onlive={() => (active = "dashboards")} />
+      {/key}
     {:else if active === "ecu"}
-      <EcuEdit bind:tab={ecuTab} bind:database bind:vehicles bind:vehicle bind:cards bind:searched bind:ecu {expert} />
+      <EcuEdit bind:tab={ecuTab} bind:database bind:vehicles bind:vehicle bind:cards={() => cards, replaceCards} bind:searched bind:ecu {expert} />
     {:else if active === "diagnostics"}
       <Diagnostics bind:tab={diagnosticTab} {cards} {expert} {inventory}>
-        <EcuEdit scanOnly bind:database bind:vehicles bind:vehicle bind:cards bind:searched bind:ecu {expert} />
+        <EcuEdit scanOnly bind:database bind:vehicles bind:vehicle bind:cards={() => cards, replaceCards} bind:searched bind:ecu {expert} />
       </Diagnostics>
     {:else if active === "dashboards"}
       <Dashboards {units} {read} />

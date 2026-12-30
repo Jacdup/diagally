@@ -350,6 +350,7 @@ export const api = {
     operations.run(() => invoke<string>("connect", { adapter, canRate, profile })),
   gatewayStatus: (address: string, timeoutMs: number) => invoke<GatewayStatus>("gateway_status", { address, timeoutMs }),
   adapterActivity: () => invoke<Activity | null>("adapter_activity"),
+  batteryVoltage: () => invoke<number | null>("battery_voltage"),
   writeTemplates: () => invoke<Record<string,string[]>>("write_templates"),
   previewWrite: (name: string, inputs: Record<string,string>) => invoke<string>("preview_write", { name, inputs }),
   adapterQuery: (line: string) => invoke<string>("adapter_query", { line }),
@@ -362,6 +363,7 @@ export const api = {
   exportDefinition: (doc: import("./authoring").Document) => invoke<boolean>("export_definition", { doc }),
   buildDatabase: () => invoke<boolean>("build_database"),
   disconnect: () => invoke<void>("disconnect"),
+  forgetVehicle: () => invoke<void>("forget_vehicle"),
   scan: (vehicle: string, request: number) => invoke<Card[]>("scan", { vehicle, request }),
   onInventoryInvalidated: (handle: (change: InventoryChange) => void) =>
     listen<InventoryChange>("inventory-invalidated", ({ payload }) => handle(payload)),

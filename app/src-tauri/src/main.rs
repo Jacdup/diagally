@@ -659,6 +659,16 @@ async fn open_database(app: AppHandle, database: String) -> Result<Vehicles> {
 }
 
 #[tauri::command]
+async fn forget_vehicle(app: AppHandle) -> Result<()> {
+    work(app, |state, app| {
+        session(state)?.forget_vehicle();
+        invalidate_vehicle(state, app, InventoryChange::VehicleChanged);
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
 async fn disconnect(app: AppHandle) -> Result<()> {
     work(app.clone(), |state, _| {
         reset(state);
@@ -947,28 +957,37 @@ async fn choose_definition(app: AppHandle, href: String) -> Result<Chosen> {
             .get(&href)
             .ok_or("That definition is not in the database")?;
         let (address, bus) = (entry.address.clone(), entry.protocol);
-        let inventory = session(state)?.discovered_mut();
-        let at = inventory
-            .iter()
-            .position(|ecu| ecu.bus == bus && ecu.address.eq_ignore_ascii_case(&address));
-        let at = at.unwrap_or_else(|| {
-            inventory.push(Found {
-                can_route: None,
-                address,
-                bus,
-                ident: AutoIdent::default(),
-                definition: None,
-            });
-            inventory.len() - 1
-        });
-        inventory[at].definition = Some((href, Match::Chosen));
-        let found = inventory[at].clone();
+        let found = select_definition(session(state)?, href, address, bus);
         let ecu = open_found(state, app, &found)?;
         let db = state.db.as_ref().ok_or(NO_DATABASE)?;
         let cards = state.found().iter().map(|ecu| card(db, ecu)).collect();
         Ok(Chosen { ecu, cards })
     })
     .await
+}
+
+fn select_definition(
+    session: &mut DiagSession,
+    href: String,
+    address: String,
+    bus: Protocol,
+) -> Found {
+    let inventory = session.discovered_mut();
+    let at = inventory
+        .iter()
+        .position(|ecu| ecu.bus == bus && ecu.address.eq_ignore_ascii_case(&address));
+    let at = at.unwrap_or_else(|| {
+        inventory.push(Found {
+            can_route: None,
+            address,
+            bus,
+            ident: AutoIdent::default(),
+            definition: None,
+        });
+        inventory.len() - 1
+    });
+    inventory[at].definition = Some((href, Match::Chosen));
+    inventory[at].clone()
 }
 
 /// Units of the data screens show, and labels of the inputs that have them.
@@ -1284,6 +1303,7 @@ fn main() {
             authoring::export_definition,
             authoring::build_database,
             disconnect,
+            forget_vehicle,
             scan,
             find_closest,
             cancel_search,
@@ -1323,6 +1343,7 @@ fn main() {
             diagnostics::read_ecu_faults,
             diagnostics::clear_ecu_faults,
             dashboards::obd_pids,
+            dashboards::battery_voltage,
             dashboards::obd_read,
             history::history,
             history::trip_samples,
@@ -1363,6 +1384,22 @@ impl State {
 #[cfg(test)]
 mod recovery_tests {
     use super::*;
+
+    #[test]
+    fn choosing_a_definition_after_changing_projects_cannot_restore_old_units() {
+        let link: Box<dyn Adapter + Send> = Box::new(Simulator::new(Database::empty()));
+        let mut session = Session::new(link);
+        select_definition(&mut session, "old".into(), "26".into(), Protocol::Can);
+        let old = session.obd_faults().unwrap();
+        let generation = session.generation();
+        session.forget_vehicle();
+        let chosen = select_definition(&mut session, "new".into(), "04".into(), Protocol::Can);
+        assert_ne!(session.generation(), generation);
+        assert_eq!(session.discovered(), &[chosen]);
+        assert_eq!(session.discovered()[0].address, "04");
+        session.expert = true;
+        assert!(session.clear_obd(&old.confirmation).is_err());
+    }
 
     #[test]
     fn recovery_reports_the_installed_session_or_a_lost_connection() {

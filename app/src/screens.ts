@@ -6,6 +6,7 @@ import type { IconName } from "./Icon.svelte";
 export type Needs = "connection" | null;
 
 export const screens = [
+  { id: "overview", icon: "vehicle", needs: null },
   { id: "diagnostics", icon: "diagnostics", needs: "connection" },
   { id: "ecu", icon: "ecu", needs: "connection" },
   { id: "dashboards", icon: "dashboards", needs: "connection" },
