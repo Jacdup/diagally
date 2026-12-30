@@ -67,4 +67,4 @@ The ELM327 implementation includes work derived from [PyRen](https://gitlab.com/
 
 OBD trouble codes come from [OBDex](https://github.com/foerbsnavi/obdex) (CC0-1.0). The [live-data catalogue and its English labels](pids.md#data-and-attribution) adapt OBDb data under CC BY-SA 4.0.
 
-The Windows ZIP includes `LICENSE`, `NOTICE.md` and `SOURCE.txt` beside the executable. The Debian package installs them in `/usr/share/doc/diagally/`. The build workflows verify the packaged files against the checkout and record the source commit in `SOURCE.txt`. A local build from an unversioned source folder identifies that limitation in the file.
+The Windows ZIP includes `LICENSE`, `NOTICE.md` and `SOURCE.txt` beside the executable. The Debian package installs them in `/usr/share/doc/diagally/`. The build workflows verify the packaged files against the checkout and record the source commit in `SOURCE.txt`. Packaging from Git requires a clean checkout. Use `git status` to check for staged, unstaged or untracked files before running `npm run build:deb`. A local build from an unversioned source folder identifies that limitation in the file.

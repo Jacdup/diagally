@@ -32,11 +32,18 @@ export function verify(directory, revision) {
   }
 }
 
+function sourceRevision() {
+  if (!existsSync(join(root, ".git"))) return undefined;
+  const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+  if (git("status", "--porcelain=v1", "--untracked-files=all")) {
+    throw new Error("Packaging requires a clean checkout. Check git status for local changes.");
+  }
+  return git("rev-parse", "HEAD");
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const [action, directory] = process.argv.slice(2);
-  const revision = existsSync(join(root, ".git"))
-    ? execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim()
-    : undefined;
+  const revision = sourceRevision();
   if (process.env.GITHUB_ACTIONS && (!revision || revision !== process.env.GITHUB_SHA)) {
     throw new Error("The checkout must match the workflow revision");
   }

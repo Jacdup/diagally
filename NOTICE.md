@@ -42,6 +42,14 @@ project licence, subject to the upstream credits here.
   warranty. Diagally selects service 01 readings, maps units and support
   bits, shortens labels, adds fields and corrects timing and record widths.
   See docs/pids.md for the changes and additional references.
+- The Suzuki engine group layouts in crates/diag/src/obd/suzuki.rs draw on
+  [OBDium 2.0 by provrb and contributors](https://github.com/provrb/obdium/tree/7dce1f761c85df3dc983beba56ca2aef060e64ee)
+  and the [Suzuki Baleno signal set by OBDb contributors](https://github.com/OBDb/Suzuki-Baleno/blob/a54edfe02a41e9d61f141270b0fb3ddc901c5377/signalsets/v3/default.json).
+  OBDium publishes its software under GPL-3.0 and credits OBDb for the
+  manufacturer readings. Diagally selects fields from service 21 groups
+  and maps their offsets and scales to its gauge IDs and units. The OBDb
+  data and these adaptations are available under
+  [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) without warranty.
 
 Users supply their own ECU definitions. The distribution excludes ecu.zip
 and DDT2000 databases.

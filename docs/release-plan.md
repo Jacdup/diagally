@@ -26,7 +26,7 @@ Pick the first open task whose prerequisites are available on `origin/main`. **E
 
 - [x] Document the origin and licence of the code and data shipped with the app.
 
-  Completed · 2026-12-30 · Codex · [Release notices](../NOTICE.md) and [package checks](../tools/release-notices.test.mjs). Both notice tests and Windows staging checks passed. Linux CI verifies the extracted Debian package. See the notices for unresolved terms.
+  Completed · 2026-12-30 · Codex · [Release notices](../NOTICE.md) and [package checks](../tools/release-notices.test.mjs). Notice tests and Windows staging checks passed. Linux CI verifies the extracted Debian package. Task 10 covers outstanding distribution checks.
 
   Check DDT4All, the PyRen references, OBD descriptions, addressing data, translations and bundled assets. Match the README, build notes, source licence and package notices to the findings. Record unresolved terms accurately. Verify that the release files include the notices and identify the corresponding source revision. Keep user-supplied ECU databases out of the packages.
 
@@ -98,7 +98,9 @@ Pick the first open task whose prerequisites are available on `origin/main`. **E
 
   Extend the [Windows](../.github/workflows/windows.yml) and [Linux](../.github/workflows/linux.yml) workflows. Produce a portable Windows ZIP and Ubuntu 24.04 x64 package from one tag. Align the app version, About screen and release notes. Include checksums, source, notices, known limitations, supported hardware and a feedback link.
 
-  Install on clean systems and complete Demo → Scan → Export. Record the tested build and results for each platform. After the owner authorises publication, verify both downloads while signed out, check their hashes and link them from the README. If only a draft exists, record the draft and leave this task open.
+  Before publication, record the distribution review for the release tag. Check the bundled dependencies and include their required notices. Verify the replacement icon in both packages and update its credit. Document the basis for redistributing the PyRen-derived code and the underlying address data. The development assumption alone leaves those terms unresolved. Keep the release in draft while any of these checks remain open.
+
+  Install on clean systems and complete Demo → Scan → Export. Record the tested build and results for each platform. Confirm that both packages’ `SOURCE.txt` links point to the commit behind the release tag. Verify signed-out access to the complete corresponding source at those links, including build scripts. After the owner authorises publication, verify both downloads while signed out, check their hashes and link them from the README. If only a draft exists, record the draft and leave this task open.
 
 ## After release
 
