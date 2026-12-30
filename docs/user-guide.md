@@ -1,3 +1,5 @@
+<img src="../app/public/diagally-logo.svg" width="377" alt="Diagally — Car Diagnostics &amp; Health">
+
 # Using diagally
 
 [Get the app](build.md) · [Connect](#connect-a-car) · [Scan](#read-faults-and-save-a-report) · [Record](#watch-and-record-readings) · [Troubleshooting](#troubleshooting)

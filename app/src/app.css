@@ -88,13 +88,10 @@ h3 {
   font-size: 0.85rem;
 }
 
-.grow {
-  flex: 1;
-}
-
 /* Header */
 .bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem;
   padding: 0.5rem 0.75rem;
@@ -102,11 +99,21 @@ h3 {
   border-bottom: 1px solid var(--border);
 }
 
-/* The ribbon's menus, left */
+.brand {
+  width: clamp(10rem, 22vw, 14.5rem);
+  height: auto;
+}
+
 .menus {
+  margin-inline-end: auto;
+}
+
+.adapter-controls {
   display: flex;
   align-items: center;
   gap: 0.5rem;
+  min-width: 0;
+  margin-inline-start: auto;
 }
 
 /* The rail beside the open screen */

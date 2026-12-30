@@ -7,6 +7,7 @@ const count = (n: number) => n.toLocaleString();
 
 /** Every piece of UI text, in English: the text translations start from. */
 const en = {
+  brand: "Diagally — Car Diagnostics & Health",
   back: "Back",
   settings: "Settings",
   language: "Language",
