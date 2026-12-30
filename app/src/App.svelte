@@ -181,25 +181,27 @@
 </script>
 
 <header class="bar">
+  <img class="brand" src="/diagally-logo.svg" alt={s.brand} width="175" height="48" />
   <nav class="menus">
     <button disabled={$operating} onclick={() => (showSettings = true)}>
       <Icon name="settings" />{s.settings}
     </button>
   </nav>
-  <span class="grow"></span>
   {#if trip}<span class="tag fail" role="status">&#9679; {s.logs.active}</span>{/if}
   {#if expert}
     <span class="tag warn">{s.settingsPanel.expert}</span>
   {/if}
-  {#if connected}
-    <span class="connection" title={adapter}>{connectionStatus}</span>
-    <button disabled={$operating} onclick={disconnect}>{s.disconnect}</button>
-  {:else}
-    <LanguageSelector compact />
-  {/if}
-  <span class="adapter-light" class:connected role="status" title={connectionStatus}>
-    <span>{connectionStatus}</span>
-  </span>
+  <div class="adapter-controls">
+    {#if connected}
+      <span class="connection" title={adapter}>{connectionStatus}</span>
+      <button disabled={$operating} onclick={disconnect}>{s.disconnect}</button>
+    {:else}
+      <LanguageSelector compact />
+    {/if}
+    <span class="adapter-light" class:connected role="status" title={connectionStatus}>
+      <span>{connectionStatus}</span>
+    </span>
+  </div>
 </header>
 
 <div class="body">

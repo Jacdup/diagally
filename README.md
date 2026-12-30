@@ -1,4 +1,4 @@
-# diagally
+# <img src="app/public/diagally-logo.svg" width="377" alt="Diagally — Car Diagnostics &amp; Health">
 
 [![Build](https://github.com/jacdup/diagally/actions/workflows/ci.yml/badge.svg)](https://github.com/jacdup/diagally/actions/workflows/ci.yml)
 [![Sponsor](https://img.shields.io/badge/💖%20Sponsor-Support%20me-ea4aaa)](https://github.com/sponsors/jacdup)
