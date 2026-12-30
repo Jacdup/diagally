@@ -35,7 +35,7 @@ Standard OBD-II features require CAN. Vehicle-specific scans and system checks r
 
 **Adapters** — ELM327-compatible USB, Bluetooth serial or Wi-Fi. Serial presets include OBDLink, VLinker, VGate, ELS27 V5 and Derlek. Ethernet uses DoIP.
 
-**Hardware tests** — Tested with an ELM327 v1.5 and a Renolink USB cable (OBDLink SX) on multiple vehicles (Renault, Suzuki, Kia, Mercedes). Other adapters, Bluetooth, Wi-Fi and Ethernet remain unverified.
+**Hardware tests** — Tested adapters include an ELM327 v1.5, a Renolink USB cable and a Bluetooth adapter. Tested vehicles include the Dacia Duster, Suzuki Swift, Suzuki Baleno, Kia Picanto, Renault and Mercedes-Benz vehicles. See [hardware validation](docs/hardware-validation.md#tested-so-far) for individual results. Wi-Fi and Ethernet remain unverified.
 
 | [Selected ISO features](docs/not-ported.md) | Standards |
 | --- | --- |
