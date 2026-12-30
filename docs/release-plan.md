@@ -1,0 +1,104 @@
+# Diagally release checklist
+
+Pick the first open task whose prerequisites are available on `origin/main`. **Each checkbox is one task with its own branch.** The release target is a public beta. Inspection improvements can follow it.
+
+## How to pick up and finish a task
+
+1. Read [AGENTS.md](../AGENTS.md) and [CLAUDE.md](../CLAUDE.md). Check the task's status, local and remote branches and any existing PR. Coordinate with the current owner before taking over work in progress.
+2. Run `git fetch origin`. For a new task run `git switch --no-track -c <branch> origin/main`, using the branch in its heading. Resume an existing task on its own branch. Keep unrelated edits out of the commit.
+3. Add `In progress · owner · date` under the checkbox. If blocked, leave it unchecked and record the blocker, evidence and next step. Continue independent work on its own branch.
+4. Implement the acceptance criteria below. Add regression tests alongside the change and run the applicable [project checks](build.md#development). Use synthetic fixtures. Keep VINs, raw vehicle logs and proprietary database contents out of Git.
+5. On the task branch, change `[ ]` to `[x]` once all its criteria pass. Replace the status note with `Completed · YYYY-MM-DD · owner · checks and results · evidence`. Use a test name, report path or implementation commit as evidence. Commit the checklist update with the work. Push or publish only when the owner requests it.
+6. The checklist on main records merged work. Rebase on the latest main before integration and preserve other tasks' updates. Never mark a hardware run or public download complete solely from a simulated test.
+
+## Decisions already made
+
+- **PyRen.** The maintainer has chosen to proceed with the existing implementation and assume continued use of the PyRen-derived code. No rewrite is scheduled. The project review found no PyRen licence statement. Record this as a maintainer assumption, with redistribution permission still unverified. See [credits](build.md#credits-and-licensing).
+- **Write Mode.** The two requested changes are recent exact ECU verification and the ability to save the original configuration. The existing Write Mode requirement and programming restrictions still apply.
+- **Hardware.** The owner confirmed Bluetooth adapter testing and testing on a Suzuki Swift, Suzuki Baleno, Kia Picanto and Mercedes-Benz. The [hardware record](hardware-validation.md#tested-so-far) includes the Duster results. Treat each vehicle and adapter as a separate observation until the pairings and outcomes are known.
+
+## Before the public beta
+
+### 1. Release credits · `release/credits`
+
+- [ ] Document the origin and licence of the code and data shipped with the app.
+
+  Check DDT4All, the PyRen references, OBD descriptions, addressing data, translations and bundled assets. Match the README, build notes, source licence and package notices to the findings. Record unresolved terms accurately. Verify that the release files include the notices and identify the corresponding source revision. Keep user-supplied ECU databases out of the packages.
+
+### 2. Verify the target ECU · `release/verify-ecu`
+
+- [ ] Require a recent exact live match before changing an ECU or clearing its faults.
+
+  Enforce this in the Rust session or command layer for every route that can perform the action, including Diagnostics, ECU Edit, plugins and macros. Use the existing five-minute confirmation window as the proposed limit, measured from the last live identity verification. Bind verification to the live connection, vehicle, ECU and bus. A saved scan, manual selection or closest match alone cannot authorise a change.
+
+  Test exact, stale, mismatched and reconnected targets. Prove that rejected cases send no modifying request. For standard OBD clearing, require fresh verification of each exact target in the confirmed set. Block clearing if identity cannot be established. Keep ordinary reads available. Start with [ECU confirmations](../app/src-tauri/src/diagnostics.rs) and [OBD confirmations](../crates/diag/src/session/connection.rs).
+
+### 3. Save original configuration · `release/config-backup`
+
+- [ ] Offer a local backup of the original settings before applying a configuration change.
+
+  Build on task 2. Read the original values from the verified ECU before sending a change. Save the ECU identity, time, relevant setting names and original values in a file the user can inspect. Identify any settings that could not be read. If the user requests a backup and cancels it or saving fails, stop before writing and offer a retry.
+
+  Verify the saved values against a simulated ECU, including a case where the displayed value is stale. Test cancellation, read failure, save failure and a change of ECU while saving. Automatic restoration is outside this task.
+
+### 4. Vehicle overview at startup · `release/vehicle-overview`
+
+- [ ] Open Overview first on every main-window launch, including a fresh install.
+
+  Put Connect and Demo on the disconnected overview. After connection, show vehicle identity when known, adapter status, battery voltage when available, identified and unidentified units, fault counts, readiness and last scan time. Provide direct actions to scan, view faults, open live data and save a report.
+
+  Distinguish unscanned, incomplete, failed and successful checks. A missing reply must never appear as a zero fault count. Test first launch, Demo, partial results, disconnect and switching cars. Clear stale readings. Start with [screen registration](../app/src/screens.ts) and [the main window](../app/src/App.svelte).
+
+### 5. Vehicle identification and profiles · `release/vehicle-profiles`
+
+- [ ] Identify the vehicle where possible and apply the user's confirmed profile.
+
+  Use standard identification reads first. Suggest a make, model and compatible live readings where supported. Offer manual selection and correction. Remember confirmed choices, and suggest a matching project when the user supplies an ECU database. Show the selected vehicle on Overview once task 4 lands.
+
+  Test returning cars, missing or conflicting VINs, different cars on the same adapter and a user correction. Keep uncertain identities separate. A guessed profile cannot authorise writes.
+
+### 6. Scan history and comparison · `release/scan-history`
+
+- [ ] Save dated scans locally and compare two scans of the same car.
+
+  Reuse the identity handling from task 5. Record which units replied, coverage, codes and reported statuses. Show new, recurring and resolved faults, missing units and readiness changes. Keep a previously reported fault indeterminate when the follow-up check failed or omitted that unit.
+
+  Verify comparison before and after a simulated repair, a partial rescan, two cars sharing an adapter and a restart. Keep Demo sessions separate from real histories.
+
+### 7. Hardware validation · `release/hardware-validation`
+
+- [ ] Publish a compatibility table backed by individual test results.
+
+  Follow the [hardware checklist](hardware-validation.md). Record vehicle model and year when known, adapter and transport, app version, operating system, checks run, results and limitations. Start with the owner-confirmed tests above. Retest the Duster's missed ABS reply with the Renolink cable and check recovery after a disconnect.
+
+  Compare ECU discovery, faults and selected live values against a reference tool on the same equipment. Record scan duration, refresh timing and missed replies. Label unverified combinations explicitly. Update the README to agree with the table. Record partial results if hardware is unavailable.
+
+### 8. Interface polish · `release/ui-polish`
+
+- [ ] Make the main workflows usable on narrow and desktop windows in both themes.
+
+  Check the shared toolbar spacing, including existing `.grow` elements, and keep navigation and primary actions visible. Make scan progress, cancellation, connection errors and recovery steps clear. Explain when a database is required. Distinguish missing readings from valid zeroes and make Demo visible on simulated reports.
+
+  Check keyboard navigation, scaling, contrast, a 360-pixel window and the default desktop size. Walk through connection, scanning, viewing faults, live data, recording and report export. Update the [user guide](user-guide.md) and screenshots to match.
+
+### 9. Private sharing · `release/private-exports`
+
+- [ ] Let users share a report or support logs with vehicle identifiers removed.
+
+  Offer a redacted copy while preserving the user's local originals. Check HTML, printed PDF, filenames, conflicting VINs and diagnostic logs, including encoded identifiers. Test with synthetic identifiers and verify that the exported copy contains none of them. Document what is stored locally and how to share it.
+
+### 10. Downloadable builds · `release/downloads`
+
+- [ ] Prepare versioned Windows and Ubuntu downloads and verify the public release.
+
+  Extend the [Windows](../.github/workflows/windows.yml) and [Linux](../.github/workflows/linux.yml) workflows. Produce a portable Windows ZIP and Ubuntu 24.04 x64 package from one tag. Align the app version, About screen and release notes. Include checksums, source, notices, known limitations, supported hardware and a feedback link.
+
+  Install on clean systems and complete Demo → Scan → Export. Record the tested build and results for each platform. After the owner authorises publication, verify both downloads while signed out, check their hashes and link them from the README. If only a draft exists, record the draft and leave this task open.
+
+## After release
+
+### 11. Used-car inspection reports · `followup/inspection-reports`
+
+- [ ] Improve the existing [used-car inspection](systems.md) with a printable first-page summary.
+
+  Show coverage, mileage comparisons, fault-clearing indicators, VIN discrepancies, engine history and available crash records. Distinguish measured values, estimates, unavailable checks and conflicting evidence. Keep the detailed results accessible. Verify the screen, HTML and PDF with complete, partial and contradictory synthetic examples. This task can ship after the public beta.

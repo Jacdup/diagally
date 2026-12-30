@@ -63,6 +63,6 @@ The Linux workflow runs only on manual dispatch. It installs the package and che
 
 diagally is licensed under [GPL-3.0-or-later](../LICENSE). It ports the protocol and database logic of [ddt4all](https://github.com/cedricp/ddt4all) (GPL-3.0) to Rust. See [porting notes](not-ported.md) for differences.
 
-**Before a release**, resolve the terms for ELM327 code derived from [pyren](https://gitlab.com/py_ren/pyren) through ddt4all. The project’s December 2026 review found no licence statement for pyren.
+The ELM327 implementation includes work derived from [PyRen](https://gitlab.com/py_ren/pyren) through ddt4all. The December 2026 review found no PyRen licence statement. The maintainer is proceeding with the existing implementation on the assumption that it can be used as is. Permission to redistribute the PyRen-derived portions remains unverified.
 
 OBD-II code descriptions come from [obdex](https://github.com/foerbsnavi/obdex) (CC0-1.0). [The generator](../tools/gen_obd_codes.py) updates `app/public/obd-codes.json`.
