@@ -26,6 +26,7 @@ jobs:
       - name: Install and launch the packaged app
         run: |
           sudo apt-get install -y ./target/release/bundle/deb/diagally_*_amd64.deb
+          node tools/release-notices.mjs verify /usr/share/doc/diagally
           xvfb-run -a dbus-run-session -- bash .github/scripts/linux-smoke.sh
       - uses: actions/upload-artifact@v7
         with:
