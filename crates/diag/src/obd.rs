@@ -61,6 +61,12 @@ const ELEVEN_BIT: [Ecu; 8] = [
 // would find them, once the adapter can take several replies.
 const TWENTY_NINE_BIT: [Ecu; 2] = [ecu("18DA10F1", "18DAF110"), ecu("18DA18F1", "18DAF118")];
 
+pub(crate) fn physical_route(tx: &str, rx: &str) -> bool {
+    ELEVEN_BIT.iter().chain(&TWENTY_NINE_BIT).any(|ecu| {
+        ecu.request_id.eq_ignore_ascii_case(tx) && ecu.response_id.eq_ignore_ascii_case(rx)
+    })
+}
+
 /// An emissions ECU: the IDs it is asked and answers on.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Ecu {
@@ -1461,6 +1467,48 @@ pub struct ClearResult {
     pub reason: Option<String>,
 }
 
+#[derive(PartialEq)]
+pub(crate) struct ClearIdentity {
+    rate: CanBitRate,
+    pub(crate) vin: String,
+    units: Vec<(Ecu, Vec<u8>)>,
+}
+
+/// Walk only the physical routes in the preview. Fail the entire set if any
+/// target is missing, cannot identify itself or belongs to another vehicle.
+pub(crate) fn clear_identity(
+    adapter: &mut impl Adapter,
+    link: &Link,
+    targets: &[&str],
+) -> Result<Option<ClearIdentity>, elm::Error> {
+    let mut units = Vec::new();
+    let mut car = None;
+    for &id in targets {
+        let Some(&ecu) = link.ecus.iter().find(|ecu| ecu.request_id == id) else {
+            return Ok(None);
+        };
+        if let Err(error) = reach(adapter, link.rate, ecu) {
+            if error.requires_reconnect() {
+                return Err(error);
+            }
+            return Ok(None);
+        }
+        let deadline = Instant::now() + identification::READ_BUDGET;
+        let Some((vin, ids)) = identification::emissions_identity(adapter, deadline)? else {
+            return Ok(None);
+        };
+        if *car.get_or_insert(vin.clone()) != vin {
+            return Ok(None);
+        }
+        units.push((ecu, ids));
+    }
+    Ok(car.map(|vin| ClearIdentity {
+        rate: link.rate,
+        vin,
+        units,
+    }))
+}
+
 pub(crate) fn clear<A: Adapter + ?Sized>(
     adapter: &mut A,
     link: &Link,
@@ -2098,6 +2146,58 @@ mod tests {
         assert_eq!(fault_code(0x41, 0x23), "C0123");
         assert_eq!(fault_code(0x9A, 0xBC), "B1ABC");
         assert_eq!(fault_code(0xC1, 0x00), "U0100");
+    }
+
+    #[test]
+    fn verifies_every_confirmed_responder_before_sending_the_first_clear() {
+        const VIN: &str = "4902015A5A5A5445535430303030303030303031";
+        const CAL: &str = "49040141424344000000000000000000000000";
+        let replies = [
+            ("0100", "410000080000"),
+            ("03", "4300"),
+            ("04", "44"),
+            ("0902", VIN),
+            ("0904", CAL),
+        ];
+        let mut session =
+            crate::session::Session::new(Car::on(ENGINE, &replies).with("7E1", &replies));
+        session.expert = true;
+        for (request, replacement) in [
+            ("0902", "4902015A5A5A5445535430303030303030303032"),
+            ("0904", "49040141424345000000000000000000000000"),
+            ("0904", "49040141"),
+            ("0902", "7F0912"),
+        ] {
+            let preview = session.obd_faults().unwrap();
+            assert_eq!(preview.targets, ["7E0", "7E1"]);
+            assert!(!preview.confirmation.is_empty());
+            let old = session
+                .run_on_adapter(|car| {
+                    car.ecus
+                        .get_mut("7E1")
+                        .unwrap()
+                        .insert(request, replacement)
+                })
+                .unwrap();
+            assert!(session.clear_obd(&preview.confirmation).is_err());
+            if replacement != "49040141424345000000000000000000000000" {
+                assert!(session.obd_faults().unwrap().confirmation.is_empty());
+            }
+            session.run_on_adapter(|car| {
+                assert!(!car.log.iter().any(|line| line == "04"));
+                car.ecus.get_mut("7E1").unwrap().insert(request, old);
+            });
+        }
+        let preview = session.obd_faults().unwrap();
+        let (results, lost) = session.clear_obd(&preview.confirmation).unwrap();
+        assert!(!lost);
+        assert_eq!(results.len(), 2);
+        assert!(
+            results
+                .iter()
+                .all(|r| matches!(r.outcome, Outcome::Cleared))
+        );
+        assert!(session.clear_obd(&preview.confirmation).is_err());
     }
 
     #[test]

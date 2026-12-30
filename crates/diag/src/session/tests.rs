@@ -291,6 +291,7 @@ fn scans_a_vehicle_like_ddt4all() {
         "10C0",
         "2180",
         "1081",
+        "22F190",
         // UCH identifies over UDS, then goes back to its default session.
         "can 745 765 None",
         "1003",
@@ -671,9 +672,11 @@ const SCREEN: &str = r#"{"screens": {"Main": {
 }}}"#;
 
 fn opened() -> Session<Fake> {
-    let uch = Fake::default().answers(
+    let uch = vehicle().answers(
         "745",
         &[
+            ("22F190", &format!("62F190{}", ascii("ZZZTEST0000000001"))),
+            ("22F18A", &format!("62F18A{}", ascii("CONTI   "))),
             ("1003", "5003"),
             ("10C0", "50C0"),
             ("3E00", "7E00"),
@@ -686,10 +689,162 @@ fn opened() -> Session<Fake> {
         ],
     );
     let mut session = Session::new(uch);
+    let scan = session
+        .scan(&database(), Some("X84"), |_, _, _| {})
+        .unwrap();
+    session.adapter.log.clear();
     session
-        .open(EcuFile::from_json(UCH.as_bytes()).unwrap())
+        .open_found(EcuFile::from_json(UCH.as_bytes()).unwrap(), &scan[1])
         .unwrap();
     session
+}
+
+#[test]
+fn prefix_missing_and_ambiguous_identities_allow_reads_only() {
+    for version in ["10", "", "1000"] {
+        let mut db = database();
+        db.ecus.get_mut("UCH.json").unwrap().autoidents[0].version = version.into();
+        if version == "1000" {
+            db.ecus
+                .insert("Twin.json".into(), db.ecus["UCH.json"].clone());
+        }
+        let mut session = opened();
+        session.expert = true;
+        let file = session.ecu().unwrap().clone();
+        let found = session.scan(&db, Some("X84"), |_, _, _| {}).unwrap();
+        assert!(matches!(found[1].definition, Some((_, Match::Exact))));
+        session.open_found(file, &found[1]).unwrap();
+        assert!(session.send_command(&[0x21, 1]).is_ok());
+        assert!(session.send_command(&[0x2e, 1, 0, 130]).is_err());
+        assert!(!session.adapter.log.iter().any(|s| s.starts_with("2E")));
+    }
+}
+
+#[test]
+fn a_saved_match_or_manual_open_cannot_authorize_changes() {
+    let mut session = opened();
+    session.expert = true;
+    let file = session.ecu().unwrap().clone();
+    let saved = session.discovered().to_vec();
+    session.open(file.clone()).unwrap();
+    assert!(session.send_command(&[0x2e, 1, 0, 130]).is_err());
+    *session.discovered_mut() = saved.clone();
+    session.open_found(file, &saved[1]).unwrap();
+    assert!(session.clear_faults().is_err());
+    assert!(session.send_command(&[0x21, 1]).is_ok());
+    assert!(
+        !session
+            .adapter
+            .log
+            .iter()
+            .any(|s| s == "2E010082" || s.starts_with("14"))
+    );
+}
+
+#[test]
+fn a_different_route_or_non_exact_definition_cannot_use_a_live_match() {
+    let mut session = opened();
+    session.expert = true;
+    let file = session.ecu().unwrap().clone();
+    let exact = session.discovered()[1].clone();
+    for how in [
+        Match::Closest,
+        Match::Tested {
+            answered: 1,
+            reads: 1,
+        },
+        Match::Chosen,
+    ] {
+        let mut other = exact.clone();
+        other.definition = Some(("UCH.json".into(), how));
+        session.open_found(file.clone(), &other).unwrap();
+        assert!(session.send_command(&[0x2e, 1, 0, 130]).is_err());
+    }
+    let mut other = exact.clone();
+    other.can_route.as_mut().unwrap().rx = "766".into();
+    session.open_found(file.clone(), &other).unwrap();
+    assert!(session.send_command(&[0x2e, 1, 0, 130]).is_err());
+    let mut wrong_file = file;
+    wrong_file.obd.address = "04".into();
+    session.open_found(wrong_file, &exact).unwrap();
+    assert!(session.send_command(&[0x2e, 1, 0, 130]).is_err());
+    assert!(!session.adapter.log.iter().any(|s| s.starts_with("2E")));
+}
+
+#[test]
+fn reads_and_reopening_do_not_extend_the_five_minute_window() {
+    let mut session = opened();
+    session.expert = true;
+    let found = session.discovered()[1].clone();
+    session.connection.verified[0].checked -= Duration::from_secs(300);
+    session
+        .open_found(session.ecu().unwrap().clone(), &found)
+        .unwrap();
+    assert!(session.read_faults().is_ok());
+    assert!(session.clear_faults().is_err());
+    assert!(session.send_command(&[0x2e, 1, 0, 130]).is_err());
+    assert!(
+        !session
+            .adapter
+            .log
+            .iter()
+            .any(|s| s.starts_with("14") || s.starts_with("2E"))
+    );
+}
+
+#[test]
+fn utilities_need_the_exact_definition_and_route_and_cannot_bypass_obd_confirmation() {
+    let mut session = opened();
+    session.expert = true;
+    for (href, rx) in [(Some("Other.json"), "765"), (None, "766")] {
+        session.run_utility(href, |adapter| {
+            adapter.connect_can("26", "745", rx, None).unwrap();
+            assert!(adapter.request(&[0x21, 1]).is_ok());
+            assert!(adapter.request(&[0x2e, 1, 0, 130]).is_err());
+            assert!(adapter.start_session(&[0x14, 0xff]).is_err());
+        });
+    }
+    session.run_utility(Some("UCH.json"), |adapter| {
+        adapter.connect_can("26", "745", "765", None).unwrap();
+        assert!(adapter.request(&[4]).is_err());
+        assert!(adapter.request(&[0x2e, 1, 0, 130]).is_ok());
+    });
+    assert!(session.send_command(&[4]).is_err());
+    assert!(
+        !session
+            .adapter
+            .log
+            .iter()
+            .any(|s| s.starts_with("14") || s == "04")
+    );
+    assert_eq!(
+        session
+            .adapter
+            .log
+            .iter()
+            .filter(|s| s.starts_with("2E"))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn a_changed_car_or_ecu_blocks_writes_even_within_the_window() {
+    for (request, replacement) in [
+        ("22F190", format!("62F190{}", ascii("ZZZTEST0000000002"))),
+        ("22F18A", "62F18A414243".into()),
+        ("22F194", "7F2231".into()),
+    ] {
+        let mut session = opened();
+        session.expert = true;
+        session
+            .adapter
+            .replies
+            .insert(("745".into(), request.into()), replacement);
+        assert!(session.send_command(&[0x2e, 1, 0, 130]).is_err());
+        assert!(session.send_command(&[0x21, 1]).is_ok());
+        assert!(!session.adapter.log.iter().any(|s| s.starts_with("2E")));
+    }
 }
 
 fn screen() -> Screen {
@@ -728,18 +883,25 @@ fn screen_switch_discards_a_stale_echo_and_only_retries_reads() {
     session.open_screen(&screen()).unwrap();
     assert_eq!(session.adapter.log[2..], ["2102", "2102"]);
     session.expert = true;
-    session.adapter.stale = Some(vec![0x61, 2, 42]);
+    session
+        .adapter
+        .replies
+        .insert(("745".into(), "2E010082".into()), "61022A".into());
     assert!(matches!(
         session.screen_request(&[0x2e, 1, 0, 0x82]),
         Err(Error::Adapter(elm::Error::Mismatch))
     ));
-    assert_eq!(session.adapter.log[4..], ["2E010082"]);
+    assert_eq!(
+        session.adapter.log[4..],
+        ["22F190", "22F1A0", "22F18A", "22F194", "22F195", "2E010082"]
+    );
+    let sent = session.adapter.log.len();
     session
         .adapter
         .replies
         .insert(("745".into(), "2102".into()), "610144".into());
     assert!(session.open_screen(&screen()).is_err());
-    assert_eq!(session.adapter.log[5..], ["2102", "2102"]);
+    assert_eq!(session.adapter.log[sent..], ["2102", "2102"]);
 }
 
 #[test]

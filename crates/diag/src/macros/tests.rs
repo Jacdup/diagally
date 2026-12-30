@@ -98,6 +98,63 @@ fn play(adapter: &mut Fake, definitions: &Definitions, text: &str) -> Screen {
 }
 
 #[test]
+fn emissions_reads_work_without_a_definition_but_clearing_stays_blocked() {
+    let mut session = crate::session::Session::new(Fake::default());
+    session.expert = true;
+    let play = |adapter: &mut dyn Adapter, script: &str| {
+        run(
+            adapter,
+            &Definitions::default(),
+            &lines(script),
+            &mut Screen::default(),
+        )
+    };
+    session.run_utility(None, |adapter| {
+        play(adapter, "can500\n0100\n03\n0902").unwrap();
+        assert!(play(adapter, "04").is_err());
+        assert!(play(adapter, "0301").is_err());
+        assert!(play(adapter, "$addr = 26\ncan500\n0100").is_err());
+    });
+    session.run_on_adapter(|a| {
+        assert_eq!(
+            a.log,
+            [
+                "can 7E0 7E8 Some(Kbps500)",
+                "0100",
+                "03",
+                "0902",
+                "can 745 765 Some(Kbps500)"
+            ]
+        )
+    });
+}
+
+#[test]
+fn unverified_macros_stop_before_raw_or_diagnostic_writes() {
+    let mut session = crate::session::Session::new(Fake::default());
+    session.expert = true;
+    for script in [
+        "_032E0102",
+        "STPX D:14FFFFFF",
+        "can500\n2E0102",
+        "session 2E0102",
+        "can500\n04",
+    ] {
+        let result = session.run_utility(None, |adapter| {
+            run(
+                adapter,
+                &Definitions::default(),
+                &lines(script),
+                &mut Screen::default(),
+            )
+        });
+        assert!(result.is_err(), "{script}");
+    }
+    session
+        .run_on_adapter(|adapter| assert!(adapter.log.iter().all(|line| line.starts_with("can "))));
+}
+
+#[test]
 fn connects_by_address_and_sends_requests() {
     let mut adapter = Fake::answers(&[("10C0", "50C0"), ("3B2400", "7B24")]);
     let screen = play(

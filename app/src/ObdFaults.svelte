@@ -49,7 +49,7 @@
   }
 
   async function clear() {
-    if (!faults?.targets.length || busy) return;
+    if (!faults?.confirmation || !expert || busy) return;
     const preview = faults;
     busy = true;
     try {
@@ -85,13 +85,16 @@
       <button
         class="danger"
         onclick={() => operations.run(clear).catch(report)}
-        disabled={busy || !expert || !faults?.targets.length}
+        disabled={busy || !expert || !faults.confirmation}
         title={expert ? undefined : s.obd.expertToClear}
       >
         {s.faults.clear}
       </button>
     {/if}
   </div>
+  {#if faults?.targets.length && !faults.confirmation}
+    <p>{s.obd.unverified}</p>
+  {/if}
   {#if results.length}
     <h3>{s.obd.results}</h3>
     {#each results as result}

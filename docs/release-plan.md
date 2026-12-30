@@ -32,7 +32,9 @@ Pick the first open task whose prerequisites are available on `origin/main`. **E
 
 ### 2. Verify the target ECU · `release/verify-ecu`
 
-- [ ] Require a recent exact live match before changing an ECU or clearing its faults.
+- [x] Require a recent exact live match before changing an ECU or clearing its faults.
+
+  Completed · 2026-12-30 · Codex · Formatting, Clippy, workspace tests, Svelte check, 79 UI tests and production build passed. See `a_changed_car_or_ecu_blocks_writes_even_within_the_window` and `verifies_every_confirmed_responder_before_sending_the_first_clear`. Synthetic tests only. Units without verifiable identity remain read-only.
 
   Enforce this in the Rust session or command layer for every route that can perform the action, including Diagnostics, ECU Edit, plugins and macros. Use the existing five-minute confirmation window as the proposed limit, measured from the last live identity verification. Bind verification to the live connection, vehicle, ECU and bus. A saved scan, manual selection or closest match alone cannot authorise a change.
 

@@ -482,6 +482,7 @@ enum SessionState {
 
 struct OpenEcu {
     file: EcuFile,
+    found: Option<Found>,
     sessions: Vec<(String, Vec<u8>)>,
     session: Vec<u8>,
     state: SessionState,
@@ -492,6 +493,7 @@ struct OpenEcu {
 }
 
 mod connection;
+mod verification;
 pub struct Session<A> {
     connection: connection::Connection,
     adapter: A,
@@ -617,7 +619,8 @@ impl<A: Adapter> Session<A> {
         mut progress: impl FnMut(usize, usize, Option<&Found>),
     ) -> Result<Vec<Found>, Error> {
         self.ecu = None;
-        self.connection.scanned.clear();
+        self.discovered_mut().clear();
+        let mut verified = Vec::new();
         let targets = scan_targets(db, project);
         let mut found = Vec::new();
         for (done, (bus, address)) in targets.iter().enumerate() {
@@ -642,12 +645,35 @@ impl<A: Adapter> Session<A> {
                     .map(|(href, how)| (href.to_owned(), how)),
                 ident,
             });
+            if let Some(found) = &ecu
+                && let Some(target) = self.scan_identity(db, found)?
+            {
+                verified.push(target);
+            }
             progress(done + 1, targets.len(), ecu.as_ref());
             found.extend(ecu);
         }
         self.adapter.close_protocol();
         self.connection.scanned = found.clone();
+        if verified.windows(2).all(|pair| pair[0].vin == pair[1].vin) {
+            self.connection.verified = verified;
+        }
         Ok(found)
+    }
+
+    /// A closest-match search only updates unresolved entries. Preserve
+    /// independent live evidence for exact matches, even on cancellation.
+    pub fn search_discovered<R: Read + Seek>(
+        &mut self,
+        db: &mut Database<R>,
+        project: Option<&str>,
+        cancel: &AtomicBool,
+        progress: impl FnMut(Stage, usize, usize),
+    ) -> Result<(), Error> {
+        let mut found = std::mem::take(&mut self.connection.scanned);
+        let result = self.find_closest(db, &mut found, project, cancel, progress);
+        self.connection.scanned = found;
+        result
     }
 
     /// For each ECU in `found` that wasn't identified exactly, tests the database's
@@ -953,8 +979,14 @@ impl<A: Adapter> Session<A> {
 
     /// Opens a discovered ECU using the destination established by its scan.
     pub fn open_found(&mut self, mut file: EcuFile, found: &Found) -> Result<(), Error> {
+        let matches =
+            file.obd.protocol == found.bus && file.obd.address.eq_ignore_ascii_case(&found.address);
         found.apply_can_route(&mut file);
-        self.open(file)
+        self.open(file)?;
+        if matches {
+            self.open_ecu_mut()?.found = Some(found.clone());
+        }
+        Ok(())
     }
 
     /// Connects to the ECU `file` describes and opens its default diagnostic session.
@@ -976,6 +1008,7 @@ impl<A: Adapter> Session<A> {
             .unwrap_or_else(|| vec![0x3E]);
         self.ecu = Some(OpenEcu {
             file,
+            found: None,
             sessions,
             session,
             state: SessionState::Unknown,
@@ -1158,7 +1191,13 @@ impl<A: Adapter> Session<A> {
         };
         let values = filled(request, inputs);
         if !values.is_empty() {
-            log.written(&values, matches!(reply, Err(Error::Blocked(_))));
+            log.written(
+                &values,
+                matches!(
+                    reply,
+                    Err(Error::Blocked(_) | Error::Adapter(elm::Error::UnverifiedTarget))
+                ),
+            );
         }
     }
 
@@ -1309,6 +1348,14 @@ impl<A: Adapter> Session<A> {
     fn send(&mut self, request: &[u8]) -> Result<Vec<u8>, Error> {
         self.check_request(request)?;
         self.reconnect()?;
+        if self.requires_verification(request)? {
+            let found = self
+                .open_ecu()?
+                .found
+                .clone()
+                .ok_or(elm::Error::UnverifiedTarget)?;
+            self.verify_change(&found, request)?;
+        }
         let reply = self.adapter.request(request);
         if let (Err(error), Some(ecu)) = (&reply, &mut self.ecu)
             && (error.requires_reconnect() || matches!(error, elm::Error::Adapter(_)))
