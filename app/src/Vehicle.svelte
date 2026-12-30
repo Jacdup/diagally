@@ -155,7 +155,8 @@
   <div class="toolbar">
     <label class="field inline">
       <span>{s.vehicle.vehicle}</span>
-      <select bind:value={vehicle} disabled={!!busy || $operating}>
+      <select bind:value={vehicle} disabled={!!busy || $operating}
+        onchange={() => { cards = []; searched = false; scanned = false; }}>
         <option value="">{s.vehicle.all}</option>
         {#each vehicles as [code, name] (code)}
           <option value={code}>{name}</option>

@@ -9,6 +9,38 @@ use tauri::AppHandle;
 
 use crate::{Job, Result, SIMULATOR, history, on_session, session, work};
 
+fn supply_voltage(reply: &str) -> Option<f64> {
+    let value: f64 = reply.trim().strip_suffix('V')?.trim().parse().ok()?;
+    (value.is_finite() && value >= 0.0).then_some(value)
+}
+
+/// A fixed adapter status query. Opening Overview must not start vehicle discovery.
+#[tauri::command]
+pub async fn battery_voltage(app: AppHandle) -> Result<Option<f64>> {
+    work(app, |state, app| {
+        if state.adapter == SIMULATOR {
+            return Ok(None);
+        }
+        on_session(state, app, Job::ReadOnly, |s| {
+            s.run_on_adapter(|adapter| match adapter.command("ATRV") {
+                Ok(reply) => Ok(supply_voltage(&reply)),
+                Err(error) if error.requires_reconnect() => Err(error.into()),
+                Err(_) => Ok(None),
+            })
+        })
+    })
+    .await
+}
+
+#[test]
+fn supply_voltage_requires_one_finite_voltage_reading() {
+    assert_eq!(supply_voltage(" 12.6 V\r"), Some(12.6));
+    assert_eq!(supply_voltage("0.0V"), Some(0.0));
+    for reply in ["?", "NO DATA", "12.3", "NaNV", "-1V", "11V\n12V"] {
+        assert_eq!(supply_voltage(reply), None);
+    }
+}
+
 /// A value a gauge can show.
 #[derive(Debug, Serialize)]
 pub struct ObdPid {

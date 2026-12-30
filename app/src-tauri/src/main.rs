@@ -1323,6 +1323,7 @@ fn main() {
             diagnostics::read_ecu_faults,
             diagnostics::clear_ecu_faults,
             dashboards::obd_pids,
+            dashboards::battery_voltage,
             dashboards::obd_read,
             history::history,
             history::trip_samples,

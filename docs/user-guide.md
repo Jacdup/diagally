@@ -6,8 +6,8 @@
 
 ## Try it without a car
 
-1. Select **Demo → Connect**. The light at the top right turns green.
-2. In **Diagnostics → OBD faults**, choose **Scan**. Select a code to read its explanation when available.
+1. Start on **Overview** and select **Demo → Connect**. The light at the top right turns green.
+2. Choose **Scan**, then **View faults**. Select a code to read its explanation when available.
 3. Open **Dashboards** to see simulated readings. Choose **Disconnect** to switch to a real car.
 
 ![Demo selected on the connection screen, with the Connect button below](images/connect.png)
@@ -31,9 +31,11 @@ Leave **CAN speed** and **Connection settings → Adapter preset** on **Automati
 
 ## Read faults and save a report
 
-1. Select **Diagnostics → OBD faults → Scan**. Connecting alone leaves the scan idle.
+1. Choose **Scan** on **Overview**. Connecting alone leaves the scan idle. You can check standard faults without a database. Choose **Scan individual units** to open a database and find other units. Overview includes those units in subsequent checks.
 2. Open **Readiness**. **Not ready** means a self-test is incomplete. Results stay available across screens. Choose **Read again** to refresh.
-3. Choose **Export** for a fresh report, then **Save HTML** or **Print / Save as PDF**. Check for the vehicle identification number (VIN) before sharing.
+3. Choose **Save report** on Overview or **Export** in Diagnostics for a fresh report, then **Save HTML** or **Print / Save as PDF**. Check for the vehicle identification number (VIN) before sharing.
+
+An incomplete check shows only the results that came back. An unavailable count means the app could not verify the number of faults. The adapter can report battery voltage. If it cannot, Overview shows the control unit voltage when available after a scan.
 
 > [!WARNING]
 > Leave **Settings → Write Mode** off for normal checks. Changing a setting in the car can disable a vehicle function. Save a report before clearing faults. Clearing emissions codes resets self-tests. Permanent codes remain until the car passes its tests.
