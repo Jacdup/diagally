@@ -118,6 +118,7 @@ impl<R: Read + Seek> Simulator<R> {
         }
         let ident = self.db.ecus[&href].autoidents.first();
         Some(match payload {
+            [0x22, 0xf1, 0x90] => b"\x62\xf1\x90ZZZTEST0000000001".to_vec(),
             [0x10, session, ..] => vec![0x50, *session],
             [0x3E, kind, ..] => vec![0x7E, kind & 0x7f],
             [0x3E] => vec![0x7E],
@@ -203,10 +204,13 @@ impl<R: Read + Seek> Adapter for Simulator<R> {
                 reply.resize(35, 0);
                 Some(reply)
             }
-            (Some(OBD_ENGINE), [0x09, 0x02]) => {
+            (Some(_), [0x09, 0x02]) => {
                 Some([&[0x49, 0x02, 0x01][..], b"ZZZTEST0000000001"].concat())
             }
             (Some(OBD_ENGINE), [0x09, 0x04]) => Some(b"\x49\x04\x01DEMO-ENG-01\0\0\0\0\0".to_vec()),
+            (Some(OBD_GEARBOX), [0x09, 0x04]) => {
+                Some(b"\x49\x04\x01DEMO-BOX-01\0\0\0\0\0".to_vec())
+            }
             (Some(OBD_ENGINE), [0x09, 0x06]) => {
                 Some(vec![0x49, 0x06, 0x01, 0xDE, 0xAD, 0xBE, 0xEF])
             }
@@ -562,8 +566,11 @@ mod tests {
 
     fn opened() -> Session<Simulator<Cursor<Vec<u8>>>> {
         let mut session = Session::new(Simulator::new(database()));
+        let found = session
+            .scan(&database(), Some("X84"), |_, _, _| {})
+            .unwrap();
         session
-            .open(EcuFile::from_json(UCH.as_bytes()).unwrap())
+            .open_found(EcuFile::from_json(UCH.as_bytes()).unwrap(), &found[0])
             .unwrap();
         session
     }

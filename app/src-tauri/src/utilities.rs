@@ -174,7 +174,7 @@ pub async fn run_macro(
             control: &control,
         };
         session(state)?
-            .run_on_adapter(|adapter| {
+            .run_utility(None, |adapter| {
                 adapter.log_macro(log);
                 let result = macros::execute(adapter, &definitions, invocation, &mut console);
                 adapter.log_macro(None);

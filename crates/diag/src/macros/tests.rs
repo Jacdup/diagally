@@ -98,6 +98,31 @@ fn play(adapter: &mut Fake, definitions: &Definitions, text: &str) -> Screen {
 }
 
 #[test]
+fn unverified_macros_stop_before_raw_or_diagnostic_writes() {
+    let mut session = crate::session::Session::new(Fake::default());
+    session.expert = true;
+    for script in [
+        "_032E0102",
+        "STPX D:14FFFFFF",
+        "can500\n2E0102",
+        "session 2E0102",
+        "can500\n04",
+    ] {
+        let result = session.run_utility(None, |adapter| {
+            run(
+                adapter,
+                &Definitions::default(),
+                &lines(script),
+                &mut Screen::default(),
+            )
+        });
+        assert!(result.is_err(), "{script}");
+    }
+    session
+        .run_on_adapter(|adapter| assert!(adapter.log.iter().all(|line| line.starts_with("can "))));
+}
+
+#[test]
 fn connects_by_address_and_sends_requests() {
     let mut adapter = Fake::answers(&[("10C0", "50C0"), ("3B2400", "7B24")]);
     let screen = play(

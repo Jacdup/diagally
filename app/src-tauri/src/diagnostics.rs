@@ -237,7 +237,14 @@ pub async fn read_ecu_faults(app: AppHandle, address: String, bus: Protocol) -> 
         let confirmation = if faults.is_empty() {
             None
         } else {
-            target.and_then(|target| state.fault_clears.issue(target))
+            target
+                .filter(|target| {
+                    state
+                        .session
+                        .as_ref()
+                        .is_some_and(|s| s.recently_verified(&target.found))
+                })
+                .and_then(|target| state.fault_clears.issue(target))
         };
         Ok(EcuReading {
             faults,
@@ -263,7 +270,7 @@ pub async fn clear_ecu_faults(
             .consume(expert, &current, &confirmation)?;
         on_session(state, app, Job::Write, |session| {
             session.aside(|session| {
-                session.open(file.clone())?;
+                session.open_found(file.clone(), &current.found)?;
                 session.clear_faults()
             })
         })

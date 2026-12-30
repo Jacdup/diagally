@@ -137,8 +137,9 @@ Live uses the supplied layout colours automatically. Settings stores the refresh
   - Card programming: the PIN goes out in the order it is worked out, as ddt4all sends it, though its data is little-endian. ddt4all marks the plugin untested.
   - ZOE water pump: the pump timer is read only. ddt4all's reset of it writes 0x40000000, not 0, and what 0 is for that signed 32-bit data is unclear.
   - Clio III EPS writes the VIN with its CRC, as in ddt4all v3.1.9.
+- **Verification before changes.** A live scan must match the database entry, protocol and address exactly and read a valid VIN on that route. Changes require the same VIN and ECU identity again within five minutes of that scan. A saved or manually chosen definition supports reads only. Standard emissions clearing instead checks the VIN and calibration records of every physical responder when faults are read and again before any clear. A unit without the required identifiers cannot be changed.
 - **Command macros:**
-  - Harmless identity, voltage and protocol queries preserve the target. Other adapter commands require a new bus initialization before the next diagnostic request. Failed setup or lost synchronization stops the macro.
+  - Only adapter status queries are allowed as raw lines. A macro must initialize a verified physical route before making changes. Failed setup, blocked changes or lost synchronization stop the macro.
   - The engine is ddt4all's (`plugins/cmd_macros_lib/cmd_engine.py`, from pyren3's `mod_term.py`), with the same commands and quirks.
   - Macros run in Write Mode only, and refuse reprogramming (programming sessions, transfers), like typed commands.
   - `.txt` definitions such as `init.txt` load from the macro's folder and the one above it, and includes are looked up there. ddt4all loads its own bundled library.

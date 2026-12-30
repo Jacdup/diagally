@@ -730,23 +730,20 @@ async fn find_closest(app: AppHandle, request: u32) -> Result<Vec<Card>> {
         };
         let project = (!vehicle.is_empty()).then_some(vehicle.as_str());
         let cancel = &app.state::<Cancel>().0;
-        let mut found = std::mem::take(session.discovered_mut());
-        let searched =
-            session.find_closest(db, &mut found, project, cancel, |stage, done, total| {
-                let unit = match stage {
-                    Stage::Reading => "definitions",
-                    Stage::Testing => "commands",
-                };
-                let progress = Progress {
-                    request,
-                    done,
-                    total,
-                    unit,
-                    ecu: None,
-                };
-                let _ = app.emit("scan-progress", progress);
-            });
-        *session.discovered_mut() = found;
+        let searched = session.search_discovered(db, project, cancel, |stage, done, total| {
+            let unit = match stage {
+                Stage::Reading => "definitions",
+                Stage::Testing => "commands",
+            };
+            let progress = Progress {
+                request,
+                done,
+                total,
+                unit,
+                ecu: None,
+            };
+            let _ = app.emit("scan-progress", progress);
+        });
         match searched {
             Ok(()) | Err(Error::Cancelled) => Ok(session
                 .discovered()
@@ -860,11 +857,14 @@ fn open_found(state: &mut State, app: &AppHandle, found: &Found) -> Result<EcuVi
             (!text.trim().is_empty()).then(|| (name.clone(), text.clone()))
         })
         .collect();
-    found.apply_can_route(&mut file);
-    let protocol = file.obd.protocol;
     on_session(state, app, Job::Definition, |session| {
-        session.open(file.clone())
+        session.open_found(file.clone(), found)
     })?;
+    let protocol = session(state)?
+        .ecu()
+        .ok_or("No control unit open")?
+        .obd
+        .protocol;
     if let Some(log) = session(state)?.screen_log() {
         log.ecu(&href);
     }

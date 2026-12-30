@@ -236,6 +236,7 @@ const en = {
     noMonitors: "The engine reports no self-tests.",
     refresh: "Read again",
     expertToClear: "Clearing needs Write Mode.",
+    unverified: "Some control units could not be verified. Read the faults again before clearing.",
     confirmClear:
       "Clear OBD emissions faults and reset self-tests? Permanent codes and manufacturer-specific UDS faults will remain. Selected ECUs",
     monitors: {

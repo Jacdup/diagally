@@ -70,6 +70,7 @@ A control unit (ECU) manages part of the car, such as the engine. You supply the
 | Connected but no readings | Check the ignition and adapter selection. Standard fault scans, gauges and trip recording need a CAN connection. |
 | Missing control unit | Check the vehicle and database, then **Scan again**. Some units may not respond. |
 | No dashboard values | If a manufacturer list appears, choose the make and select **Load gauges**. For compatible Suzuki cars, use **500 kbit/s** and choose **Suzuki** if prompted. Check the readings against the car’s instruments. |
-| Cannot clear an individual unit’s faults | Check for an exact match from a live scan. Choose **Read again** if the five-minute confirmation window expired. |
+| Cannot change a setting or clear an individual unit’s faults | Run a fresh vehicle scan and use an exact match within five minutes. The unit must confirm the same vehicle and identity. Saved scans and manual choices allow reads only. |
+| Cannot clear emissions faults | Choose **Read again**. Every selected unit must confirm the same vehicle and report its own calibration details. If one cannot be verified, clearing stays unavailable. |
 
 [Back to the overview](../README.md)

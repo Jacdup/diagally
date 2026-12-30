@@ -83,6 +83,7 @@ fn error_kind(error: &Error) -> &'static str {
         Error::NegativeReply(_) => "NegativeReply",
         Error::UnsupportedService => "UnsupportedService",
         Error::NotConnected => "NotConnected",
+        Error::UnverifiedTarget => "UnverifiedTarget",
     }
 }
 

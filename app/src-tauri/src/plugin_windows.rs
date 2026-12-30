@@ -13,6 +13,7 @@ use crate::{DiagSession, NO_DATABASE, Result, work};
 
 /// An open plugin window's plugin, and the definition of the ECU it works on.
 pub struct Open {
+    href: String,
     plugin: Box<dyn Plugin>,
     file: EcuFile,
 }
@@ -44,11 +45,16 @@ pub async fn plugin_open(app: AppHandle, id: String) -> Result<View> {
         let info = plugins::find(&id).ok_or("No such plugin")?;
         let db = state.db.as_mut().ok_or(NO_DATABASE)?;
         // ecu.zip names definitions .json; DDT2000 data, .xml.
+        let mut href = format!("{}.json", info.ecu);
         let file = db
-            .ecu_file(&format!("{}.json", info.ecu))
-            .or_else(|_| db.ecu_file(&format!("{}.xml", info.ecu)))
+            .ecu_file(&href)
+            .or_else(|_| {
+                href = format!("{}.xml", info.ecu);
+                db.ecu_file(&href)
+            })
             .map_err(|_| "This ECU isn't in the database".to_owned())?;
         let mut open = Open {
+            href,
             plugin: (info.make)(),
             file,
         };
@@ -106,7 +112,7 @@ fn run(
     open: &mut Open,
     job: impl FnOnce(&mut dyn Plugin, &mut Ecu) -> std::result::Result<(), Error>,
 ) -> Result<View> {
-    let done = session.run_on_adapter(|adapter| {
+    let done = session.run_utility(Some(&open.href), |adapter| {
         job(
             open.plugin.as_mut(),
             &mut Ecu::new(adapter, &open.file, expert),

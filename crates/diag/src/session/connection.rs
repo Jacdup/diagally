@@ -12,11 +12,19 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
+pub(super) struct Preview {
+    token: String,
+    checked: Instant,
+    targets: Vec<&'static str>,
+    identity: obd::ClearIdentity,
+}
+
 pub(super) struct Connection {
     generation: u64,
     pub(super) scanned: Vec<Found>,
+    pub(super) verified: Vec<super::verification::Verified>,
     link: Option<obd::Link>,
-    pending: Option<(String, Vec<&'static str>)>,
+    pub(super) pending: Option<Preview>,
     sample: Option<Instant>,
 }
 impl Default for Connection {
@@ -24,6 +32,7 @@ impl Default for Connection {
         Self {
             generation: NEXT.fetch_add(1, Ordering::Relaxed),
             scanned: vec![],
+            verified: vec![],
             link: None,
             pending: None,
             sample: None,
@@ -42,6 +51,8 @@ impl<A: Adapter> Session<A> {
     /// Saved cars and operator-selected definitions update the same inventory
     /// that diagnostics and the ECU editor consult.
     pub fn discovered_mut(&mut self) -> &mut Vec<Found> {
+        self.connection.verified.clear();
+        self.connection.pending = None;
         &mut self.connection.scanned
     }
 
@@ -194,12 +205,32 @@ impl<A: Adapter> Session<A> {
             Some(report) => report,
             None => self.with_obd(obd::faults)?,
         };
+        let checked = Instant::now();
+        let Some(identity) =
+            self.with_obd(|a, link| obd::clear_identity(a, link, &report.targets))?
+        else {
+            return Ok(report);
+        };
+        if self
+            .connection
+            .verified
+            .iter()
+            .any(|v| v.vin != identity.vin)
+        {
+            self.connection.verified.clear();
+            return Ok(report);
+        }
         report.confirmation = format!(
             "{}-{}",
             self.generation(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         );
-        self.connection.pending = Some((report.confirmation.clone(), report.targets.clone()));
+        self.connection.pending = Some(Preview {
+            token: report.confirmation.clone(),
+            checked,
+            targets: report.targets.clone(),
+            identity,
+        });
         Ok(report)
     }
     /// Consume the exact preview once. Never rediscover or retry during a clear.
@@ -208,19 +239,28 @@ impl<A: Adapter> Session<A> {
         confirmation: &str,
     ) -> Result<(Vec<obd::ClearResult>, bool), Error> {
         allowed(&[obd::CLEAR], self.expert)?;
-        let (_, targets) = self
+        let preview = self
             .connection
             .pending
             .take()
-            .filter(|(token, targets)| token == confirmation && !targets.is_empty())
-            .ok_or_else(|| Error::Missing("Read and confirm codes again before clearing".into()))?;
+            .filter(|p| {
+                p.token == confirmation && p.checked.elapsed() < super::verification::WINDOW
+            })
+            .ok_or(elm::Error::UnverifiedTarget)?;
         self.forget_target();
         let link = self
             .connection
             .link
             .as_ref()
             .ok_or(elm::Error::NotConnected)?;
-        let (results, lost) = obd::clear(&mut self.adapter, link, &targets);
+        if obd::clear_identity(&mut self.adapter, link, &preview.targets)?.as_ref()
+            != Some(&preview.identity)
+            || preview.checked.elapsed() >= super::verification::WINDOW
+        {
+            self.connection.verified.clear();
+            return Err(elm::Error::UnverifiedTarget.into());
+        }
+        let (results, lost) = obd::clear(&mut self.adapter, link, &preview.targets);
         if lost {
             self.connection = Connection::default();
         }
@@ -232,6 +272,17 @@ impl<A: Adapter> Session<A> {
 mod tests {
     use super::*;
     use crate::{db::Database, sim::Simulator};
+
+    #[test]
+    fn an_expired_preview_cannot_clear_even_if_the_vehicle_still_matches() {
+        let mut s = Session::new(Simulator::new(Database::empty()));
+        s.expert = true;
+        let preview = s.obd_faults().unwrap();
+        s.connection.pending.as_mut().unwrap().checked -= Duration::from_secs(300);
+        assert!(s.clear_obd(&preview.confirmation).is_err());
+        assert!(!s.obd_faults().unwrap().codes.is_empty());
+    }
+
     #[test]
     fn a_new_adapter_cannot_inherit_old_targets_or_samples() {
         let mut s = Session::new(Simulator::new(Database::empty()));
