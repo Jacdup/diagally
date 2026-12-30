@@ -1378,6 +1378,17 @@ const en = {
     frame: "Frame",
     start: "Start",
   },
+  backup: {
+    title: "Original settings",
+    question: "Save the current settings to a file before making this change?",
+    save: "Save backup",
+    skip: "Change without backup",
+    cancel: "Cancel",
+    retry: "Try again",
+    cancelled: "Backup cancelled. Try saving again or cancel the change.",
+    failed: "The backup could not be saved. Try a new file name or another folder.",
+    incomplete: "Some settings could not be read. The file marks missing values as null. Try again or cancel the change.",
+  },
   settingsPanel: {
     theme: "Theme",
     themes: { system: "System", light: "Light", dark: "Dark" },

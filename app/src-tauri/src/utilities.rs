@@ -173,8 +173,12 @@ pub async fn run_macro(
             app,
             control: &control,
         };
-        session(state)?
-            .run_utility(None, |adapter| {
+        let mut load = |href: &str| state.db.as_mut()?.ecu_file(href).ok();
+        state
+            .session
+            .as_mut()
+            .ok_or("Not connected")?
+            .run_utility(diag::session::UtilitySource::Macro(&mut load), |adapter| {
                 adapter.log_macro(log);
                 let result = macros::execute(adapter, &definitions, invocation, &mut console);
                 adapter.log_macro(None);

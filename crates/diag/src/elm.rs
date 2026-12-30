@@ -74,6 +74,7 @@ pub enum Error {
     NegativeReply(u8),
     UnsupportedService,
     UnverifiedTarget,
+    BackupStopped,
     StpxUnsupported,
     NotConnected,
 }
@@ -93,6 +94,7 @@ impl fmt::Display for Error {
             Self::Desynchronized => f.write_str("adapter lost synchronization, reconnect required"),
             Self::NegativeReply(code) => write!(f, "Negative response {code:02X}"),
             Self::UnsupportedService => f.write_str("Service unavailable on this ECU"),
+            Self::BackupStopped => f.write_str("Change stopped before writing the settings."),
             Self::UnverifiedTarget => f.write_str(
                 "Scan again to verify the vehicle and control unit before making changes.",
             ),

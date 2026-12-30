@@ -6,6 +6,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod authoring;
+mod backup;
 mod dashboards;
 mod diagnostics;
 mod history;
@@ -131,6 +132,7 @@ struct Loaded {
 struct State {
     /// Allows requests that can change the ECU; off at every start.
     expert: bool,
+    backup: Option<std::sync::Arc<dyn session::backup::Prompt>>,
     /// What `session` was opened on, to open it again.
     adapter: String,
     can_rate: Option<elm::CanBitRate>,
@@ -619,6 +621,7 @@ async fn connect(
         save_settings(app, &settings);
         let mut session = Session::new(link);
         session.expert = state.expert;
+        session.backup = state.backup.clone();
         // As in ddt4all, the demo isn't logged.
         if state.adapter != SIMULATOR
             && let Some(log) = log_dir(app).and_then(|dir| ScreenLog::in_dir(&dir).ok())
@@ -1258,11 +1261,20 @@ async fn tester_present(app: AppHandle) -> Result<()> {
 }
 
 #[tauri::command]
-async fn set_expert(app: AppHandle, on: bool) -> Result<()> {
-    work(app, move |state, _| {
+async fn set_expert(app: AppHandle, on: bool, labels: backup::Labels) -> Result<()> {
+    work(app, move |state, app| {
         state.expert = on;
+        state.backup = if on {
+            Some(std::sync::Arc::new(backup::Dialog {
+                app: app.clone(),
+                labels,
+            }))
+        } else {
+            None
+        };
         if let Some(session) = &mut state.session {
             session.expert = on;
+            session.backup = state.backup.clone();
         }
         Ok(())
     })

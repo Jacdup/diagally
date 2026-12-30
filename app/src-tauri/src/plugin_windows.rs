@@ -112,7 +112,8 @@ fn run(
     open: &mut Open,
     job: impl FnOnce(&mut dyn Plugin, &mut Ecu) -> std::result::Result<(), Error>,
 ) -> Result<View> {
-    let done = session.run_utility(Some(&open.href), |adapter| {
+    let source = diag::session::UtilitySource::Plugin(&open.href, &open.file);
+    let done = session.run_utility(source, |adapter| {
         job(
             open.plugin.as_mut(),
             &mut Ecu::new(adapter, &open.file, expert),

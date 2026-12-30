@@ -42,6 +42,14 @@ Each reading shows when it was collected. Refreshing readiness leaves the time o
 > [!WARNING]
 > Leave **Settings → Write Mode** off for normal checks. Changing a setting in the car can disable a vehicle function. Save a report before clearing faults. Clearing emissions codes resets self-tests. Permanent codes remain until the car passes its tests.
 
+### Save settings before a change
+
+After a recent scan verifies the car and control unit, Diagally offers **Save backup** before a configuration change. Choose a new file name. Diagally reads the current settings from the unit even if the screen shows an older value. It checks the unit again before sending the change.
+
+Open the JSON file in a text editor to see the control unit, time in UTC, original values and their stored bytes. Some settings have only bytes available. A missing reading appears as `null`. Keep the file private because settings can contain identifying information. Diagally cannot restore it automatically.
+
+If a reading is incomplete, saving fails or you cancel the file picker, the change stops. **Try again** reads the settings again. **Cancel** leaves the pending change unsent. **Change without backup** skips saving for that change. A macro or plugin can ask separately for each change. Cancelling a later one leaves earlier changes in place.
+
 ## Watch and record readings
 
 ![Example gauges showing speed, engine speed, coolant temperature, fuel, intake air and battery voltage](images/dashboard.png)

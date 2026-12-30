@@ -109,12 +109,15 @@ fn emissions_reads_work_without_a_definition_but_clearing_stays_blocked() {
             &mut Screen::default(),
         )
     };
-    session.run_utility(None, |adapter| {
-        play(adapter, "can500\n0100\n03\n0902").unwrap();
-        assert!(play(adapter, "04").is_err());
-        assert!(play(adapter, "0301").is_err());
-        assert!(play(adapter, "$addr = 26\ncan500\n0100").is_err());
-    });
+    session.run_utility(
+        crate::session::UtilitySource::Macro(&mut |_| None),
+        |adapter| {
+            play(adapter, "can500\n0100\n03\n0902").unwrap();
+            assert!(play(adapter, "04").is_err());
+            assert!(play(adapter, "0301").is_err());
+            assert!(play(adapter, "$addr = 26\ncan500\n0100").is_err());
+        },
+    );
     session.run_on_adapter(|a| {
         assert_eq!(
             a.log,
@@ -140,14 +143,17 @@ fn unverified_macros_stop_before_raw_or_diagnostic_writes() {
         "session 2E0102",
         "can500\n04",
     ] {
-        let result = session.run_utility(None, |adapter| {
-            run(
-                adapter,
-                &Definitions::default(),
-                &lines(script),
-                &mut Screen::default(),
-            )
-        });
+        let result = session.run_utility(
+            crate::session::UtilitySource::Macro(&mut |_| None),
+            |adapter| {
+                run(
+                    adapter,
+                    &Definitions::default(),
+                    &lines(script),
+                    &mut Screen::default(),
+                )
+            },
+        );
         assert!(result.is_err(), "{script}");
     }
     session

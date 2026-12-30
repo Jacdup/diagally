@@ -12,6 +12,7 @@ use crate::elm::log::tests::Captured;
 /// written "<session>:<request>" gets its reply only in that session.
 #[derive(Default)]
 struct Fake {
+    replaced: std::sync::Arc<AtomicBool>,
     fail_setup: bool,
     stale: Option<Vec<u8>>,
     replies: BTreeMap<(String, String), String>,
@@ -76,6 +77,9 @@ impl Adapter for Fake {
     fn request(&mut self, payload: &[u8]) -> Result<Vec<u8>, elm::Error> {
         let request = hex::upper(payload);
         self.log.push(request.clone());
+        if request == "22F18A" && self.replaced.load(Ordering::Relaxed) {
+            return Ok(b"\x62\xf1\x8aOTHER".to_vec());
+        }
         if let Some(stale) = self.stale.take() {
             return Ok(stale);
         }
@@ -796,15 +800,19 @@ fn reads_and_reopening_do_not_extend_the_five_minute_window() {
 fn utilities_need_the_exact_definition_and_route_and_cannot_bypass_obd_confirmation() {
     let mut session = opened();
     session.expert = true;
-    for (href, rx) in [(Some("Other.json"), "765"), (None, "766")] {
-        session.run_utility(href, |adapter| {
+    let file = EcuFile::from_json(UCH.as_bytes()).unwrap();
+    for (source, rx) in [
+        (UtilitySource::Plugin("Other.json", &file), "765"),
+        (UtilitySource::Macro(&mut |_| None), "766"),
+    ] {
+        session.run_utility(source, |adapter| {
             adapter.connect_can("26", "745", rx, None).unwrap();
             assert!(adapter.request(&[0x21, 1]).is_ok());
             assert!(adapter.request(&[0x2e, 1, 0, 130]).is_err());
             assert!(adapter.start_session(&[0x14, 0xff]).is_err());
         });
     }
-    session.run_utility(Some("UCH.json"), |adapter| {
+    session.run_utility(UtilitySource::Plugin("UCH.json", &file), |adapter| {
         adapter.connect_can("26", "745", "765", None).unwrap();
         assert!(adapter.request(&[4]).is_err());
         assert!(adapter.request(&[0x2e, 1, 0, 130]).is_ok());
@@ -854,6 +862,8 @@ fn screen() -> Screen {
         .remove("Main")
         .unwrap()
 }
+
+mod backups;
 
 #[test]
 fn opens_in_the_extended_session_at_the_scans_speed() {

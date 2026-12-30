@@ -116,27 +116,34 @@ impl<A: Adapter> Session<A> {
     /// route before it can change anything, even when an editor is open.
     pub fn run_utility<T>(
         &mut self,
-        definition: Option<&str>,
+        source: UtilitySource<'_>,
         job: impl FnOnce(&mut dyn Adapter) -> T,
     ) -> T {
         self.forget_target();
         job(&mut Utility {
             session: self,
-            definition,
+            source,
             target: None,
             emissions: false,
         })
     }
 }
 
-struct Utility<'a, A> {
-    session: &'a mut Session<A>,
-    definition: Option<&'a str>,
+/// A plugin is bound to its open file. Macros can switch units, so look up
+/// names from the exact target of each change, never from the editor.
+pub enum UtilitySource<'a> {
+    Plugin(&'a str, &'a EcuFile),
+    Macro(&'a mut dyn FnMut(&str) -> Option<EcuFile>),
+}
+
+struct Utility<'session, 'source, A> {
+    session: &'session mut Session<A>,
+    source: UtilitySource<'source>,
     target: Option<Found>,
     emissions: bool,
 }
 
-impl<A: Adapter> Utility<'_, A> {
+impl<A: Adapter> Utility<'_, '_, A> {
     fn select(&mut self, address: &str, bus: Protocol, route: Option<CanRoute>) {
         self.target = self
             .session
@@ -149,13 +156,16 @@ impl<A: Adapter> Utility<'_, A> {
                 found.bus == bus
                     && found.address.eq_ignore_ascii_case(address)
                     && found.can_route == route
-                    && self.definition.is_none_or(|wanted| href == wanted)
+                    && match self.source {
+                        UtilitySource::Plugin(wanted, _) => href == wanted,
+                        UtilitySource::Macro(_) => true,
+                    }
             })
             .cloned();
     }
 }
 
-impl<A: Adapter> Adapter for Utility<'_, A> {
+impl<A: Adapter> Adapter for Utility<'_, '_, A> {
     fn connect_can(
         &mut self,
         address: &str,
@@ -166,7 +176,8 @@ impl<A: Adapter> Adapter for Utility<'_, A> {
         self.target = None;
         self.emissions = false;
         self.session.adapter.connect_can(address, tx, rx, rate)?;
-        self.emissions = self.definition.is_none() && obd::physical_route(tx, rx);
+        self.emissions =
+            matches!(self.source, UtilitySource::Macro(_)) && obd::physical_route(tx, rx);
         self.select(
             address,
             Protocol::Can,
@@ -213,6 +224,18 @@ impl<A: Adapter> Adapter for Utility<'_, A> {
             };
         if !emissions_read && !SAFE_SERVICES.contains(&request[0]) {
             let found = self.target.as_ref().ok_or(elm::Error::UnverifiedTarget)?;
+            if backup::configuration(request) && self.session.backup.is_some() {
+                let loaded;
+                let file = match &mut self.source {
+                    UtilitySource::Plugin(_, file) => Some(*file),
+                    UtilitySource::Macro(load) => {
+                        loaded = found.definition.as_ref().and_then(|(href, _)| load(href));
+                        loaded.as_ref()
+                    }
+                };
+                self.session
+                    .offer_backup(found, &[request], backup::Source::Utility(file))?;
+            }
             self.session.verify_change(found, request)?;
         }
         self.session.adapter.request(request)

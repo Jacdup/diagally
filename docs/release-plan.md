@@ -42,7 +42,9 @@ Pick the first open task whose prerequisites are available on `origin/main`. **E
 
 ### 3. Save original configuration · `release/config-backup`
 
-- [ ] Offer a local backup of the original settings before applying a configuration change.
+- [x] Offer a local backup of the original settings before applying a configuration change.
+
+  Completed · 2026-12-30 · Codex · Formatting, Clippy, workspace tests, Svelte check, 85 UI tests and production build passed. See `backup_uses_the_simulated_ecu_even_when_the_display_is_stale` and [backup failure tests](../crates/diag/src/session/tests/backups.rs). Synthetic tests only. No automatic restore.
 
   Build on task 2. Read the original values from the verified ECU before sending a change. Save the ECU identity, time, relevant setting names and original values in a file the user can inspect. Identify any settings that could not be read. If the user requests a backup and cancels it or saving fails, stop before writing and offer a retry.
 
