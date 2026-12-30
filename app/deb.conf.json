@@ -1,0 +1,13 @@
+{
+  "bundle": {
+    "linux": {
+      "deb": {
+        "files": {
+          "/usr/share/doc/diagally/LICENSE": "../../target/release-notices/LICENSE",
+          "/usr/share/doc/diagally/NOTICE.md": "../../target/release-notices/NOTICE.md",
+          "/usr/share/doc/diagally/SOURCE.txt": "../../target/release-notices/SOURCE.txt"
+        }
+      }
+    }
+  }
+}

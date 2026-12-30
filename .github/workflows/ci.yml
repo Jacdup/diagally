@@ -24,6 +24,7 @@ jobs:
           cache-dependency-path: app/package-lock.json
       # The app crate embeds the built frontend, so it comes first.
       - run: npm run ui
+      - run: node --test tools/release-notices.test.mjs
       - run: npm run check && npm test
         working-directory: app
       - uses: dtolnay/rust-toolchain@stable
@@ -32,3 +33,11 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+      - name: Check notices inside the Debian package
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --locked -p diagally
+          node tools/release-notices.mjs prepare target/release-notices
+          npm --prefix app run tauri -- bundle --debug --bundles deb --config deb.conf.json
+          dpkg-deb --extract target/debug/bundle/deb/diagally_*_amd64.deb "$RUNNER_TEMP/package"
+          node tools/release-notices.mjs verify "$RUNNER_TEMP/package/usr/share/doc/diagally"

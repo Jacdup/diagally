@@ -44,4 +44,4 @@ Standard OBD-II features require CAN. Vehicle-specific scans and system checks r
 | K-line and KWP2000 | ISO 9141-2, ISO 14230 including ISO 14230-3 |
 | Diagnostics over IP | ISO 13400-2 |
 
-Early development · [GPL-3.0-or-later](LICENSE) · [Credits and release caveat](docs/build.md#credits-and-licensing)
+Early development · [Code licence (GPL-3.0-or-later)](LICENSE) · [Credits, data licences and open questions](NOTICE.md) · [Release checklist](docs/release-plan.md)

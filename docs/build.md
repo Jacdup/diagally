@@ -61,8 +61,10 @@ The Linux workflow runs only on manual dispatch. It installs the package and che
 
 ## Credits and licensing
 
-diagally is licensed under [GPL-3.0-or-later](../LICENSE). It ports the protocol and database logic of [ddt4all](https://github.com/cedricp/ddt4all) (GPL-3.0) to Rust. See [porting notes](not-ported.md) for differences.
+Diagally's code is licensed under [GPL-3.0-or-later](../LICENSE). It ports the protocol and database logic of [DDT4All](https://github.com/cedricp/ddt4all) (GPL-3.0-or-later) to Rust. See the [porting notes](not-ported.md) and [distribution notices](../NOTICE.md) for adaptations, data sources and outstanding questions.
 
 The ELM327 implementation includes work derived from [PyRen](https://gitlab.com/py_ren/pyren) through ddt4all. The December 2026 review found no PyRen licence statement. The maintainer is proceeding with the existing implementation on the assumption that it can be used as is. Permission to redistribute the PyRen-derived portions remains unverified.
 
-OBD-II code descriptions come from [obdex](https://github.com/foerbsnavi/obdex) (CC0-1.0). [The generator](../tools/gen_obd_codes.py) updates `app/public/obd-codes.json`.
+OBD trouble codes come from [OBDex](https://github.com/foerbsnavi/obdex) (CC0-1.0). The [live-data catalogue and its English labels](pids.md#data-and-attribution) adapt OBDb data under CC BY-SA 4.0.
+
+The Windows ZIP includes `LICENSE`, `NOTICE.md` and `SOURCE.txt` beside the executable. The Debian package installs them in `/usr/share/doc/diagally/`. The build workflows verify the packaged files against the checkout and record the source commit in `SOURCE.txt`. A local build from an unversioned source folder identifies that limitation in the file.

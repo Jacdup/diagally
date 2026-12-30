@@ -20,8 +20,10 @@ jobs:
       - run: npm run build
       - name: Prepare the portable app
         run: |
-          New-Item -ItemType Directory -Path portable
-          Copy-Item -LiteralPath target/release/diagally.exe, LICENSE -Destination portable
+          node tools/release-notices.mjs prepare portable
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item -LiteralPath target/release/diagally.exe -Destination portable
+          node tools/release-notices.mjs verify portable
       - uses: actions/upload-artifact@v7
         with:
           name: diagally-windows-x64
