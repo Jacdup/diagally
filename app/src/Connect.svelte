@@ -129,7 +129,7 @@
 </script>
 
 <form class="panel narrow" onsubmit={connect}>
-  <h1>{s.connect.title}</h1>
+  <h1 class="row"><img src="/diagally.svg" width="28" height="28" alt="" />{s.connect.title}</h1>
   <p class="muted">{s.connect.hint}</p>
 
   <div class="field">

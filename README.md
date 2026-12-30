@@ -1,4 +1,4 @@
-# diagally
+# <img src="app/public/diagally.svg" width="48" height="48" align="middle" alt=""> diagally
 
 [![Build](https://github.com/jacdup/diagally/actions/workflows/ci.yml/badge.svg)](https://github.com/jacdup/diagally/actions/workflows/ci.yml)
 [![Sponsor](https://img.shields.io/badge/💖%20Sponsor-Support%20me-ea4aaa)](https://github.com/sponsors/jacdup)
