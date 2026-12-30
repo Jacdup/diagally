@@ -1,19 +1,24 @@
 # Hardware validation
 
-diagally is tested against recorded ddt4all sessions and a simulated vehicle, and has run on one car with two adapters. This checklist puts it on a real car, with ddt4all as the reference.
+Use this checklist to compare diagally with ddt4all on real vehicles. Record the adapter, vehicle, build and checks performed together so readers can tell which combinations were tested.
 
 ## Tested so far
 
-On a 2021 Dacia Duster, with CAN at 500 kbit/s and 11-bit IDs, in December 2026. These are the steps below that have run. Whether the values matched ddt4all's wasn't recorded.
+The owner confirmed testing on a **Suzuki Swift**, **Suzuki Baleno**, **Kia Picanto** and **Mercedes-Benz** (model unspecified), and with a **Bluetooth adapter**. The adapter model, vehicle pairings and individual check results are still to be recorded. Earlier project notes also list Renault vehicles without a model breakdown.
+
+### 2021 Dacia Duster
+
+The following checks ran in December 2026 on CAN at 500 kbit/s with 11-bit IDs. Comparison results against ddt4all are still to be recorded.
 
 | Adapter | Ran | Not yet |
 |---|---|---|
 | ELM327 v1.5 clone | Steps 1 to 7: scans, long sessions on live screens, faults read and cleared. Also counted reads, and writes in Write Mode. | Step 8 |
 | Renolink cable, USB at 1 Mbaud: a copy of the OBDLink SX, which says "OBDLink SX r4.3.1 (STN2120 v2.0.1)" | Steps 1 to 5. The scan found 8 of the car's 9 ECUs: the ABS answered, but the cable had garbled a set-up command, so its reply was misread. | Steps 6 to 8, and a scan that finds all 9 |
 
-Not covered yet:
-- WiFi and Bluetooth adapters.
-- K-line, 29-bit CAN and 250 kbit/s: tried on this car, but no ECU answered.
+### Coverage still to verify
+
+- Wi-Fi adapters.
+- K-line, 29-bit CAN and 250 kbit/s. No ECU answered these probes on the Duster.
 - DoIP.
 - A genuine OBDLink, or any other STN adapter.
 
