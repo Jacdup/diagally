@@ -5,8 +5,10 @@
   import { availableGauges, savedGauges } from "./dashboards";
   import { TripSampler } from "./trips";
   import { reportVin } from "./diagnosticReport";
-  import { api, type Card, type EcuView, type Trip } from "./api";
-  import { report } from "./notice.svelte";
+  import { carLabel, confirmProfile, updateCarLinks, type Vehicle, type VehicleProfile } from "./vehicleProfiles";
+  import { api, type Card, type EcuView, type SavedCar, type Trip } from "./api";
+  import { confirm, report, say } from "./notice.svelte";
+  import ProfileEditor from "./ProfileEditor.svelte";
   import { screens, type ScreenId } from "./screens";
   import { s } from "./strings";
   import type { Units } from "./units";
@@ -38,6 +40,10 @@
   let database = $state("");
   let vehicles = $state<[string, string][]>([]);
   let vehicle = $state("");
+  let profile = $state.raw<VehicleProfile>();
+  let cars = $state.raw<SavedCar[]>([]);
+  let showCars = $state(false);
+  const selected = $derived(carLabel(profile?.choice));
   let cards = $state<Card[]>([]);
   function replaceCards(next: Card[]) {
     scans.reset();
@@ -143,7 +149,15 @@
   });
 
   onMount(() => {
+    api.cars().then(result => cars = result, report);
     const listener = api.onInventoryInvalidated((change) => {
+      // The invoking command installs the replacement inventory itself.
+      if (change.kind === "CarLoaded") return;
+      if (change.kind !== "DatabaseOpened" && change.kind !== "ProjectChanged") {
+        showCars = false;
+        profile = undefined;
+        vehicle = "";
+      }
       if (change.kind === "Disconnected") {
         trip = undefined;
         adapter = "";
@@ -154,13 +168,16 @@
       ecu = null;
       scans.reset();
       inventory++;
-      cards = [];
-      searched = false;
+      if (change.kind !== "DatabaseOpened") {
+        cards = [];
+        searched = false;
+      }
     }).catch(report);
     return () => { listener.then((stop) => stop?.()); };
   });
 
   function onconnected(identity: string) {
+    vehicle = "";
     scans.reset();
     inventory++;
     diagnosticTab = "obd";
@@ -171,11 +188,67 @@
     cards = [];
     searched = false;
     ecu = null;
+    const saved = cars.find(car => car.name === profile?.choice?.name);
+    if (saved?.scanned) openCar(saved);
+  }
+
+  function openCar(car: SavedCar) {
+    operations.run(async () => {
+      if (connected) {
+        if (!database && car.scanned) {
+          const path = (await api.settings()).database;
+          if (!path) throw new Error(s.vehicleProfile.database);
+          vehicles = (await api.openDatabase(path)).vehicles;
+          database = path;
+          cards = [];
+          vehicle = "";
+          searched = false;
+        }
+        const loaded = await api.loadCar(car.name);
+        vehicle = loaded.vehicle;
+        ecu = null;
+        replaceCards(loaded.cards);
+        searched = cards.some(card => card.reads);
+        inventory++;
+      }
+      // Opening a saved scan is explicit. Only user confirmation links it to a live VIN.
+      const { name, make, model } = car;
+      profile = { identity: "pending", choice: { name, make, model } };
+      showCars = false;
+    }).catch(report);
+  }
+
+  function applyCar(choice?: Vehicle, action?: "save" | "edit") {
+    operations.run(async () => {
+      const current = profile ?? { identity: "pending" };
+      if (action && choice?.name) {
+        const { name, make, model } = choice;
+        const previous = action === "edit" ? current.choice?.name : undefined;
+        if (previous !== name && cars.some(car => car.name === name)
+          && !(await confirm(s.vehicle.confirmReplace(name), s.vehicle.replace))) return;
+        await api.saveCar({ name, make, model }, previous);
+        cars = await api.cars();
+        const linked = current.choice?.name === name ? name : previous;
+        updateCarLinks(localStorage, { name, make, model }, linked);
+        say(s.vehicle.saved(name));
+      } else if (connected && current.choice && choice !== current.choice && (cards.length || vehicle)) {
+        // Choosing a different car must not leave the previous scan in ECU Edit.
+        await api.forgetVehicle("");
+        vehicle = "";
+        ecu = null;
+        replaceCards([]);
+        searched = false;
+      }
+      profile = confirmProfile(current, choice, localStorage);
+      showCars = false;
+    }).catch(report);
   }
 
   let inventory = $state(0);
   let disconnecting = $state(false);
+  const carBusy = $derived($operating || starting || !!trip || disconnecting);
   function disconnect() {
+    profile = undefined;
     scans.reset();
     inventory++;
     trip = undefined;
@@ -191,6 +264,9 @@
 <header class="bar">
   <img class="brand" src="/diagally-logo.svg" alt={s.brand} width="175" height="48" />
   <nav class="menus">
+    <button disabled={carBusy} onclick={() => showCars = true}>
+      <Icon name="vehicle" />{s.vehicleProfile.choose}
+    </button>
     <button disabled={$operating} onclick={() => (showSettings = true)}>
       <Icon name="settings" />{s.settings}
     </button>
@@ -200,8 +276,13 @@
     <span class="tag warn">{s.settingsPanel.expert}</span>
   {/if}
   <div class="adapter-controls">
+    {#if connected || selected}
+      <div class="adapter-info">
+        <span class="connection" title={adapter}>{connectionStatus}</span>
+        {#if selected}<strong class="car-name" title={selected}>{selected}</strong>{/if}
+      </div>
+    {/if}
     {#if connected}
-      <span class="connection" title={adapter}>{connectionStatus}</span>
       <button disabled={$operating} onclick={disconnect}>{s.disconnect}</button>
     {:else}
       <LanguageSelector compact />
@@ -228,18 +309,20 @@
       <Connect {onconnected} />
     {:else if active === "overview"}
       {#key inventory}
-        <Overview {adapter} {cards} {inventory}
+        <Overview {adapter} {cards} {inventory} bind:profile
           ondiagnostics={(tab) => { diagnosticTab = tab; active = "diagnostics"; }}
           onlive={() => (active = "dashboards")} />
       {/key}
     {:else if active === "ecu"}
-      <EcuEdit bind:tab={ecuTab} bind:database bind:vehicles bind:vehicle bind:cards={() => cards, replaceCards} bind:searched bind:ecu {expert} />
+      <EcuEdit {profile} bind:tab={ecuTab} bind:database bind:vehicles bind:vehicle bind:cards={() => cards, replaceCards} bind:searched bind:ecu {expert} />
     {:else if active === "diagnostics"}
       <Diagnostics bind:tab={diagnosticTab} {cards} {expert} {inventory}>
-        <EcuEdit scanOnly bind:database bind:vehicles bind:vehicle bind:cards={() => cards, replaceCards} bind:searched bind:ecu {expert} />
+        <EcuEdit scanOnly {profile} bind:database bind:vehicles bind:vehicle bind:cards={() => cards, replaceCards} bind:searched bind:ecu {expert} />
       </Diagnostics>
     {:else if active === "dashboards"}
-      <Dashboards {units} {read} />
+      {#key inventory}
+        <Dashboards {units} {read} bind:profile demo={adapter === "Simulator"} />
+      {/key}
     {:else if active === "logs"}
       <Logs {read} {units} {connected} {trip} {starting} {toggleRecording}
         onselection={(pids) => { if (trip) trip = { ...trip, pids }; }} />
@@ -254,6 +337,10 @@
 </div>
 
 <Toast />
+
+{#if showCars}
+  <ProfileEditor {profile} {cars} onopen={openCar} onapply={applyCar} onclose={() => showCars = false} />
+{/if}
 
 {#if showSettings}
   <Settings {connected} bind:expert bind:units onclose={() => (showSettings = false)} />

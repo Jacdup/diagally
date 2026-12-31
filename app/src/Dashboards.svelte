@@ -1,33 +1,41 @@
 <script lang="ts">
-  import { onMount, untrack, type Snippet } from "svelte";
+  import { onMount, type Snippet } from "svelte";
   import { api, type Manufacturer, type ManufacturerSelection, type ObdPid } from "./api";
   import SearchDropdown from "./SearchDropdown.svelte";
   import Segmented from "./Segmented.svelte";
   import { operating } from "./operations";
-  import { defaultGauges, availableGauges, savedGauges, savedStyle, trendSeconds, type Sample } from "./dashboards";
+  import { defaultGauges, availableGauges, savedGauges, savedStyle, suggestedReadings, trendSeconds, type Sample } from "./dashboards";
+  import { chooseGauges, dashboardProfile, gaugeKey, type VehicleProfile } from "./vehicleProfiles";
+  import { report } from "./notice.svelte";
+  import { identifyForReport, reportVin } from "./diagnosticReport";
   import { interrupted, sample, visibleSample, type Live } from "./live";
   import { s } from "./strings";
   import { convert, type Units } from "./units";
   import Gauge from "./Gauge.svelte";
   import Icon from "./Icon.svelte";
 
-  let { units, read, logTable, onselection }: {
+  let { units, read, logTable, onselection, profile = $bindable(), demo }: {
+    profile?: VehicleProfile;
+    demo?: boolean;
     units: Units;
     read: typeof api.obdRead;
     logTable?: Snippet<[ObdPid[], Sample[], Record<number, number>, (id: number) => void]>;
     onselection?: (pids: number[]) => void;
   } = $props();
 
-  // Each screen has its own saved selection.
-  const key = untrack(() => logTable ? "logValues" : "gauges");
   let search = $state("");
 
   /** The values the engine supports; null until it has said. */
   let pids = $state.raw<ObdPid[] | null>(null);
   /** Why the engine couldn't be found. */
   let failed = $state("");
-  /** The gauges chosen, in order; kept for other cars where this one lacks some. */
-  let chosen = $state.raw(savedGauges(localStorage.getItem(key), key === "logValues" ? [] : defaultGauges));
+  // The old shared gauges are a read-only starting point for new profiles.
+  const defaults = savedGauges(localStorage.getItem("gauges"), defaultGauges);
+  let chosen = $derived.by(() => {
+    if (logTable) return savedGauges(localStorage.getItem("logValues"), []);
+    const key = gaugeKey(profile);
+    return key ? savedGauges(localStorage.getItem(key), defaults) : profile?.gauges ?? defaults;
+  });
   let style = $state(savedStyle(localStorage.getItem("dashboardStyle")));
   let samples = $state.raw<Sample[]>([]);
   $effect(() => localStorage.setItem("dashboardStyle", style));
@@ -38,10 +46,10 @@
   /** While the screen is shown. */
   let shown = true;
 
-  $effect(() => localStorage.setItem(key, JSON.stringify(chosen)));
-
   const gauges = $derived(availableGauges(chosen, pids ?? []));
+  const suggestions = $derived(search.trim() ? [] : suggestedReadings(pids ?? [], chosen));
   const addable = $derived(pids?.filter((pid) => !chosen.includes(pid.id)
+    && !suggestions.includes(pid)
     && name(pid.id).toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()))
     .sort((a,b) => name(a.id).localeCompare(name(b.id))) ?? []);
 
@@ -57,20 +65,36 @@
   }
 
   let manufacturers = $state.raw<Manufacturer[]>([]);
-  let manufacturer = $state<Manufacturer | "">("");
-  let manufacturerGeneration = 0;
+  const make = $derived((profile?.choice ?? profile?.hint)?.make.toLowerCase());
+  let manufacturer = $derived<Manufacturer | "">(manufacturers.find(option => option.toLowerCase() === make) ?? "");
+  let manufacturerGeneration: number | undefined;
 
   async function discover(selection?: ManufacturerSelection) {
     const supported = await api.obdPids(selection);
+    if (shown && !logTable) {
+      if (manufacturerGeneration !== supported.generation) {
+        pids = null;
+        samples = [];
+        live = { reading: null, last: null, error: "" };
+      }
+      const previous = profile;
+      const current = await dashboardProfile(previous, manufacturerGeneration, supported.generation,
+        !!demo, localStorage, async () => {
+          const info = await identifyForReport(api.vehicleInformation);
+          return info && reportVin(info);
+        });
+      if (!shown) return supported.generation;
+      // A ribbon choice made during the first read supersedes the initial suggestion.
+      if (profile === previous || manufacturerGeneration !== undefined) profile = current;
+    }
     pids = supported.pids;
     manufacturers = supported.manufacturers;
     manufacturerGeneration = supported.generation;
-    if (manufacturer && !manufacturers.includes(manufacturer)) manufacturer = "";
     return supported.generation;
   }
 
   function useManufacturer() {
-    if (manufacturer) start({ manufacturer, generation: manufacturerGeneration });
+    if (manufacturer && manufacturerGeneration !== undefined) start({ manufacturer, generation: manufacturerGeneration });
   }
 
   const hasPids = $derived(Boolean(pids?.length));
@@ -124,6 +148,12 @@
   function toggle(id: number) {
     if ($operating) return;
     chosen = chosen.includes(id) ? chosen.filter((v) => v !== id) : [...chosen, id];
+    try {
+      if (logTable) localStorage.setItem("logValues", JSON.stringify(chosen));
+      else if (profile) profile = chooseGauges(profile, chosen, localStorage);
+    } catch {
+      report(s.vehicleProfile.failed);
+    }
     onselection?.(availableGauges(chosen, pids ?? []).map((pid) => pid.id));
   }
 
@@ -174,10 +204,17 @@
       <SearchDropdown label={s.dashboards.addValue} placeholder={s.dashboards.filter}
         bind:search disabled={$operating || !pids.some((pid) => !chosen.includes(pid.id))}>
         {#snippet children(close)}
+          {#if suggestions.length}
+            <p class="muted small">{s.vehicleProfile.readings}</p>
+            {#each suggestions as pid (pid.id)}
+              <button onclick={() => { close(); toggle(pid.id); }}>{name(pid.id)}</button>
+            {/each}
+            {#if addable.length}<p class="muted small">{s.vehicleProfile.other}</p>{/if}
+          {/if}
           {#each addable as pid (pid.id)}
             <button onclick={() => { close(); toggle(pid.id); }}>{name(pid.id)}</button>
           {:else}
-            <p class="muted small" role="status">{s.live.noneFound}</p>
+            {#if !suggestions.length}<p class="muted small" role="status">{s.live.noneFound}</p>{/if}
           {/each}
         {/snippet}
       </SearchDropdown>

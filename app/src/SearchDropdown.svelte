@@ -31,6 +31,8 @@
   }
 
   function toggle() {
+    // The selection may have unmounted the dropdown before the queued toggle.
+    if (!panel) return;
     open = panel.matches(":popover-open");
     if (open) {
       place();

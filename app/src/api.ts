@@ -11,7 +11,7 @@ export type Profile = {
 };
 export type GatewayStatus = { node: number | null; sockets: [number, number] | null; power: number | null; max_bytes: number | null };
 export type Activity = { exchanges: [string, string][] } & Record<"frames" | "buffer_full" | "unknown" | "no_data" | "timeouts" | "receive" | "can", number>;
-export type Settings = { adapter: string; database: string; vehicle: string; profiles: Record<string, Profile> };
+export type Settings = { adapter: string; database: string; profiles: Record<string, Profile> };
 export type Port = { name: string; kind: "usb" | "bluetooth" | "other"; description: string };
 /** A car found on Ethernet: `address` is what `connect` takes. */
 export type EthernetCar = { address: string; vin: string };
@@ -46,8 +46,9 @@ export type Card = {
   ident: Ident;
   identification_rescan_required: boolean;
 };
-/** A database's vehicles as (project code, name), and the one last scanned. */
-export type Vehicles = { vehicles: [string, string][]; vehicle: string };
+/** A database's vehicles as (project code, name). */
+export type SavedCar = { name: string; make: string; model: string; scanned: boolean };
+export type Vehicles = { vehicles: [string, string][] };
 export type Rect = { left: number; top: number; width: number; height: number };
 export type Font = { name: string; size: number; bold: boolean; italic: boolean };
 type Paint = { color: string; font_color: string };
@@ -313,6 +314,7 @@ export type VehicleInformation = {
 const today = () => new Date().toLocaleDateString("sv");
 
 type InventoryChange =
+  | { kind: "DatabaseOpened" | "ProjectChanged" | "CarLoaded" }
   | { kind: "VehicleChanged" }
   | { kind: "Reconnected"; identity: string }
   | { kind: "Disconnected" };
@@ -363,7 +365,7 @@ export const api = {
   exportDefinition: (doc: import("./authoring").Document) => invoke<boolean>("export_definition", { doc }),
   buildDatabase: () => invoke<boolean>("build_database"),
   disconnect: () => invoke<void>("disconnect"),
-  forgetVehicle: () => invoke<void>("forget_vehicle"),
+  forgetVehicle: (vehicle: string) => invoke<void>("forget_vehicle", { vehicle }),
   scan: (vehicle: string, request: number) => invoke<Card[]>("scan", { vehicle, request }),
   onInventoryInvalidated: (handle: (change: InventoryChange) => void) =>
     listen<InventoryChange>("inventory-invalidated", ({ payload }) => handle(payload)),
@@ -371,11 +373,10 @@ export const api = {
     listen<Progress & { request: number }>("scan-progress", ({ payload }) => handle(payload)),
   /** Reports progress like a scan. Cancelled, it returns what it found so far. */
   findClosest: (request: number) => invoke<Card[]>("find_closest", { request }),
-  /** Names of the saved cars. */
-  cars: () => invoke<string[]>("cars"),
-  /** Saves the last scan's ECUs as `name`; returns the saved cars' names. */
-  saveCar: (name: string) => invoke<string[]>("save_car", { name }),
-  loadCar: (name: string) => operations.run(() => invoke<{ vehicle: string; cards: Card[] }>("load_car", { name })),
+  cars: () => invoke<SavedCar[]>("cars"),
+  saveCar: (details: Omit<SavedCar, "scanned">, previous?: string) =>
+    invoke<void>("save_car", { details, previous }),
+  loadCar: (name: string) => invoke<{ vehicle: string; cards: Card[] }>("load_car", { name }),
   cancelSearch: () => invoke<void>("cancel_search"),
   openEcu: (card: Card) => operations.run(() => invoke<EcuView>("open_ecu", { address: card.address, bus: card.bus })),
   /**

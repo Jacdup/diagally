@@ -11,7 +11,7 @@ use diag::elm::CanBitRate;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::{NO_DATABASE, Result, load_settings, session, text, work};
+use crate::{NO_DATABASE, Result, session, text, work};
 
 /// How often values heard are sent to the window, at most.
 const SHOWN_EVERY: Duration = Duration::from_millis(100);
@@ -52,10 +52,10 @@ fn is_message_list(entry: &EcuEntry) -> bool {
 /// speed, with no frames.
 #[tauri::command]
 pub async fn message_lists(app: AppHandle) -> Result<Vec<MessageList>> {
-    work(app, |state, app| {
+    work(app, |state, _| {
         let db = state.db.as_mut().ok_or(NO_DATABASE)?;
-        let vehicle = load_settings(app).vehicle;
-        let fitted = |entry: &EcuEntry| !vehicle.is_empty() && entry.is_for(&vehicle);
+        let vehicle = &state.vehicle;
+        let fitted = |entry: &EcuEntry| !vehicle.is_empty() && entry.is_for(vehicle);
         let mut lists: Vec<_> = db
             .ecus
             .iter()

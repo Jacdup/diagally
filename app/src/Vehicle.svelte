@@ -1,14 +1,14 @@
 <script lang="ts">
   import { operations, operating } from "./operations";
-  import { onMount } from "svelte";
   import { api, type Card, type Definition, type EcuView, type Progress } from "./api";
   import Chooser from "./Chooser.svelte";
   import { explain } from "./glossary";
-  import Menu from "./Menu.svelte";
-  import { confirm, report, say } from "./notice.svelte";
+  import { report, say } from "./notice.svelte";
   import { matchText, s } from "./strings";
+  import { suggestedProject, type VehicleProfile } from "./vehicleProfiles";
 
   let {
+    profile,
     vehicles,
     vehicle = $bindable(),
     cards = $bindable(),
@@ -17,6 +17,7 @@
     onopen,
     onopened,
   }: {
+    profile?: VehicleProfile;
     vehicles: [string, string][];
     vehicle: string;
     cards: Card[];
@@ -30,6 +31,7 @@
 
   /** Choosing a definition: for this scanned ECU, or null for any; else false. */
   let choosing = $state<Card | null | false>(false);
+  const suggestion = $derived(suggestedProject(profile?.choice ?? profile?.hint, vehicles));
 
   async function open(card: Card) {
     busy = "open";
@@ -52,10 +54,6 @@
   }
 
   let busy = $state<"scan" | "search" | "open" | null>(null);
-  /** Names of the saved cars. */
-  let cars = $state<string[]>([]);
-  /** The name being typed while saving the car, else null. */
-  let naming = $state<string | null>(null);
   let cancelled = $state(false);
   let scanned = $state(false);
   let progress = $state<Omit<Progress, "ecu">>({ done: 0, total: 0, unit: "addresses" });
@@ -99,7 +97,7 @@
 
   async function selectVehicle(next: string) {
     try {
-      await operations.run(api.forgetVehicle);
+      await operations.run(() => api.forgetVehicle(next));
       cards = [];
       searched = false;
       scanned = false;
@@ -122,45 +120,6 @@
     cancelled = true;
     api.cancelSearch().catch(report);
   }
-
-  onMount(() => {
-    api.cars().then((names) => (cars = names), report);
-  });
-
-  /** Opens a saved car: its ECUs, without scanning. */
-  async function load(name: string) {
-    busy = "open";
-    try {
-      const car = await api.loadCar(name);
-      vehicle = car.vehicle;
-      cards = car.cards;
-      scanned = true;
-      // A car saved after a closest-match search needn't be searched again.
-      searched = cards.some((card) => card.reads);
-    } catch (error) {
-      report(error);
-    } finally {
-      busy = null;
-    }
-  }
-
-  async function save(event: SubmitEvent) {
-    event.preventDefault();
-    const name = naming?.trim();
-    if (!name) return;
-    if (cars.includes(name) && !(await confirm(s.vehicle.confirmReplace(name), s.vehicle.replace))) {
-      return;
-    }
-    try {
-      cars = await api.saveCar(name);
-      naming = null;
-      say(s.vehicle.saved(name));
-    } catch (error) {
-      report(error);
-    }
-  }
-
-  const focus = (node: HTMLElement) => node.focus();
 </script>
 
 <section class="panel">
@@ -179,6 +138,10 @@
         {/each}
       </select>
     </label>
+    {#if suggestion && vehicle !== suggestion[0]}
+      {@const [code, name] = suggestion}
+      <button disabled={!!busy || $operating} title={name} onclick={() => selectVehicle(code)}>{s.vehicleProfile.project}</button>
+    {/if}
     <button class="primary" onclick={scan} disabled={!!busy || $operating}>
       {scanned || cards.length ? s.vehicle.rescan : s.vehicle.scan}
     </button>
@@ -187,33 +150,6 @@
     {/if}
     {#if !scanOnly}
       <button onclick={() => (choosing = null)} disabled={!!busy || $operating}>{s.vehicle.choose}</button>
-    {/if}
-    {#if !busy && !$operating && cards.length}
-      {#if naming === null}
-        <button onclick={() => (naming = vehicles.find(([code]) => code === vehicle)?.[1] ?? "")}>
-          {s.vehicle.save}
-        </button>
-      {:else}
-        <form class="row" onsubmit={save}>
-          <input
-            bind:value={naming}
-            aria-label={s.vehicle.saveName}
-            placeholder={s.vehicle.saveName}
-            onkeydown={(event) => event.key === "Escape" && (naming = null)}
-            use:focus
-          />
-          <button class="primary" disabled={!naming.trim()}>{s.vehicle.save}</button>
-          <button type="button" onclick={() => (naming = null)}>{s.cancel}</button>
-        </form>
-      {/if}
-    {/if}
-    {#if cars.length}
-      <Menu disabled={!!busy || $operating}>
-        {#snippet label()}{s.vehicle.openSaved}{/snippet}
-        {#each cars as car (car)}
-          <button onclick={() => load(car)}>{car}</button>
-        {/each}
-      </Menu>
     {/if}
   </div>
 

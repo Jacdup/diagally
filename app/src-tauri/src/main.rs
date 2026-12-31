@@ -57,8 +57,6 @@ struct Settings {
     adapter: String,
     /// Path of ecu.zip.
     database: String,
-    /// Vehicle project code; empty for all.
-    vehicle: String,
     /// Last successful speed per serial port.
     baud_rates: BTreeMap<String, u32>,
     profiles: BTreeMap<String, Profile>,
@@ -90,10 +88,28 @@ impl Profile {
     }
 }
 
-/// A car's ECUs, saved to open them again without scanning.
+#[derive(Debug, Serialize, Deserialize)]
+struct CarDetails {
+    name: String,
+    // Older saved scans only had a name.
+    #[serde(default)]
+    make: String,
+    #[serde(default)]
+    model: String,
+}
+
+#[derive(Serialize)]
+struct CarSummary {
+    #[serde(flatten)]
+    details: CarDetails,
+    scanned: bool,
+}
+
+/// A car and its optional scan, saved in the original flat cars.json format.
 #[derive(Debug, Serialize, Deserialize)]
 struct SavedCar {
-    name: String,
+    #[serde(flatten)]
+    details: CarDetails,
     /// Vehicle project code; empty for all.
     vehicle: String,
     ecus: Vec<Found>,
@@ -139,6 +155,8 @@ struct State {
     session: Option<DiagSession>,
     fault_clears: diagnostics::FaultClears,
     db: Option<Database>,
+    /// Project chosen for this connection and database. Empty for all.
+    vehicle: String,
     layout: Option<Layout>,
     /// The Live screen being recorded to a CSV file.
     recording: Option<recording::Recording<BufWriter<File>>>,
@@ -189,12 +207,11 @@ struct Port {
     description: String,
 }
 
-/// A database's vehicles, and the one last scanned.
+/// A database's vehicles, before a project has been selected.
 #[derive(Debug, Serialize)]
 struct Vehicles {
     /// (project code, vehicle name) for vehicles in the database, by name.
     vehicles: Vec<(String, String)>,
-    vehicle: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -392,6 +409,9 @@ fn recover(state: &mut State, app: &AppHandle, error: Error) -> String {
 #[derive(Clone, Serialize)]
 #[serde(tag = "kind")]
 enum InventoryChange {
+    DatabaseOpened,
+    CarLoaded,
+    ProjectChanged,
     VehicleChanged,
     Reconnected { identity: String },
     Disconnected,
@@ -401,6 +421,7 @@ fn finish_recovery(
     state: &mut State,
     reopened: Result<(DiagSession, String)>,
 ) -> (InventoryChange, String) {
+    state.vehicle.clear();
     match reopened {
         Ok((session, identity)) => {
             state.session = Some(session);
@@ -647,10 +668,10 @@ async fn open_database(app: AppHandle, database: String) -> Result<Vehicles> {
         settings.database = database;
         save_settings(app, &settings);
         session(state)?.forget_vehicle();
-        invalidate_vehicle(state, app, InventoryChange::VehicleChanged);
+        state.vehicle.clear();
+        invalidate_vehicle(state, app, InventoryChange::DatabaseOpened);
         let opened = Vehicles {
             vehicles: vehicles(&db),
-            vehicle: settings.vehicle,
         };
         state.db = Some(db);
         Ok(opened)
@@ -659,10 +680,11 @@ async fn open_database(app: AppHandle, database: String) -> Result<Vehicles> {
 }
 
 #[tauri::command]
-async fn forget_vehicle(app: AppHandle) -> Result<()> {
-    work(app, |state, app| {
+async fn forget_vehicle(app: AppHandle, vehicle: String) -> Result<()> {
+    work(app, move |state, app| {
         session(state)?.forget_vehicle();
-        invalidate_vehicle(state, app, InventoryChange::VehicleChanged);
+        state.vehicle = vehicle;
+        invalidate_vehicle(state, app, InventoryChange::ProjectChanged);
         Ok(())
     })
     .await
@@ -694,9 +716,7 @@ fn reset(state: &mut State) {
 #[tauri::command]
 async fn scan(app: AppHandle, vehicle: String, request: u32) -> Result<Vec<Card>> {
     work(app, move |state, app| {
-        let mut settings = load_settings(app);
-        settings.vehicle = vehicle.clone();
-        save_settings(app, &settings);
+        state.vehicle.clone_from(&vehicle);
         let State { session, db, .. } = state;
         let (Some(session), Some(db)) = (session, db) else {
             return Err("Not connected".into());
@@ -730,7 +750,7 @@ async fn scan(app: AppHandle, vehicle: String, request: u32) -> Result<Vec<Card>
 async fn find_closest(app: AppHandle, request: u32) -> Result<Vec<Card>> {
     app.state::<Cancel>().0.store(false, Ordering::Relaxed);
     work(app, move |state, app| {
-        let vehicle = load_settings(app).vehicle;
+        let vehicle = &state.vehicle;
         let State { session, db, .. } = state;
         let (Some(session), Some(db)) = (session, db) else {
             return Err("Not connected".into());
@@ -769,34 +789,64 @@ fn cancel_search(cancel: tauri::State<Cancel>) {
     cancel.0.store(true, Ordering::Relaxed);
 }
 
-/// Names of the saved cars.
 #[tauri::command]
-fn cars(app: AppHandle) -> Result<Vec<String>> {
-    Ok(load_cars(&app)?.into_iter().map(|car| car.name).collect())
+fn cars(app: AppHandle) -> Result<Vec<CarSummary>> {
+    Ok(load_cars(&app)?
+        .into_iter()
+        .map(|car| CarSummary {
+            details: car.details,
+            scanned: !car.ecus.is_empty(),
+        })
+        .collect())
 }
 
-/// Saves the ECUs of the last scan as `name`, replacing a car of that name.
-/// Returns the saved cars' names.
+fn update_cars(
+    cars: &mut Vec<SavedCar>,
+    details: CarDetails,
+    previous: Option<&str>,
+    state: &State,
+) -> Result<()> {
+    let models: BTreeMap<String, Vec<String>> =
+        serde_json::from_str(include_str!("../../src/vehicleModels.json")).map_err(text)?;
+    if details.name.trim().is_empty()
+        || !models
+            .get(&details.make)
+            .is_some_and(|list| list.contains(&details.model))
+    {
+        return Err("Choose a make and model and give the car a name".into());
+    }
+    // Editing a profile must preserve its original scan, even after another
+    // project was selected. Saving without a scan preserves existing units too.
+    let existing = previous.unwrap_or(&details.name);
+    let index = cars.iter().position(|car| car.details.name == existing);
+    if previous.is_some() && index.is_none() {
+        return Err("That car is no longer saved".into());
+    }
+    let saved =
+        if let Some(index) = index.filter(|_| previous.is_some() || state.found().is_empty()) {
+            SavedCar {
+                details,
+                ..cars.remove(index)
+            }
+        } else {
+            SavedCar {
+                details,
+                vehicle: state.vehicle.clone(),
+                ecus: state.found().to_vec(),
+            }
+        };
+    cars.retain(|car| car.details.name != saved.details.name);
+    cars.push(saved);
+    cars.sort_by(|a, b| a.details.name.cmp(&b.details.name));
+    Ok(())
+}
+
 #[tauri::command]
-async fn save_car(app: AppHandle, name: String) -> Result<Vec<String>> {
+async fn save_car(app: AppHandle, details: CarDetails, previous: Option<String>) -> Result<()> {
     work(app, move |state, app| {
-        let name = name.trim().to_owned();
-        if name.is_empty() {
-            return Err("Give the car a name".into());
-        }
-        if state.found().is_empty() {
-            return Err("Scan the car first".into());
-        }
         let mut cars = load_cars(app)?;
-        cars.retain(|car| car.name != name);
-        cars.push(SavedCar {
-            name,
-            vehicle: load_settings(app).vehicle,
-            ecus: state.found().to_vec(),
-        });
-        cars.sort_by(|a, b| a.name.cmp(&b.name));
-        save_cars(app, &cars)?;
-        Ok(cars.into_iter().map(|car| car.name).collect())
+        update_cars(&mut cars, details, previous.as_deref(), state)?;
+        save_cars(app, &cars)
     })
     .await
 }
@@ -807,18 +857,20 @@ async fn load_car(app: AppHandle, name: String) -> Result<Loaded> {
     work(app, move |state, app| {
         let car = load_cars(app)?
             .into_iter()
-            .find(|car| car.name == name)
+            .find(|car| car.details.name == name)
             .ok_or("That car is no longer saved")?;
-        let db = state.db.as_ref().ok_or(NO_DATABASE)?;
-        let cards = car.ecus.iter().map(|ecu| card(db, ecu)).collect();
+        let cards = if car.ecus.is_empty() {
+            Vec::new()
+        } else {
+            let db = state.db.as_ref().ok_or(NO_DATABASE)?;
+            car.ecus.iter().map(|ecu| card(db, ecu)).collect()
+        };
         let session = session(state)?;
         session.forget_vehicle();
         *session.discovered_mut() = car.ecus;
-        state.fault_clears = Default::default();
+        invalidate_vehicle(state, app, InventoryChange::CarLoaded);
         // A closest-match search goes by the car's vehicle, as after its scan.
-        let mut settings = load_settings(app);
-        settings.vehicle = car.vehicle.clone();
-        save_settings(app, &settings);
+        state.vehicle.clone_from(&car.vehicle);
         Ok(Loaded {
             vehicle: car.vehicle,
             cards,
@@ -902,9 +954,9 @@ async fn definitions(
     bus: Option<Protocol>,
     every: bool,
 ) -> Result<Vec<Definition>> {
-    work(app, move |state, app| {
+    work(app, move |state, _| {
         let db = state.db.as_ref().ok_or(NO_DATABASE)?;
-        let vehicle = load_settings(app).vehicle;
+        let vehicle = &state.vehicle;
         let project = (!vehicle.is_empty()).then_some(vehicle.as_str());
         let hrefs: Vec<String> = match (address, bus) {
             (Some(address), Some(bus)) => {
@@ -1047,6 +1099,7 @@ async fn switch_can_line(app: AppHandle, generation: u64, second: bool) -> Resul
         {
             return Err("Reopen the ECU before changing the line.".into());
         }
+        state.vehicle.clear();
         invalidate_vehicle(state, app, InventoryChange::VehicleChanged);
         on_session(state, app, Job::Definition, |s| s.select_can_line(second))?;
         state.profile.second = second;
@@ -1399,6 +1452,47 @@ impl State {
 mod recovery_tests {
     use super::*;
 
+    fn swift(name: &str) -> CarDetails {
+        CarDetails {
+            name: name.into(),
+            make: "Suzuki".into(),
+            model: "Swift".into(),
+        }
+    }
+
+    #[test]
+    fn cars_can_be_saved_without_scans_but_require_a_matching_make_and_model() {
+        let mut cars = Vec::new();
+        let state = State::default();
+        update_cars(&mut cars, swift("Work"), None, &state).unwrap();
+        assert!(cars[0].ecus.is_empty());
+        let invalid = CarDetails {
+            make: "Renault".into(),
+            ..swift("Work")
+        };
+        assert!(update_cars(&mut cars, invalid, None, &state).is_err());
+        assert_eq!(cars[0].details.make, "Suzuki");
+    }
+
+    #[test]
+    fn editing_and_renaming_a_legacy_car_keeps_its_project_and_ecus() {
+        let mut cars: Vec<SavedCar> =
+            serde_json::from_str(r#"[{"name":"Old","vehicle":"A","ecus":[]}]"#).unwrap();
+        assert!(cars[0].details.make.is_empty());
+        let link: Box<dyn Adapter + Send> = Box::new(Simulator::new(Database::empty()));
+        let mut session = Session::new(link);
+        let unit = select_definition(&mut session, "old".into(), "26".into(), Protocol::Can);
+        cars[0].ecus.push(unit.clone());
+        update_cars(&mut cars, swift("Blue"), Some("Old"), &State::default()).unwrap();
+        let json = serde_json::to_value(&cars).unwrap();
+        assert_eq!(json[0]["name"], "Blue");
+        assert_eq!(json[0]["model"], "Swift");
+        let cars: Vec<SavedCar> = serde_json::from_value(json).unwrap();
+        assert_eq!(cars.len(), 1);
+        assert_eq!(cars[0].vehicle, "A");
+        assert_eq!(cars[0].ecus, [unit]);
+    }
+
     #[test]
     fn write_mode_still_offers_a_backup_after_connect_and_reconnect() {
         use session::backup::{Backup, Choice, Failure, Prompt};
@@ -1471,11 +1565,15 @@ mod recovery_tests {
 
     #[test]
     fn recovery_reports_the_installed_session_or_a_lost_connection() {
-        let mut state = State::default();
+        let mut state = State {
+            vehicle: "previous".into(),
+            ..State::default()
+        };
         let link: Box<dyn Adapter + Send> = Box::new(Simulator::new(Database::empty()));
         let (change, message) =
             finish_recovery(&mut state, Ok((Session::new(link), "replacement".into())));
         assert!(state.session.is_some());
+        assert!(state.vehicle.is_empty());
         assert_eq!(message, RECONNECTED);
         assert_eq!(
             serde_json::to_value(change).unwrap(),

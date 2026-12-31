@@ -52,6 +52,21 @@ Open the JSON file in a text editor to see the control unit, time in UTC, origin
 
 If a reading is incomplete, saving fails or you cancel the file picker, the change stops. **Try again** reads the settings again. **Cancel** leaves the pending change unsent. **Change without backup** skips saving for that change. A macro or plugin can ask separately for each change. Cancelling a later one leaves earlier changes in place.
 
+## Choose your vehicle
+
+Select **Choose car** beside **Settings** on the ribbon from any screen. Search for the make, then search its models. Choose **Use car**. The selected name appears under the adapter details. If you scan first on **Overview**, Diagally may suggest a make or model.
+
+The same ribbon dialog manages saved cars.
+
+- **Save car** stores the make, model and any scanned ECUs on this device. Give the car a name to distinguish two of the same model. Saving without a scan keeps any units already saved under that name.
+- **Open saved car** searches by name, make or model. Opening a scan restores its project and units using your ECU database. If you picked the car before connecting, the units load on connection.
+- **Edit car** changes the selected saved car's details without replacing its scan. Older saved cars can be opened and given a make and model here.
+- **Forget vehicle** clears the current choice and its confirmed VIN preferences. The saved car stays available to open again.
+
+Diagally remembers confirmed choices and gauges automatically only with a consistent live VIN. In Demo or without a reliable VIN, use **Save car** and reopen it manually. A profile never permits changes to a control unit.
+
+**Dashboards → Add value** suggests readings the car supports. Each confirmed VIN keeps its own gauges. When you open an ECU database, a matching vehicle may appear beside the list. Choose it or select another entry before scanning. [How vehicle suggestions work](vehicle-profiles.md)
+
 ## Watch and record readings
 
 ![Example gauges showing speed, engine speed, coolant temperature, fuel, intake air and battery voltage](images/dashboard.png)
@@ -73,7 +88,7 @@ Without a reliable VIN, each connection stays separate. Distance uses the odomet
 A control unit (ECU) manages part of the car, such as the engine. You supply the file that describes your car’s units.
 
 1. Open **ECU Edit → Vehicle Config → Choose…**. Select your `ecu.zip`, a DDT2000 ZIP or `ecus/eculist.xml` in a DDT2000 folder.
-2. Choose your vehicle and select **Scan**. Open an identified unit for **Live**, **Faults** or **Info**.
+2. Choose a **Scan project** and select **Scan**. Open an identified unit for **Live**, **Faults** or **Info**.
 3. In **Diagnostics**, open **ECU faults** to check matched units. For **System checks**, select a system and choose **Start check**. Scan units before exporting to include them in a report.
 
 ## Troubleshooting

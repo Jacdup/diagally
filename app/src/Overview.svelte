@@ -8,8 +8,10 @@
   import { operations, operating } from "./operations";
   import { summarize, type Snapshot } from "./overview";
   import { s } from "./strings";
+  import { identify, type VehicleProfile } from "./vehicleProfiles";
 
-  let { adapter, cards, inventory, ondiagnostics, onlive }: {
+  let { adapter, cards, inventory, profile = $bindable(), ondiagnostics, onlive }: {
+    profile: VehicleProfile | undefined;
     adapter: string;
     cards: Card[];
     inventory: number;
@@ -53,7 +55,9 @@
       supply = sample?.values[0x42];
     }
     const identity = await identifyForReport(api.vehicleInformation);
-    if (current === revision) info = identity;
+    if (current !== revision) return;
+    info = identity;
+    profile = identify(vin ?? { value: null, conflicts: [] }, demo, localStorage, profile);
   }
 
   async function scan() {
