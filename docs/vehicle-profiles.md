@@ -2,7 +2,15 @@
 
 Overview uses the same standard identification reads as the diagnostic report. Connecting alone leaves emissions discovery idle. Dashboards checks for a VIN on first discovery and again if the connection changes. Live readings come from the current connection's capabilities.
 
-The app stores a confirmed make and model under `vehicle:<VIN>` in local webview storage and the dashboard selection under `vehicle:<VIN>:gauges`. **Forget vehicle** removes both. Saved scans, trips, logs and reports are independent. An adapter address, a saved scan or a database match cannot restore a profile. A manual choice without a reliable VIN lasts only while the same identity and connection remain active. Demo never looks up a saved profile.
+**Choose car** on the ribbon manages the choice for all screens. **Save car** writes the make, model and optional nickname alongside the scan project and ECUs in `cars.json`. Old entries with only a name and scan still open. **Edit car** retains the original scan. Opening a saved car resets the live ECU and fault state. The saved units cannot authorize writes.
+
+The app stores a confirmed choice under `vehicle:<VIN>` in local webview storage and the dashboard selection under `vehicle:<VIN>:gauges`. **Forget vehicle** removes both, leaving saved cars, trips, logs and reports intact. Automatic recall requires a consistent live VIN. A car chosen before discovery can be confirmed once the VIN is available. Demo and connections without a reliable VIN support explicit saving and opening only.
+
+## Make and model catalogue
+
+The searchable [catalogue](../app/src/vehicleModels.json) works offline. Both the editor and the saved-car command validate pairs against it. A nickname never supplies the make or model.
+
+Vehicle data by [VehiclesDB](https://vehiclesdb.com), [release 2026.12.2](https://github.com/vehiclesdb/vehiclesdb), CC BY 4.0. See [upstream credits](../NOTICE.md#vehicle-catalogue-credits). The list uses the make and model names from all car and van rows of `dist/vehicles.csv`, grouped by make with duplicates removed. It adds regional models from [Nissan](https://www.nissan.co.za/vehicles/discontinued-models.html) (Magnite, NP200, NP300 Hardbody), [Renault](https://www.renault.co.za/vehicles) (Kiger, Triber) and [Suzuki](https://www.suzukiauto.co.za/) (Dzire, S-Presso, Eeco, Vitara Brezza). Coverage varies by market and model year.
 
 The previous shared dashboard selection supplies defaults. Changes in Demo or on an unconfirmed vehicle stay in memory for that identity and connection. Confirming a reliable VIN saves any gauge choices already made for that VIN.
 

@@ -47,6 +47,7 @@ export type Card = {
   identification_rescan_required: boolean;
 };
 /** A database's vehicles as (project code, name). */
+export type SavedCar = { name: string; make: string; model: string; scanned: boolean };
 export type Vehicles = { vehicles: [string, string][] };
 export type Rect = { left: number; top: number; width: number; height: number };
 export type Font = { name: string; size: number; bold: boolean; italic: boolean };
@@ -313,7 +314,7 @@ export type VehicleInformation = {
 const today = () => new Date().toLocaleDateString("sv");
 
 type InventoryChange =
-  | { kind: "DatabaseOpened" | "ProjectChanged" }
+  | { kind: "DatabaseOpened" | "ProjectChanged" | "CarLoaded" }
   | { kind: "VehicleChanged" }
   | { kind: "Reconnected"; identity: string }
   | { kind: "Disconnected" };
@@ -372,11 +373,10 @@ export const api = {
     listen<Progress & { request: number }>("scan-progress", ({ payload }) => handle(payload)),
   /** Reports progress like a scan. Cancelled, it returns what it found so far. */
   findClosest: (request: number) => invoke<Card[]>("find_closest", { request }),
-  /** Names of the saved cars. */
-  cars: () => invoke<string[]>("cars"),
-  /** Saves the last scan's ECUs as `name`; returns the saved cars' names. */
-  saveCar: (name: string) => invoke<string[]>("save_car", { name }),
-  loadCar: (name: string) => operations.run(() => invoke<{ vehicle: string; cards: Card[] }>("load_car", { name })),
+  cars: () => invoke<SavedCar[]>("cars"),
+  saveCar: (details: Omit<SavedCar, "scanned">, previous?: string) =>
+    invoke<void>("save_car", { details, previous }),
+  loadCar: (name: string) => invoke<{ vehicle: string; cards: Card[] }>("load_car", { name }),
   cancelSearch: () => invoke<void>("cancel_search"),
   openEcu: (card: Card) => operations.run(() => invoke<EcuView>("open_ecu", { address: card.address, bus: card.bus })),
   /**

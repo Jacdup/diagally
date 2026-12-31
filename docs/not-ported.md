@@ -279,7 +279,7 @@ Generic OBD over K-line, J1850 and DoIP is unsupported.
 
 ## Vehicle profiles
 
-Diagally adds [local vehicle profiles](vehicle-profiles.md) and dashboard choices keyed by a confirmed VIN. The scan project belongs to the current connection and database. Opening a database starts with all vehicles and offers a matching project for the user to select.
+Diagally adds [local vehicle profiles](vehicle-profiles.md) and dashboard choices keyed by a confirmed VIN. The ribbon manages saved cars, their scans and a searchable offline catalogue. The ECU database supplies scan projects. Opening a saved scan restores its project, while a fresh database selection starts with all vehicles and offers a matching project.
 
 ## Trip stats
 

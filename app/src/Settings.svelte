@@ -75,4 +75,5 @@
     {/if}
   {/await}
   <p class="muted small">{s.settingsPanel.about}</p>
+  <p class="muted small">{s.vehicleProfile.credits}</p>
 </Dialog>

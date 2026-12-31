@@ -65,7 +65,8 @@
   }
 
   let manufacturers = $state.raw<Manufacturer[]>([]);
-  let manufacturer = $state<Manufacturer | "">("");
+  const make = $derived((profile?.choice ?? profile?.hint)?.make.toLowerCase());
+  let manufacturer = $derived<Manufacturer | "">(manufacturers.find(option => option.toLowerCase() === make) ?? "");
   let manufacturerGeneration: number | undefined;
 
   async function discover(selection?: ManufacturerSelection) {
@@ -76,19 +77,19 @@
         samples = [];
         live = { reading: null, last: null, error: "" };
       }
-      const current = await dashboardProfile(profile, manufacturerGeneration, supported.generation,
+      const previous = profile;
+      const current = await dashboardProfile(previous, manufacturerGeneration, supported.generation,
         !!demo, localStorage, async () => {
           const info = await identifyForReport(api.vehicleInformation);
           return info && reportVin(info);
         });
       if (!shown) return supported.generation;
-      profile = current;
+      // A ribbon choice made during the first read supersedes the initial suggestion.
+      if (profile === previous || manufacturerGeneration !== undefined) profile = current;
     }
     pids = supported.pids;
     manufacturers = supported.manufacturers;
     manufacturerGeneration = supported.generation;
-    const make = (profile?.choice ?? profile?.hint)?.make.toLowerCase();
-    manufacturer = manufacturers.find(option => option.toLowerCase() === make) ?? "";
     return supported.generation;
   }
 
@@ -170,7 +171,6 @@
   {#if !logTable}
     <div class="toolbar">
       <h2>{s.screens.dashboards}</h2>
-      {#if pids && profile?.choice}<span>{profile.choice.make} {profile.choice.model}</span>{/if}
       <span class="grow"></span>
       <Segmented label={s.dashboards.style} options={s.dashboards.styles}
         icons={{ instruments: "dashboards", digital: "digital" }}

@@ -109,6 +109,8 @@ h3 {
 }
 
 .menus {
+  display: flex;
+  gap: 0.5rem;
   margin-inline-end: auto;
 }
 
@@ -176,6 +178,14 @@ h3 {
 }
 
 .page,
+.adapter-info {
+  display: grid;
+  min-width: 0;
+  max-width: 32vw;
+  text-align: end;
+}
+
+.adapter-info .car-name,
 .connection {
   min-width: 0;
   overflow: hidden;
