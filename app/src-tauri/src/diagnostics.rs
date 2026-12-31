@@ -109,6 +109,8 @@ pub async fn clear_obd_faults(
 #[derive(Serialize)]
 pub struct EcuReading {
     faults: Vec<Fault>,
+    complete: bool,
+    history_key: Option<String>,
     confirmation: Option<String>,
 }
 
@@ -215,19 +217,22 @@ pub async fn read_ecu_faults(app: AppHandle, address: String, bus: Protocol) -> 
     work(app, move |state, app| {
         state.fault_clears.forget(&address, bus);
         let (file, target) = resolve(state, &address, bus)?;
-        let faults = on_session(state, app, Job::Definition, |session| {
+        let (list, history_key) = on_session(state, app, Job::Definition, |session| {
             session.aside(|session| {
                 session.open(file.clone())?;
-                session.read_faults()
+                let list = session.read_fault_list()?;
+                Ok((list, session.fault_history_key(&address, bus, &file)))
             })
         })?;
-        let confirmation = if faults.is_empty() {
+        let confirmation = if list.faults.is_empty() {
             None
         } else {
             target.map(|target| state.fault_clears.issue(target))
         };
         Ok(EcuReading {
-            faults,
+            faults: list.faults,
+            complete: list.complete,
+            history_key,
             confirmation,
         })
     })

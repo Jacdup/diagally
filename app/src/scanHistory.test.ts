@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { identify } from "./vehicleProfiles.ts";
 import { collect } from "./diagnosticReport.ts";
-import { compare, recordScan, historyKey } from "./scanHistory.ts";
+import { compare, recordScan, historyKey, coverageState } from "./scanHistory.ts";
 
 const vin = "ZZZTEST0000000001";
 const profile = (value = vin, demo = false, conflicts = []) =>
@@ -15,6 +15,7 @@ const readiness = (ready) => [{ ecu: "a", lamp: !ready, monitors: [{ name: "fuel
 const scan = (codes = [], services = [service()], monitors = [], ecus = [], kwp_codes = []) =>
   recordScan(key, { obd: { services, codes, kwp_codes }, readiness: monitors, ecus }, "partial");
 const card = { name: "Body", address: "a", bus: "CAN", matched: "exact" };
+const checked = { card, complete: true, historyKey: "original" };
 
 test("a repair resolves only absent faults and retains status and readiness changes in stored records", () => {
   const before = scan([code("P0001"), code("P0002")], [service(), service(7)], readiness(false));
@@ -49,7 +50,7 @@ test("an incomplete check of the same unit cannot resolve stored or pending code
 
 test("a failed rescan and a skipped unit stay distinct from a successful empty read", async () => {
   const fault = { DTCDeviceIdentifier: "Switch", DTCFailureType: "Open", "DTCStatus.testFailed": "Yes" };
-  const before = scan([code("P0001")], [service()], [], [{ card, faults: [fault] }]);
+  const before = scan([code("P0001")], [service()], [], [{ ...checked, faults: [fault] }]);
   const fail = async () => { throw Error("offline"); };
   const failed = await collect({ obdFaults: fail, obdReadiness: fail, readEcuFaults: fail }, [card], () => {});
   for (const after of [recordScan(key, failed, "failed"), scan([], [], [], [{ card: { ...card, matched: "unknown" } }]),
@@ -59,9 +60,9 @@ test("a failed rescan and a skipped unit stay distinct from a successful empty r
     assert.equal(body.faults[0].change, "indeterminate");
     assert.equal(body.missing, true);
   }
-  const after = scan([], [service()], [], [{ card, faults: [] }]);
+  const after = scan([], [service()], [], [{ ...checked, faults: [] }]);
   assert.deepEqual(compare(before, after).map(unit => unit.faults[0].change), ["resolved", "resolved"]);
-  const changed = scan([], [], [], [{ card, faults: [{ ...fault, "DTCStatus.testFailed": "No" }] }]);
+  const changed = scan([], [], [], [{ ...checked, faults: [{ ...fault, "DTCStatus.testFailed": "No" }] }]);
   assert.equal(compare(before, changed)[1].faults[0].change, "recurring");
 });
 
@@ -73,15 +74,50 @@ test("manufacturer codes keep their status and require their own successful chec
 });
 
 test("a partial rescan can resolve one unit while another still lacks a comparable fault list", () => {
-  const before = scan([code("P0001")], [service()], [], [{ card, faults: [{ FirstDTC: "0001" }] }]);
+  const before = scan([code("P0001")], [service()], [], [{ ...checked, faults: [{ FirstDTC: "0001" }] }]);
   for (const body of [
-    { card, faults: [{ "Status DTC": "Present" }] },
-    { card: { ...card, matched: "closest" }, faults: [] },
+    { ...checked, faults: [{ "Status DTC": "Present" }] },
+    { ...checked, card: { ...card, matched: "closest" }, faults: [] },
   ]) {
     const [motor, unit] = compare(before, scan([], [service()], [], [body]));
     assert.equal(motor.faults[0].change, "resolved");
     assert.equal(unit.faults[0].change, "indeterminate");
   }
+});
+
+test("changed or missing controller evidence never confirms absence or recurrence", () => {
+  const faults = [{ FirstDTC: "0001" }];
+  const before = scan([], [], [], [{ ...checked, faults }]);
+  for (const historyKey of ["different-exact", "second-line", undefined]) {
+    for (const records of [[], faults]) {
+      const after = scan([], [], [], [{ ...checked, historyKey, faults: records }]);
+      assert.equal(compare(before, after)[0].faults[0].change, "indeterminate");
+    }
+  }
+  const primary = scan([code("P0001")]);
+  const other = recordScan(key, { obd: { second_line: true, services: [service()] }, ecus: [] }, "partial");
+  assert.equal(compare(primary, other)[0].faults[0].change, "indeterminate");
+});
+
+test("a truncated individual reply retains present codes without resolving omitted ones", async () => {
+  const faults = [{ FirstDTC: "0001" }, { FirstDTC: "0002" }];
+  const before = scan([], [], [], [{ ...checked, faults }]);
+  const data = await collect({
+    obdFaults: async () => ({ readiness: [] }),
+    readEcuFaults: async () => ({ faults: faults.slice(0, 1), complete: false, history_key: "original" }),
+  }, [card], () => {});
+  const [unit] = compare(before, recordScan(key, data, "partial"));
+  assert.equal(coverageState(unit.after), "partial");
+  assert.deepEqual(unit.faults.map(row => row.change), ["recurring", "indeterminate"]);
+});
+
+test("one empty list cannot hide an incomplete check on a single scan", () => {
+  for (const status of ["Failed", "Silent", "Malformed"]) {
+    const [unit] = compare(undefined, scan([], [service(), service(7, status)]));
+    assert.equal(coverageState(unit.after), "partial");
+  }
+  assert.equal(coverageState(scan([], [service(), service(7, "Unsupported")]).units[0]), "complete");
+  assert.equal(coverageState(scan([], [service(3, "Silent")]).units[0]), "unavailable");
 });
 
 test("two cars on one adapter and Demo never share comparisons or write permissions", () => {

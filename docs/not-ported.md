@@ -284,6 +284,8 @@ Diagally adds [local vehicle profiles](vehicle-profiles.md) and dashboard choice
 
 Diagally also [compares dated Overview scans](user-guide.md#compare-scans). The webview stores faults, coverage and self-tests in IndexedDB by live VIN, independently of saved cars and profile preferences. Forgetting a profile leaves scan history intact. Demo has a separate history. Historical results never populate the live session.
 
+Individual fault comparisons require matching fingerprints of the live discovery identity, route, line and fault definition. A truncated reply preserves readable records but cannot establish that a previous fault has disappeared.
+
 ## Trip stats
 
 Trip recording in Logs runs across screens until stopped or disconnected. It groups daily totals by VIN and exports one car at a time as CSV. Distance and engine runtime come from vehicle counters. App timing and sampled gauge values play no part in totals. Trip Stats saves timestamped samples for selected values and plots them by day. ECU screen recording remains separate.

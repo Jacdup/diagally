@@ -39,7 +39,7 @@ export async function identifyForReport(read: () => Promise<VehicleInformation>,
 type Reader = Pick<typeof api, "obdFaults" | "obdReadiness"> & {
   readEcuFaults: (card: Card) => Promise<EcuReading | Reading>;
 };
-type EcuResult = { card: Card; faults?: Fault[]; reading?: Reading };
+type EcuResult = { card: Card; faults?: Fault[]; complete?: boolean; historyKey?: string; reading?: Reading };
 
 export type Diagnostics = {
   obd?: ObdFaults;
@@ -109,6 +109,10 @@ export async function collect(reader: Reader, cards: Card[], progress: (card: Ca
       const reading = await reader.readEcuFaults(card);
       row.faults = reading.faults ?? undefined;
       if ("inspection" in reading) row.reading = reading;
+      else {
+        row.complete = reading.complete;
+        row.historyKey = reading.history_key ?? undefined;
+      }
     } catch {
       // Leave the faults unavailable for this unit and continue with the next.
     }

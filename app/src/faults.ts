@@ -35,7 +35,7 @@ export class FaultScans {
       Promise.all(cards.map(async (card) => {
         const request = this.readings.get(card);
         const reading = await request?.catch(() => undefined);
-        return { card, faults: reading?.faults, time: request && this.times.get(request) };
+        return { card, faults: reading?.faults, complete: reading?.complete, time: request && this.times.get(request) };
       })),
     ]);
     if (revision !== this.revision) return { ecus: [] };

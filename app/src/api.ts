@@ -84,7 +84,12 @@ export type EcuView = {
 /** Values of one request's outputs by data name, or why there are none. */
 export type RequestValues = { values: Record<string, string | null>; problem: string | null };
 export type Fault = Record<string, string>;
-export type EcuReading = { faults: Fault[]; confirmation: string | null };
+export type EcuReading = {
+  faults: Fault[];
+  complete: boolean;
+  history_key: string | null;
+  confirmation: string | null;
+};
 export type Progress = {
   done: number;
   total: number;
@@ -270,6 +275,7 @@ export type ClearResult = {
   reason: string | null;
 };
 export type ObdFaults = {
+  second_line: boolean;
   readiness: Readiness[];
   codes: ObdCode[];
   kwp_codes: { ecu: string; code: string; status: number }[];
@@ -282,6 +288,7 @@ export type ObdFaults = {
   }[];
 };
 export type Readiness = {
+  second_line: boolean;
   protocols: ("Obd" | "Uds" | "Kwp2000")[];
   ecu: string;
   lamp: boolean | null;

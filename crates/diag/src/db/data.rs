@@ -5,12 +5,12 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::Range;
 
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::hex;
 
 /// Byte order of multi-byte values: set per ECU file, optionally overridden per item.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 pub enum Endian {
     Little,
     /// Anything other than "Little" is big endian, as in ddt4all.
@@ -20,7 +20,7 @@ pub enum Endian {
 }
 
 /// Where a value sits in a request or response.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct DataItem {
     /// 1-based index of the first byte.
@@ -54,7 +54,7 @@ impl DataItem {
 }
 
 /// A data definition: width, type, scaling and value labels.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub struct EcuData {
     /// 0 for the few real definitions with a negative size: they decode to nothing,

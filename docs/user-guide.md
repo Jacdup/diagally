@@ -50,7 +50,7 @@ Open **Scan history** on Overview. After a restart you can also open it below **
 
 - **New** means the fault appears only in the later scan. **Recurring** means the unit reported it both times, even if its status changed.
 - **Resolved** means the check succeeded and the code was absent. It does not prove the repair will last.
-- **Indeterminate** means the scans cannot establish whether the fault is still present. Check for a missing unit, a failed read or a changed match. Scan the same units again.
+- **Indeterminate** means the scans cannot establish whether the fault is still present. Check for a missing unit, an incomplete reply or a changed match. For individual units, run **Scan individual units** on each connection before scanning on Overview. A saved car alone cannot confirm which unit is installed.
 
 ### Save settings before a change
 

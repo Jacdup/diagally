@@ -1056,6 +1056,68 @@ fn follows_more_dtc_until_all_reported_records_arrive() {
 }
 
 #[test]
+fn history_requires_the_live_controller_definition_route_and_line() {
+    let mut session = opened();
+    let mut file = session.open_ecu().unwrap().file.clone();
+    let found = session.discovered()[1].clone();
+    let original = found.fault_history_key(&file, false).unwrap();
+    assert_eq!(
+        session.fault_history_key("26", Protocol::Can, &file),
+        Some(original.clone())
+    );
+    assert_ne!(found.fault_history_key(&file, true).unwrap(), original);
+    let mut changed = found.clone();
+    changed.ident.version.push('1');
+    assert_ne!(changed.fault_history_key(&file, false).unwrap(), original);
+    changed = found.clone();
+    changed.definition = Some(("other".into(), Match::Exact));
+    assert_ne!(changed.fault_history_key(&file, false).unwrap(), original);
+    changed = found.clone();
+    changed.can_route.as_mut().unwrap().tx = "701".into();
+    changed.apply_can_route(&mut file);
+    assert_ne!(changed.fault_history_key(&file, false).unwrap(), original);
+    found.apply_can_route(&mut file);
+    file.data.get_mut("DTCDeviceIdentifier").unwrap().bits_count = 8;
+    assert_ne!(found.fault_history_key(&file, false).unwrap(), original);
+    session.forget_vehicle();
+    session.discovered_mut().push(found);
+    assert_eq!(session.fault_history_key("26", Protocol::Can, &file), None);
+}
+
+#[test]
+fn truncated_fault_lists_keep_the_returned_records_without_certifying_absences() {
+    for (reply, complete) in [
+        ("5902FF90121609", true),
+        ("5902FF901216099013", false),
+        ("570190121609", true),
+        ("570290121609", false),
+    ] {
+        let mut session = opened();
+        let mut command = "1902FF";
+        if reply.starts_with("57") {
+            let file = &mut session.ecu.as_mut().unwrap().file;
+            let request = file
+                .requests
+                .iter_mut()
+                .find(|r| r.sent_bytes == command)
+                .unwrap();
+            command = "170000";
+            request.sent_bytes = command.into();
+            for output in request.outputs.values_mut() {
+                output.first_byte -= 1;
+            }
+        }
+        session
+            .adapter
+            .replies
+            .insert(("745".into(), command.into()), reply.into());
+        let list = session.read_fault_list().unwrap();
+        assert_eq!(list.faults.len(), 1);
+        assert_eq!(list.complete, complete, "{reply}");
+    }
+}
+
+#[test]
 fn reads_faults_in_the_after_sales_session() {
     let mut session = opened();
     let faults = session.read_faults().unwrap();

@@ -1079,6 +1079,7 @@ impl Capabilities {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Readiness {
+    pub second_line: bool,
     pub protocols: Vec<Protocol>,
     pub lamp: Option<bool>,
     pub monitors: Vec<Monitor>,
@@ -1087,6 +1088,7 @@ pub struct Readiness {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Faults {
+    pub second_line: bool,
     pub readiness: Vec<Readiness>,
     pub codes: Vec<Code>,
     pub kwp_codes: Vec<KwpCode>,
@@ -1156,6 +1158,7 @@ pub(crate) fn readiness<A: Adapter + ?Sized>(
             continue;
         };
         let mut row = Readiness {
+            second_line: adapter.can_line() == Some(true),
             protocols: profile.protocols(),
             ecu: ecu.request_id,
             lamp: None,
@@ -1225,6 +1228,7 @@ fn read_faults<A: Adapter + ?Sized>(
     timing: ProbeTiming,
 ) -> Result<Faults, elm::Error> {
     let mut report = Faults {
+        second_line: adapter.can_line() == Some(true),
         kwp_codes: vec![],
         readiness: vec![],
         codes: vec![],

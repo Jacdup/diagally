@@ -72,7 +72,7 @@ Pick the first open task whose prerequisites are available on `origin/main`. **E
 
 - [x] Save dated scans locally and compare two scans of the same car.
 
-  Completed · 2026-12-31 · Codex · Formatting, Clippy, 428 Rust tests, Svelte check, 104 UI tests, three notice tests and production build passed. See [comparison tests](../app/src/scanHistory.test.ts) and [user guide](user-guide.md#compare-scans). Headless Chrome verified a simulated repair, partial rescan, conflicting VINs, two cars on one adapter, separate Demo history and offline comparisons after restart. Synthetic replies only.
+  Completed · 2026-12-31 · Codex · Formatting, Clippy, 430 Rust tests, Svelte check, 107 UI tests, three notice tests and production build passed. See [comparison tests](../app/src/scanHistory.test.ts), [controller and truncated reply tests](../crates/diag/src/session/tests.rs) and [user guide](user-guide.md#compare-scans). Headless Chrome verified a simulated repair, partial rescan, conflicting VINs, two cars on one adapter, separate Demo history and offline comparisons after restart. Synthetic replies only.
 
   Reuse the identity handling from task 5. Record which units replied, coverage, codes and reported statuses. Show new, recurring and resolved faults, missing units and readiness changes. Keep a previously reported fault indeterminate when the follow-up check failed or omitted that unit.
 

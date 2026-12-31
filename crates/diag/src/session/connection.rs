@@ -21,6 +21,7 @@ pub(super) struct Preview {
 pub(super) struct Connection {
     generation: u64,
     pub(super) scanned: Vec<Found>,
+    pub(super) live_scan: bool,
     pub(super) reads: Vec<super::verification::ReadUnit>,
     link: Option<obd::Link>,
     pub(super) pending: Option<Preview>,
@@ -31,6 +32,7 @@ impl Default for Connection {
         Self {
             generation: NEXT.fetch_add(1, Ordering::Relaxed),
             scanned: vec![],
+            live_scan: false,
             reads: vec![],
             link: None,
             pending: None,

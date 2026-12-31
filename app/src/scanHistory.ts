@@ -28,6 +28,7 @@ export type ScanUnit = {
   id: string;
   name?: string;
   match?: Card["matched"];
+  historyKey?: string;
   coverage: Partial<Record<Check, Availability>>;
   faults: SavedFault[];
   lamp?: boolean | null;
@@ -57,8 +58,8 @@ function individualFault(fields: Fault): SavedFault {
 export function recordScan(vehicle: string, data: Diagnostics, status: SavedScan["status"],
   information?: VehicleInformation): SavedScan {
   const units = new Map<string, ScanUnit>();
-  function standard(ecu: string) {
-    const id = "standard:" + ecu;
+  function standard(ecu: string, secondLine = data.obd?.second_line) {
+    const id = (secondLine ? "secondary:" : "standard:") + ecu;
     let unit = units.get(id);
     if (!unit) {
       const name = information?.obd.find(row => row.ecu === ecu)?.ecu_name || undefined;
@@ -80,30 +81,39 @@ export function recordScan(vehicle: string, data: Diagnostics, status: SavedScan
   for (const { ecu, code, status } of data.obd?.kwp_codes ?? []) {
     standard(ecu).faults.push({ source: "manufacturer", code, status });
   }
-  for (const { ecu, lamp, monitors } of data.readiness ?? []) {
-    Object.assign(standard(ecu), { lamp, monitors });
+  for (const { ecu, lamp, monitors, second_line } of data.readiness ?? []) {
+    Object.assign(standard(ecu, second_line), { lamp, monitors });
   }
-  for (const { card, faults } of data.ecus) {
+  for (const { card, faults, complete, historyKey } of data.ecus) {
     // A diagnostic address and a standard request ID can look identical.
     const id = card.bus + ":" + card.address;
     units.set(id, {
-      id, name: card.name, match: card.matched,
-      coverage: { individual: faults ? "Available" : card.matched === "unknown" ? "Skipped" : "Failed" },
+      id, name: card.name, match: card.matched, historyKey,
+      coverage: { individual: faults ? complete ? "Available" : "Malformed"
+        : card.matched === "unknown" ? "Skipped" : "Failed" },
       faults: faults?.map(individualFault) ?? [],
     });
   }
   return { vehicle, time: Date.now(), status, units: [...units.values()] };
 }
 
+export function coverageState(unit?: ScanUnit) {
+  const checks = Object.values(unit?.coverage ?? {});
+  const available = checks.includes("Available");
+  if (!available && !unit?.faults.length && !checks.includes("Malformed")) return "unavailable";
+  return available && checks.every(result => result === "Available" || result === "Unsupported")
+    ? "complete" : "partial";
+}
+
 function replied(unit?: ScanUnit) {
   return !!unit && (unit.faults.length > 0 || unit.lamp != null || !!unit.monitors?.length
-    || Object.values(unit.coverage).includes("Available"));
+    || coverageState(unit) !== "unavailable");
 }
 
 function rechecked(fault: SavedFault, before: ScanUnit, after?: ScanUnit) {
   if (!after || !fault.code) return false;
   if (fault.source === "individual") {
-    return before.match === "exact" && after.match === "exact" && after.coverage.individual === "Available"
+    return coverageState(after) === "complete"
       && after.faults.every(row => row.code);
   }
   if (fault.source !== "standard") return after.coverage[fault.source] === "Available";
@@ -129,8 +139,15 @@ type FaultRow = { code: string; before?: SavedFault; after?: SavedFault; change?
 function faultRows(before: ScanUnit | undefined, after: ScanUnit | undefined, comparing: boolean) {
   const rows: FaultRow[] = [];
   const remaining = after?.faults.slice() ?? [];
+  // Same logical address alone is insufficient for decoded individual faults.
+  const comparable = !before?.match || !after || (before.match === "exact" && after.match === "exact"
+    && !!before.historyKey && before.historyKey === after.historyKey);
   if (before) {
     for (const fault of before.faults) {
+      if (!comparable) {
+        rows.push({ code: fault.code, before: fault, change: "indeterminate" });
+        continue;
+      }
       const index = remaining.findIndex(next => !!fault.code && next.source === fault.source && next.code === fault.code);
       const match = index === -1 ? undefined : remaining.splice(index, 1)[0];
       rows.push({ code: fault.code, before: fault, after: match,
@@ -138,7 +155,7 @@ function faultRows(before: ScanUnit | undefined, after: ScanUnit | undefined, co
     }
   }
   for (const fault of remaining) {
-    const change = fault.code ? "new" : "indeterminate";
+    const change = comparable && fault.code ? "new" : "indeterminate";
     rows.push({ code: fault.code, after: fault, change: comparing ? change : undefined });
   }
   return rows;

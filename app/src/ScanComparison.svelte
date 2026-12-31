@@ -1,6 +1,6 @@
 <script lang="ts">
   import { faultState } from "./inspection";
-  import { compare, type SavedFault, type SavedScan, type ScanUnit } from "./scanHistory";
+  import { compare, coverageState, type SavedFault, type SavedScan, type ScanUnit } from "./scanHistory";
   import { s } from "./strings";
 
   let { scans }: { scans: SavedScan[] } = $props();
@@ -86,10 +86,12 @@
 
 {#each units as unit, index}
   {@const changes = unit.readiness.filter(row => row.before !== row.after)}
+  {@const coverage = coverageState(unit.after)}
   <section>
     <div class="toolbar">
       <h2>{unit.name || s.diagnosticReport.unnamedUnit(index + 1)}</h2>
       {#if unit.missing}<span class="tag warn">{labels.missing}</span>{/if}
+      {#if coverage === "partial"}<span class="tag warn">{s.diagnosticReport.incompleteFaultRead}</span>{/if}
     </div>
     <ul class="fault-rows">
       {#each unit.faults as row}
@@ -106,8 +108,10 @@
           {/if}
         </li>
       {:else}
-        <li class="row-plain">{unit.after && Object.values(unit.after.coverage).includes("Available")
-          ? s.diagnosticReport.noCodes : s.diagnosticReport.faultsUnavailable}</li>
+        {#if coverage !== "partial"}
+          <li class="row-plain">{coverage === "complete"
+            ? s.diagnosticReport.noCodes : s.diagnosticReport.faultsUnavailable}</li>
+        {/if}
       {/each}
     </ul>
     {#if earlier >= 0 && changes.length}
