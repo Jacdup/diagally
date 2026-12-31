@@ -24,7 +24,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use diag::db::{Addressing, AutoIdent, Database, EcuFile, Fault, Layout, Match, Protocol};
+use diag::db::{Addressing, AutoIdent, Database, EcuFile, FaultList, Layout, Match, Protocol};
 use diag::doip::{self, Doip};
 use diag::elm::{self, Elm, SessionLog};
 use diag::session::{self, Adapter, Error, Found, RequestValues, ScreenLog, Session, Stage};
@@ -1198,9 +1198,9 @@ async fn press_button(
 }
 
 #[tauri::command]
-async fn read_faults(app: AppHandle) -> Result<Vec<Fault>> {
+async fn read_faults(app: AppHandle) -> Result<FaultList> {
     work(app, |state, app| {
-        on_session(state, app, Job::Definition, Session::read_faults)
+        on_session(state, app, Job::Definition, Session::read_fault_list)
     })
     .await
 }

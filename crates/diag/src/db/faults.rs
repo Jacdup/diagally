@@ -20,6 +20,7 @@ const DEFAULT_CLEAR: [u8; 3] = [0x14, 0xFF, 0x00];
 pub type Fault = BTreeMap<String, String>;
 
 /// Partial replies can establish presence, never absence.
+#[derive(serde::Serialize)]
 pub struct FaultList {
     pub faults: Vec<Fault>,
     pub complete: bool,

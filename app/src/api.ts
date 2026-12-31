@@ -84,9 +84,8 @@ export type EcuView = {
 /** Values of one request's outputs by data name, or why there are none. */
 export type RequestValues = { values: Record<string, string | null>; problem: string | null };
 export type Fault = Record<string, string>;
-export type EcuReading = {
-  faults: Fault[];
-  complete: boolean;
+export type FaultList = { faults: Fault[]; complete: boolean };
+export type EcuReading = FaultList & {
   history_key: string | null;
   confirmation: string | null;
 };
@@ -415,7 +414,7 @@ export const api = {
     invoke<Record<string, RequestValues>>("read_screen", { screen }),
   pressButton: (screen: string, button: number, inputs: Record<string, string>) =>
     operations.run(() => invoke<Record<string, RequestValues>>("press_button", { screen, button, inputs })),
-  readFaults: () => invoke<Fault[]>("read_faults"),
+  readFaults: () => invoke<FaultList>("read_faults"),
   clearFaults: () => operations.run(() => invoke<void>("clear_faults")),
   /** Sends a request typed in hex to the open ECU; its reply, in hex. */
   sendCommand: (command: string) => operations.run(() => invoke<string>("send_command", { command })),

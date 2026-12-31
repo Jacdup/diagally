@@ -333,6 +333,7 @@ const en = {
     } as Record<string, string>,
   },
   ecuFaults: {
+    incomplete: "Incomplete fault list",
     scanFirst: "Scan the car in ECU faults to include individual ECUs.",
     noMatch: "No matching ECU definitions found. Choose a definition in ECU Edit.",
     confirmClear: (card: Card) =>

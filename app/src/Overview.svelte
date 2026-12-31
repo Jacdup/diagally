@@ -169,7 +169,8 @@
           {#if row.card.matched !== "exact"}<span class="tag warn">{labels.unidentified}</span>{/if}
           <span class="grow"></span>
           {#if row.time}<small>{row.time.toLocaleString()}</small>{/if}
-          <strong>{row.faults == null ? labels.unavailable : s.faults.count(row.faults)}</strong>
+          <strong>{row.complete === false ? s.ecuFaults.incomplete
+            : row.faults == null ? labels.unavailable : s.faults.count(row.faults)}</strong>
         </li>
       {/each}
     </ul>

@@ -35,7 +35,7 @@ Leave **CAN speed** and **Connection settings → Adapter preset** on **Automati
 2. Open **Readiness**. **Not ready** means a self-test is incomplete. Results stay available across screens. Choose **Read again** to refresh.
 3. Choose **Save report** on Overview or **Export** in Diagnostics for a fresh report, then **Save HTML** or **Print / Save as PDF**. Check for the vehicle identification number (VIN) before sharing.
 
-An incomplete check shows only the results that came back. An unavailable count means the app could not verify the number of faults. The adapter can report battery voltage. If it cannot, Overview shows the control unit voltage when available after a scan.
+An incomplete check shows only the results that came back. An unavailable count means the app could not verify the number of faults. If you see **Incomplete fault list**, choose **Read again**. Clearing that unit requires a complete list. The adapter can report battery voltage. If it cannot, Overview shows the control unit voltage when available after a scan.
 
 Each reading shows when it was collected. Refreshing readiness leaves the time of the standard fault scan unchanged. Selecting a different vehicle clears the previous units and results.
 

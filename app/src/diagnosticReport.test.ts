@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { collect, documentHtml, identifyForReport, reportUnits, reportVin, reportVins } from "./diagnosticReport.ts";
+import { FaultScans } from "./faults.ts";
 
 test("compares live VINs and retains each source when they disagree", () => {
   const gateway_vin = "ZZZTEST0000000003";
@@ -69,6 +70,21 @@ test("uses the monitors from the fault read and keeps failures separate from cle
   assert.equal(data.ecus[0].faults, undefined);
   assert.deepEqual(data.ecus[1].faults, []);
   assert.equal(data.ecus[2].card.matched, "unknown");
+});
+
+test("the live preview and report retain incomplete lists even when no record decoded", async () => {
+  const scans = new FaultScans();
+  const cards = [{ matched: "exact" }, { matched: "exact" }];
+  const data = await collect({
+    obdFaults: async () => ({ readiness: [] }),
+    readEcuFaults: card => scans.ecu(card, async () => ({
+      faults: card === cards[0] ? [{ DTC: "0001" }] : [], complete: false, confirmation: null,
+    })),
+  }, cards, () => {});
+  for (const result of [data, await scans.snapshot(cards)]) {
+    assert.deepEqual(result.ecus.map(row => row.complete), [false, false]);
+    assert.deepEqual(result.ecus.map(row => row.faults), [[{ DTC: "0001" }], []]);
+  }
 });
 
 test("tries readiness separately if the OBD fault read fails", async () => {

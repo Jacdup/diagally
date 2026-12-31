@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use diag::db::{Addressing, EcuFile, Fault, Obd, Protocol};
+use diag::db::{Addressing, EcuFile, FaultList, Obd, Protocol};
 use diag::identification::{READ_BUDGET, VehicleInformation};
 use diag::obd;
 use diag::session::{Error, Found, Session};
@@ -108,8 +108,8 @@ pub async fn clear_obd_faults(
 
 #[derive(Serialize)]
 pub struct EcuReading {
-    faults: Vec<Fault>,
-    complete: bool,
+    #[serde(flatten)]
+    list: FaultList,
     history_key: Option<String>,
     confirmation: Option<String>,
 }
@@ -134,6 +134,24 @@ pub struct FaultClears {
 }
 
 impl FaultClears {
+    fn preview(
+        &mut self,
+        list: FaultList,
+        target: Option<Target>,
+        history_key: Option<String>,
+    ) -> EcuReading {
+        // Clearing affects the entire unit, including records missing from a
+        // truncated reply. Keep the evidence but withhold the clear permit.
+        let confirmation = target
+            .filter(|_| list.complete && !list.faults.is_empty())
+            .map(|target| self.issue(target));
+        EcuReading {
+            list,
+            history_key,
+            confirmation,
+        }
+    }
+
     fn forget(&mut self, address: &str, bus: Protocol) {
         self.pending
             .retain(|p| p.target.found.address != address || p.target.found.bus != bus);
@@ -224,17 +242,7 @@ pub async fn read_ecu_faults(app: AppHandle, address: String, bus: Protocol) -> 
                 Ok((list, session.fault_history_key(&address, bus, &file)))
             })
         })?;
-        let confirmation = if list.faults.is_empty() {
-            None
-        } else {
-            target.map(|target| state.fault_clears.issue(target))
-        };
-        Ok(EcuReading {
-            faults: list.faults,
-            complete: list.complete,
-            history_key,
-            confirmation,
-        })
+        Ok(state.fault_clears.preview(list, target, history_key))
     })
     .await
 }
@@ -422,6 +430,34 @@ mod tests {
             route: Obd::default(),
             request: vec![0x14, 0xff, 0],
         }
+    }
+
+    #[test]
+    fn a_truncated_preview_shows_returned_codes_but_cannot_authorise_clearing() {
+        let file = EcuFile::from_json(
+            br#"{
+            "devices": [], "data": {"DTC": {}},
+            "requests": [{"name": "ReadDTC", "shiftbytescount": 1,
+                "receivebyte_dataitems": {"DTC": {"firstbyte": 3}}}]
+        }"#,
+        )
+        .unwrap();
+        let request = file.fault_read_request().unwrap();
+        let mut clears = FaultClears::default();
+        for (reply, complete, count) in [
+            (&[0x57, 2, 0x41][..], false, 1),
+            (&[0x57, 1], false, 0),
+            (&[0x57, 0], true, 0),
+            (&[0x57, 1, 0x41], true, 1),
+        ] {
+            let list = file.decode_fault_list(request, reply).unwrap();
+            let preview = clears.preview(list, Some(example(Match::Exact)), None);
+            let json = serde_json::to_value(&preview).unwrap();
+            assert_eq!(json["complete"], complete);
+            assert_eq!(json["faults"].as_array().unwrap().len(), count);
+            assert_eq!(preview.confirmation.is_some(), complete && count > 0);
+        }
+        assert_eq!(clears.pending.len(), 1);
     }
 
     #[test]
