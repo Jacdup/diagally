@@ -441,7 +441,7 @@ export const api = {
   inspectionCounters: () => invoke<InspectionCounters>("inspection_counters"),
   obdReadiness: () => invoke<Readiness[]>("obd_readiness"),
   obdFaults: () => invoke<ObdFaults>("obd_faults"),
-  /** Only a live, exact match with a fresh confirmation can be cleared. */
+  /** Clear only the unit from this connection's confirmed fault reading. */
   clearEcuFaults: ({ address, bus }: Card, confirmation: string) =>
     invoke<void>("clear_ecu_faults", { address, bus, confirmation }),
   readEcuFaults: ({ address, bus }: Card) => invoke<EcuReading>("read_ecu_faults", { address, bus }),

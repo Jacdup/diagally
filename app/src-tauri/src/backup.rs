@@ -131,7 +131,7 @@ mod tests {
                 }),
             },
             second_line: Some(true),
-            vehicle_fingerprint: "example".into(),
+            vehicle_fingerprint: Some("example".into()),
             settings: vec![Original {
                 record: Some(Record::Local(1)),
                 bytes: Some("005A".into()),

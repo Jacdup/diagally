@@ -774,7 +774,17 @@ mod tests {
             }
         }
 
-        let mut session = opened();
+        // Two definitions sharing a complete identity reproduce a Demo unit
+        // that displays live data but cannot pass a unique-match check.
+        let mut db = database();
+        db.ecus
+            .insert("Twin.json".into(), db.ecus["UCH.json"].clone());
+        let mut session = Session::new(Simulator::new(database()));
+        let found = session.scan(&db, Some("X84"), |_, _, _| {}).unwrap();
+        assert!(matches!(found[0].definition, Some((_, Match::Exact))));
+        session
+            .open_found(EcuFile::from_json(UCH.as_bytes()).unwrap(), &found[0])
+            .unwrap();
         let set_speed = |session: &mut Session<Simulator<Cursor<Vec<u8>>>>, value: &str| {
             session.run_on_adapter(|sim| {
                 sim.file.as_mut().unwrap().1.simulation.extend([

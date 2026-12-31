@@ -136,28 +136,6 @@ pub(crate) fn uds(
     }))
 }
 
-/// A VIN alone is shared by all controllers. Keep every calibration record
-/// in wire order so a partial or changed set cannot match a previous read.
-pub(crate) fn emissions_identity(
-    adapter: &mut impl Adapter,
-    deadline: Instant,
-) -> Result<Option<(String, Vec<u8>)>, elm::Error> {
-    let Some(vin) = obd_vin(adapter, deadline)? else {
-        return Ok(None);
-    };
-    let Some(ids) = read(adapter, &[0x09, 0x04], &[0x49, 0x04], deadline)? else {
-        return Ok(None);
-    };
-    let valid = {
-        let mut fields = records(Some(&ids), 16);
-        fields.next().and_then(ascii).is_some() && fields.all(|field| ascii(field).is_some())
-    };
-    if !valid {
-        return Ok(None);
-    }
-    Ok(Some((vin, ids)))
-}
-
 pub(crate) fn obd_vin(
     adapter: &mut impl Adapter,
     deadline: Instant,
@@ -186,7 +164,7 @@ fn records(data: Option<&[u8]>, width: usize) -> impl Iterator<Item = &[u8]> {
     .chunks_exact(width)
 }
 
-fn parse_vin(bytes: &[u8]) -> Option<String> {
+pub(crate) fn parse_vin(bytes: &[u8]) -> Option<String> {
     if bytes.len() != 17
         || bytes.iter().all(|&byte| byte == b'0')
         || !bytes.iter().all(

@@ -17,7 +17,7 @@ Pick the first open task whose prerequisites are available on `origin/main`. **E
 ## Decisions already made
 
 - **PyRen.** The maintainer has chosen to proceed with the existing implementation and assume continued use of the PyRen-derived code. No rewrite is scheduled. The project review found no PyRen licence statement. Record this as a maintainer assumption, with redistribution permission still unverified. See [credits](build.md#credits-and-licensing).
-- **Write Mode.** The two requested changes are recent exact ECU verification and the ability to save the original configuration. The existing Write Mode requirement and programming restrictions still apply.
+- **Write Mode.** The owner revised task 2 on 2026-12-31. A successful ordinary read from the control unit on the current connection enables changes in Write Mode. Do not send additional identity requests. Keep confirmations, programming restrictions and the optional backup.
 - **Hardware.** The owner confirmed Bluetooth adapter testing and testing on a Suzuki Swift, Suzuki Baleno, Kia Picanto and Mercedes-Benz. The [hardware record](hardware-validation.md#tested-so-far) includes the Duster results. Treat each vehicle and adapter as a separate observation until the pairings and outcomes are known.
 
 ## Before the public beta
@@ -30,15 +30,13 @@ Pick the first open task whose prerequisites are available on `origin/main`. **E
 
   Check DDT4All, the PyRen references, OBD descriptions, addressing data, translations and bundled assets. Match the README, build notes, source licence and package notices to the findings. Record unresolved terms accurately. Verify that the release files include the notices and identify the corresponding source revision. Keep user-supplied ECU databases out of the packages.
 
-### 2. Verify the target ECU · `release/verify-ecu`
+### 2. Require a successful read · `release/verify-ecu`
 
-- [x] Require a recent exact live match before changing an ECU or clearing its faults.
+- [x] Require a successful ordinary read from the same control unit on this connection before making changes.
 
-  Completed · 2026-12-30 · Codex · Formatting, Clippy, workspace tests, Svelte check, 79 UI tests and production build passed. See `a_changed_car_or_ecu_blocks_writes_even_within_the_window` and `verifies_every_confirmed_responder_before_sending_the_first_clear`. Synthetic tests only. Units without verifiable identity remain read-only.
+  Completed · 2026-12-30 · Codex · Revised 2026-12-31 in `release/config-backup` per owner decision. Formatting, Clippy, 426 Rust tests, Svelte check, 85 UI tests and production build passed. See `an_ordinary_read_allows_changes_even_with_ambiguous_or_partial_identities` and `clears_only_confirmed_responders_without_identity_probes`.
 
-  Enforce this in the Rust session or command layer for every route that can perform the action, including Diagnostics, ECU Edit, plugins and macros. Use the existing five-minute confirmation window as the proposed limit, measured from the last live identity verification. Bind verification to the live connection, vehicle, ECU and bus. A saved scan, manual selection or closest match alone cannot authorise a change.
-
-  Test exact, stale, mismatched and reconnected targets. Prove that rejected cases send no modifying request. For standard OBD clearing, require fresh verification of each exact target in the confirmed set. Block clearing if identity cannot be established. Keep ordinary reads available. Start with [ECU confirmations](../app/src-tauri/src/diagnostics.rs) and [OBD confirmations](../crates/diag/src/session/connection.rs).
+  Apply this rule in Diagnostics, ECU Edit, plugins and macros, including Demo. Discovery, saved data and session setup alone do not qualify. Do not require a unique database match, a VIN or an extra identity check. Discard readings when the vehicle, adapter or bus line changes. Preserve the [ECU](../app/src-tauri/src/diagnostics.rs) and [OBD](../crates/diag/src/session/connection.rs) fault clear confirmations, including their five-minute expiry and exact target lists.
 
 ### 3. Save original configuration · `release/config-backup`
 
@@ -46,9 +44,9 @@ Pick the first open task whose prerequisites are available on `origin/main`. **E
 
   Completed · 2026-12-30 · Codex · Formatting, Clippy, workspace tests, Svelte check, 85 UI tests and production build passed. See `backup_uses_the_simulated_ecu_even_when_the_display_is_stale` and [backup failure tests](../crates/diag/src/session/tests/backups.rs). Synthetic tests only. No automatic restore.
 
-  Build on task 2. Read the original values from the verified ECU before sending a change. Save the ECU identity, time, relevant setting names and original values in a file the user can inspect. Identify any settings that could not be read. If the user requests a backup and cancels it or saving fails, stop before writing and offer a retry.
+  Build on task 2. Read the original values from the selected ECU before sending a change. Save the ECU identity, time, relevant setting names and original values in a file the user can inspect. Identify any settings that could not be read. If the user requests a backup and cancels it or saving fails, stop before writing and offer a retry.
 
-  Verify the saved values against a simulated ECU, including a case where the displayed value is stale. Test cancellation, read failure, save failure and a change of ECU while saving. Automatic restoration is outside this task.
+  Verify the saved values against a simulated ECU, including a case where the displayed value is stale. Test cancellation, read failure, save failure and a change of connection. The owner removed background identity checks during saving on 2026-12-31. Automatic restoration is outside this task.
 
 ### 4. Vehicle overview at startup · `release/vehicle-overview`
 

@@ -646,7 +646,7 @@ async fn open_database(app: AppHandle, database: String) -> Result<Vehicles> {
         let mut settings = load_settings(app);
         settings.database = database;
         save_settings(app, &settings);
-        session(state)?.discovered_mut().clear();
+        session(state)?.forget_vehicle();
         invalidate_vehicle(state, app, InventoryChange::VehicleChanged);
         let opened = Vehicles {
             vehicles: vehicles(&db),
@@ -716,10 +716,7 @@ async fn scan(app: AppHandle, vehicle: String, request: u32) -> Result<Vec<Card>
             let _ = app.emit("scan-progress", progress);
         });
         match scanned {
-            Ok(scanned) => {
-                state.fault_clears.live_scan = true;
-                Ok(scanned.iter().map(|ecu| card(db, ecu)).collect())
-            }
+            Ok(scanned) => Ok(scanned.iter().map(|ecu| card(db, ecu)).collect()),
             Err(e) => Err(recover(state, app, e)),
         }
     })
@@ -814,7 +811,9 @@ async fn load_car(app: AppHandle, name: String) -> Result<Loaded> {
             .ok_or("That car is no longer saved")?;
         let db = state.db.as_ref().ok_or(NO_DATABASE)?;
         let cards = car.ecus.iter().map(|ecu| card(db, ecu)).collect();
-        *session(state)?.discovered_mut() = car.ecus;
+        let session = session(state)?;
+        session.forget_vehicle();
+        *session.discovered_mut() = car.ecus;
         state.fault_clears = Default::default();
         // A closest-match search goes by the car's vehicle, as after its scan.
         let mut settings = load_settings(app);
@@ -1445,6 +1444,7 @@ mod recovery_tests {
             let found = session.scan(&db, Some("X84"), |_, _, _| {}).unwrap();
             let file=EcuFile::from_json(br#"{"ecuname":"Doors","obd":{"protocol":"CAN","funcaddr":"26","send_id":"745","recv_id":"765"},"devices":[],"requests":[],"data":{}}"#).unwrap();
             session.open_found(file, &found[0]).unwrap();
+            session.send_command(&[0x22, 0xf1, 0x94]).unwrap();
             assert!(matches!(
                 session.send_command(&[0x2e, 1, 0, 7]),
                 Err(Error::Adapter(elm::Error::BackupStopped))

@@ -1,7 +1,6 @@
 //! A backup is scoped to the proposed change. No screen values or proposed
 //! inputs are a source of original values.
 use super::*;
-use sha2::{Digest, Sha256};
 use std::time::SystemTime;
 
 pub enum Choice {
@@ -18,7 +17,7 @@ pub enum Failure {
 }
 
 /// Called synchronously while the session owns the adapter. A retry repeats
-/// only the verification, reads and file save, never any modifying request.
+/// only the original reads and file save, never any modifying request.
 pub trait Prompt: Send + Sync {
     fn choose(&self) -> Choice;
     fn save(&self, backup: &Backup) -> Result<(), Failure>;
@@ -30,7 +29,7 @@ pub struct Backup {
     pub unit: String,
     pub target: Found,
     pub second_line: Option<bool>,
-    pub vehicle_fingerprint: String,
+    pub vehicle_fingerprint: Option<String>,
     pub time: SystemTime,
     pub settings: Vec<Original>,
 }
@@ -92,16 +91,11 @@ impl<A: Adapter> Session<A> {
             return Ok(());
         }
         self.reconnect()?;
-        let found = self
-            .open_ecu()?
-            .found
-            .clone()
-            .ok_or(elm::Error::UnverifiedTarget)?;
+        let found = self.open_ecu()?.target.clone();
         self.offer_backup(&found, &writes, Source::Editor)?;
         Ok(())
     }
 
-    /// The caller still verifies every change immediately before sending.
     pub(super) fn offer_backup(
         &mut self,
         found: &Found,
@@ -111,14 +105,13 @@ impl<A: Adapter> Session<A> {
         let Some(prompt) = self.backup.clone() else {
             return Ok(());
         };
-        self.verify_change(found, writes[0])?;
+        let unit = self.connection.require_read(found)?;
         match prompt.choose() {
             Choice::Skip => return Ok(()),
             Choice::Cancel => return Err(elm::Error::BackupStopped),
             Choice::Save => {}
         }
         loop {
-            let vin = self.verify_change(found, writes[0])?;
             let file = match source {
                 Source::Editor => self.ecu.as_ref().map(|ecu| &ecu.file),
                 Source::Utility(file) => file,
@@ -128,7 +121,7 @@ impl<A: Adapter> Session<A> {
                 unit: file.map(|file| file.name.clone()).unwrap_or_default(),
                 target: found.clone(),
                 second_line: self.can_line(),
-                vehicle_fingerprint: hex::lower(&Sha256::digest(vin.as_bytes())),
+                vehicle_fingerprint: unit.fingerprint.clone(),
                 settings: writes
                     .iter()
                     .map(|write| original(&mut self.adapter, file, write))

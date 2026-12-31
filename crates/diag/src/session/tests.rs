@@ -12,7 +12,6 @@ use crate::elm::log::tests::Captured;
 /// written "<session>:<request>" gets its reply only in that session.
 #[derive(Default)]
 struct Fake {
-    replaced: std::sync::Arc<AtomicBool>,
     fail_setup: bool,
     stale: Option<Vec<u8>>,
     replies: BTreeMap<(String, String), String>,
@@ -77,9 +76,6 @@ impl Adapter for Fake {
     fn request(&mut self, payload: &[u8]) -> Result<Vec<u8>, elm::Error> {
         let request = hex::upper(payload);
         self.log.push(request.clone());
-        if request == "22F18A" && self.replaced.load(Ordering::Relaxed) {
-            return Ok(b"\x62\xf1\x8aOTHER".to_vec());
-        }
         if let Some(stale) = self.stale.take() {
             return Ok(stale);
         }
@@ -295,7 +291,6 @@ fn scans_a_vehicle_like_ddt4all() {
         "10C0",
         "2180",
         "1081",
-        "22F190",
         // UCH identifies over UDS, then goes back to its default session.
         "can 745 765 None",
         "1003",
@@ -704,7 +699,7 @@ fn opened() -> Session<Fake> {
 }
 
 #[test]
-fn prefix_missing_and_ambiguous_identities_allow_reads_only() {
+fn an_ordinary_read_allows_changes_even_with_ambiguous_or_partial_identities() {
     for version in ["10", "", "1000"] {
         let mut db = database();
         db.ecus.get_mut("UCH.json").unwrap().autoidents[0].version = version.into();
@@ -718,14 +713,16 @@ fn prefix_missing_and_ambiguous_identities_allow_reads_only() {
         let found = session.scan(&db, Some("X84"), |_, _, _| {}).unwrap();
         assert!(matches!(found[1].definition, Some((_, Match::Exact))));
         session.open_found(file, &found[1]).unwrap();
-        assert!(session.send_command(&[0x21, 1]).is_ok());
         assert!(session.send_command(&[0x2e, 1, 0, 130]).is_err());
-        assert!(!session.adapter.log.iter().any(|s| s.starts_with("2E")));
+        session.send_command(&[0x21, 1]).unwrap();
+        session.adapter.log.clear();
+        session.send_command(&[0x2e, 1, 0, 130]).unwrap();
+        assert_eq!(session.adapter.log, ["2E010082"]);
     }
 }
 
 #[test]
-fn a_saved_match_or_manual_open_cannot_authorize_changes() {
+fn a_saved_match_or_manual_open_still_needs_a_read() {
     let mut session = opened();
     session.expert = true;
     let file = session.ecu().unwrap().clone();
@@ -736,17 +733,12 @@ fn a_saved_match_or_manual_open_cannot_authorize_changes() {
     session.open_found(file, &saved[1]).unwrap();
     assert!(session.clear_faults().is_err());
     assert!(session.send_command(&[0x21, 1]).is_ok());
-    assert!(
-        !session
-            .adapter
-            .log
-            .iter()
-            .any(|s| s == "2E010082" || s.starts_with("14"))
-    );
+    session.send_command(&[0x2e, 1, 0, 130]).unwrap();
+    assert!(!session.adapter.log.iter().any(|s| s.starts_with("14")));
 }
 
 #[test]
-fn a_different_route_or_non_exact_definition_cannot_use_a_live_match() {
+fn a_different_route_cannot_reuse_a_read() {
     let mut session = opened();
     session.expert = true;
     let file = session.ecu().unwrap().clone();
@@ -764,67 +756,66 @@ fn a_different_route_or_non_exact_definition_cannot_use_a_live_match() {
         session.open_found(file.clone(), &other).unwrap();
         assert!(session.send_command(&[0x2e, 1, 0, 130]).is_err());
     }
+    session.send_command(&[0x21, 1]).unwrap();
     let mut other = exact.clone();
     other.can_route.as_mut().unwrap().rx = "766".into();
     session.open_found(file.clone(), &other).unwrap();
     assert!(session.send_command(&[0x2e, 1, 0, 130]).is_err());
-    let mut wrong_file = file;
-    wrong_file.obd.address = "04".into();
-    session.open_found(wrong_file, &exact).unwrap();
-    assert!(session.send_command(&[0x2e, 1, 0, 130]).is_err());
-    assert!(!session.adapter.log.iter().any(|s| s.starts_with("2E")));
+    session.replace_adapter(vehicle()).unwrap();
+    session.open_found(file, &exact).unwrap();
+    assert!(matches!(
+        session.send_command(&[0x2e, 1, 0, 130]),
+        Err(Error::Adapter(elm::Error::UnverifiedTarget))
+    ));
 }
 
 #[test]
-fn reads_and_reopening_do_not_extend_the_five_minute_window() {
+fn failed_empty_and_session_replies_do_not_enable_changes() {
     let mut session = opened();
     session.expert = true;
-    let found = session.discovered()[1].clone();
-    session.connection.verified[0].checked -= Duration::from_secs(300);
-    session
-        .open_found(session.ecu().unwrap().clone(), &found)
-        .unwrap();
-    assert!(session.read_faults().is_ok());
-    assert!(session.clear_faults().is_err());
-    assert!(session.send_command(&[0x2e, 1, 0, 130]).is_err());
+    session.tester_present().unwrap();
+    session.send_command(&[0x10, 0xc0]).unwrap();
+    assert!(session.send_command(&[0x21, 3]).is_err());
+    for reply in ["6101", "6102FF", "7F2131"] {
+        session
+            .adapter
+            .replies
+            .insert(("745".into(), "2101".into()), reply.into());
+        let _ = session.send_command(&[0x21, 1]);
+        assert!(matches!(
+            session.send_command(&[0x31, 1, 0xff, 0]),
+            Err(Error::Adapter(elm::Error::UnverifiedTarget))
+        ));
+    }
     assert!(
         !session
             .adapter
             .log
             .iter()
-            .any(|s| s.starts_with("14") || s.starts_with("2E"))
+            .any(|line| line.starts_with("31"))
     );
 }
 
 #[test]
-fn utilities_need_the_exact_definition_and_route_and_cannot_bypass_obd_confirmation() {
+fn utilities_require_a_read_on_the_selected_route_and_cannot_bypass_obd_confirmation() {
     let mut session = opened();
     session.expert = true;
     let file = EcuFile::from_json(UCH.as_bytes()).unwrap();
-    for (source, rx) in [
-        (UtilitySource::Plugin("Other.json", &file), "765"),
-        (UtilitySource::Macro(&mut |_| None), "766"),
+    for source in [
+        UtilitySource::Plugin("Other.json", &file),
+        UtilitySource::Macro(&mut |_| None),
     ] {
         session.run_utility(source, |adapter| {
-            adapter.connect_can("26", "745", rx, None).unwrap();
-            assert!(adapter.request(&[0x21, 1]).is_ok());
+            adapter.connect_can("26", "745", "766", None).unwrap();
             assert!(adapter.request(&[0x2e, 1, 0, 130]).is_err());
+            adapter.connect_can("26", "745", "765", None).unwrap();
+            adapter.request(&[0x21, 1]).unwrap();
+            assert!(adapter.request(&[4]).is_err());
             assert!(adapter.start_session(&[0x14, 0xff]).is_err());
+            adapter.request(&[0x2e, 1, 0, 130]).unwrap();
         });
     }
-    session.run_utility(UtilitySource::Plugin("UCH.json", &file), |adapter| {
-        adapter.connect_can("26", "745", "765", None).unwrap();
-        assert!(adapter.request(&[4]).is_err());
-        assert!(adapter.request(&[0x2e, 1, 0, 130]).is_ok());
-    });
     assert!(session.send_command(&[4]).is_err());
-    assert!(
-        !session
-            .adapter
-            .log
-            .iter()
-            .any(|s| s.starts_with("14") || s == "04")
-    );
     assert_eq!(
         session
             .adapter
@@ -832,27 +823,15 @@ fn utilities_need_the_exact_definition_and_route_and_cannot_bypass_obd_confirmat
             .iter()
             .filter(|s| s.starts_with("2E"))
             .count(),
-        1
+        2
     );
-}
-
-#[test]
-fn a_changed_car_or_ecu_blocks_writes_even_within_the_window() {
-    for (request, replacement) in [
-        ("22F190", format!("62F190{}", ascii("ZZZTEST0000000002"))),
-        ("22F18A", "62F18A414243".into()),
-        ("22F194", "7F2231".into()),
-    ] {
-        let mut session = opened();
-        session.expert = true;
-        session
+    assert!(
+        !session
             .adapter
-            .replies
-            .insert(("745".into(), request.into()), replacement);
-        assert!(session.send_command(&[0x2e, 1, 0, 130]).is_err());
-        assert!(session.send_command(&[0x21, 1]).is_ok());
-        assert!(!session.adapter.log.iter().any(|s| s.starts_with("2E")));
-    }
+            .log
+            .iter()
+            .any(|s| s == "04" || s.starts_with("14") || s.starts_with("22F1"))
+    );
 }
 
 fn screen() -> Screen {
@@ -901,10 +880,7 @@ fn screen_switch_discards_a_stale_echo_and_only_retries_reads() {
         session.screen_request(&[0x2e, 1, 0, 0x82]),
         Err(Error::Adapter(elm::Error::Mismatch))
     ));
-    assert_eq!(
-        session.adapter.log[4..],
-        ["22F190", "22F1A0", "22F18A", "22F194", "22F195", "2E010082"]
-    );
+    assert_eq!(session.adapter.log[4..], ["2E010082"]);
     let sent = session.adapter.log.len();
     session
         .adapter
@@ -926,7 +902,7 @@ fn reads_a_screen() {
     assert_eq!(value("ReadOdometer", "Odometer"), None);
     let problem = |request: &str| read[request].problem.clone().unwrap();
     assert!(problem("ReadOdometer").contains("refused"));
-    assert!(problem("RoutineReset").contains("Write Mode"));
+    assert!(!read.contains_key("RoutineReset"));
     assert_eq!(problem("NoSuchRequest"), "not in the ECU file");
     assert!(!read.contains_key("ReadCounter"), "sent only on demand");
     // The presend once, then each display request once, in the session already open.
@@ -934,8 +910,60 @@ fn reads_a_screen() {
 }
 
 #[test]
+fn a_screen_read_enables_explicit_actions_but_polling_cannot_run_them() {
+    let mut session = opened();
+    session.expert = true;
+    let routine = [0x31, 1, 0xff, 0];
+    assert!(matches!(
+        session.send_command(&routine),
+        Err(Error::Adapter(elm::Error::UnverifiedTarget))
+    ));
+    session
+        .adapter
+        .replies
+        .insert(("745".into(), "3101FF00".into()), "7101FF00".into());
+    session.adapter.log.clear();
+    session.read_screen(&screen()).unwrap();
+    assert_eq!(session.adapter.log, ["2103", "2101"]);
+    session.send_command(&routine).unwrap();
+    assert_eq!(session.adapter.log, ["2103", "2101", "3101FF00"]);
+}
+
+#[test]
+fn an_undecodable_screen_read_does_not_enable_changes() {
+    let mut session = opened();
+    session.expert = true;
+    let mut screen = screen();
+    screen.displays.retain(|d| d.request == "ReadSpeed");
+    session
+        .ecu
+        .as_mut()
+        .unwrap()
+        .file
+        .requests
+        .iter_mut()
+        .find(|r| r.name == "ReadSpeed")
+        .unwrap()
+        .min_bytes = 9;
+    let read = session.read_screen(&screen).unwrap();
+    assert!(read["ReadSpeed"].values.values().all(Option::is_none));
+    assert!(matches!(
+        session.send_command(&[0x2e, 1, 0, 130]),
+        Err(Error::Adapter(elm::Error::UnverifiedTarget))
+    ));
+    assert!(
+        !session
+            .adapter
+            .log
+            .iter()
+            .any(|line| line.starts_with("2E"))
+    );
+}
+
+#[test]
 fn writes_need_expert_mode() {
     let mut session = opened();
+    session.read_screen(&screen()).unwrap();
     let button = &screen().buttons[0];
     let inputs = BTreeMap::from([("Limit".to_owned(), "130".to_owned())]);
     assert!(matches!(
@@ -951,6 +979,7 @@ fn writes_need_expert_mode() {
 #[test]
 fn logs_what_buttons_write() {
     let mut session = opened();
+    session.read_screen(&screen()).unwrap();
     let out = Captured::default();
     session.log_screens_to(ScreenLog::new(out.clone()));
     let layout = Layout::from_json(
@@ -1087,6 +1116,7 @@ fn definitions_cannot_disguise_programming_as_a_session_or_read() {
 #[test]
 fn clearing_faults_reports_a_refusal() {
     let mut session = opened();
+    session.read_faults().unwrap();
     let sent = session.adapter.log.len();
     assert!(matches!(session.clear_faults(), Err(Error::Blocked(0x14))));
     assert_eq!(session.adapter.log.len(), sent);
@@ -1111,10 +1141,11 @@ fn replacement_requires_an_explicit_reopen_before_any_command() {
 fn permits_only_short_iso8_reads_without_expert_mode() {
     let mut session = opened();
     assert!(session.send_command(&[0x33, 0x50]).is_err());
-    session.ecu.as_mut().unwrap().file.obd.protocol = Protocol::Iso8;
+    let mut file = session.ecu().unwrap().clone();
+    file.obd.protocol = Protocol::Iso8;
     session.adapter = Fake::default().answers("7A", &[("3350", "735001")]);
-    session.ecu.as_mut().unwrap().file.obd.address = "7A".into();
-    session.forget_target();
+    file.obd.address = "7A".into();
+    session.open(file).unwrap();
     assert_eq!(
         session.send_command(&[0x33, 0x50]).unwrap(),
         [0x73, 0x50, 1]

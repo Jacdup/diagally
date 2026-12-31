@@ -6,7 +6,6 @@ use std::sync::{Arc, Mutex};
 struct Dialog {
     saved: Mutex<Vec<Backup>>,
     failure: Option<Failure>,
-    swap: Option<Arc<AtomicBool>>,
     retry: AtomicBool,
     skip: bool,
     cancel: bool,
@@ -26,9 +25,6 @@ impl Prompt for Dialog {
     fn save(&self, backup: &Backup) -> Result<(), Failure> {
         let mut saved = self.saved.lock().unwrap();
         saved.push(backup.clone());
-        if let Some(swap) = &self.swap {
-            swap.store(true, Ordering::Relaxed);
-        }
         if saved.len() == 1
             && let Some(e) = self.failure
         {
@@ -44,6 +40,8 @@ impl Prompt for Dialog {
 
 fn configured(reply: &str) -> Session<Fake> {
     let mut session = opened();
+    session.send_command(&[0x21, 1]).unwrap();
+    session.adapter.log.clear();
     session.expert = true;
     session.adapter = session.adapter.answers("745", &[("220100", reply)]);
     let file = &mut session.ecu.as_mut().unwrap().file;
@@ -105,7 +103,8 @@ fn backup_reads_fresh_settings_before_a_button_changes_anything() {
     let backup = &saved[0];
     assert!(backup.time >= before);
     assert_eq!(backup.target.ident.supplier_code.trim(), "CONTI");
-    assert_eq!(backup.vehicle_fingerprint.len(), 64);
+    assert!(backup.vehicle_fingerprint.is_none());
+    assert!(!session.adapter.log.iter().any(|s| s.starts_with("22F1")));
     assert_eq!(backup.second_line, Some(false));
     assert_eq!(backup.settings[0].values["Limit"].as_deref(), Some("90"));
     assert_eq!(backup.settings[0].bytes.as_deref(), Some("005A"));
@@ -201,45 +200,51 @@ fn backup_cancel_or_failed_save_never_falls_through_and_retry_reads_again() {
 }
 
 #[test]
-fn backup_rechecks_the_ecu_after_saving_even_for_utilities() {
-    for utility in [false, true] {
-        let mut session = configured("620100005A");
-        let dialog = Arc::new(Dialog {
-            swap: Some(session.adapter.replaced.clone()),
-            ..Dialog::default()
-        });
-        session.backup = Some(dialog.clone());
-        if utility {
-            let mut file = session.ecu.take().unwrap().file;
-            file.name = "Macro target".into();
-            session.run_utility(
-                UtilitySource::Macro(&mut |href| {
-                    assert_eq!(href, "UCH.json");
-                    Some(file.clone())
-                }),
-                |adapter| {
-                    adapter.connect_can("26", "745", "765", None).unwrap();
-                    assert!(matches!(
-                        adapter.request(WRITE),
-                        Err(elm::Error::UnverifiedTarget)
-                    ));
-                },
-            );
-            let saved = dialog.saved.lock().unwrap();
-            assert_eq!(saved[0].unit, "Macro target");
-            assert_eq!(saved[0].settings[0].values["Limit"].as_deref(), Some("90"));
-        } else {
-            assert!(matches!(
-                session.send_command(WRITE),
-                Err(Error::Adapter(elm::Error::UnverifiedTarget))
-            ));
-        }
-        assert_eq!(writes(&session), 0);
-    }
+fn macro_backups_use_the_selected_unit_without_identity_probes() {
+    let mut session = configured("620100005A");
+    let dialog = Arc::new(Dialog::default());
+    session.backup = Some(dialog.clone());
+    let mut file = session.ecu.take().unwrap().file;
+    file.name = "Macro target".into();
+    session.run_utility(
+        UtilitySource::Macro(&mut |href| {
+            assert_eq!(href, "UCH.json");
+            Some(file.clone())
+        }),
+        |adapter| {
+            adapter.connect_can("26", "745", "765", None).unwrap();
+            adapter.request(WRITE).unwrap();
+        },
+    );
+    let saved = dialog.saved.lock().unwrap();
+    assert_eq!(saved[0].unit, "Macro target");
+    assert_eq!(saved[0].settings[0].values["Limit"].as_deref(), Some("90"));
+    assert_eq!(
+        session.adapter.log,
+        ["can 745 765 None", "220100", "2E010082"]
+    );
 }
 
 #[test]
-fn explicitly_skipping_backup_still_requires_write_mode_and_verification() {
+fn a_previously_read_vin_can_label_a_backup_without_requesting_it_again() {
+    let mut session = configured("620100005A");
+    let dialog = Arc::new(Dialog::default());
+    session.backup = Some(dialog.clone());
+    session.send_command(&[0x22, 0xf1, 0x90]).unwrap();
+    session.send_command(WRITE).unwrap();
+    assert_eq!(session.adapter.log, ["22F190", "220100", "2E010082"]);
+    assert_eq!(
+        dialog.saved.lock().unwrap()[0]
+            .vehicle_fingerprint
+            .as_ref()
+            .unwrap()
+            .len(),
+        64
+    );
+}
+
+#[test]
+fn skipping_backup_sends_only_the_requested_change_in_write_mode() {
     let mut session = configured("7F2231");
     session.backup = Some(Arc::new(Dialog {
         skip: true,
@@ -249,8 +254,5 @@ fn explicitly_skipping_backup_still_requires_write_mode_and_verification() {
     assert!(session.send_command(WRITE).is_err());
     session.expert = true;
     session.send_command(WRITE).unwrap();
-    session.adapter.replaced.store(true, Ordering::Relaxed);
-    assert!(session.send_command(WRITE).is_err());
-    assert_eq!(writes(&session), 1);
-    assert!(!session.adapter.log.iter().any(|s| s == "220100"));
+    assert_eq!(session.adapter.log, ["2E010082"]);
 }
