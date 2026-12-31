@@ -78,6 +78,8 @@ Pick the first open task whose prerequisites are available on `origin/main`. **E
 
 - [ ] Publish a compatibility table backed by individual test results.
 
+  Blocked · 2026-12-31 · Codex · [Partial compatibility table](hardware-validation.md#tested-so-far). Only Bluetooth serial ports were present. No Duster and Renolink USB pair was available for a live retest. The scripted filter failure test passed. Follow the [Duster retest](hardware-validation.md#duster-retest) and record recovery, timed scans, refreshes, missed replies and a same-equipment comparison with a compatible reference tool.
+
   Follow the [hardware checklist](hardware-validation.md). Record vehicle model and year when known, adapter and transport, app version, operating system, checks run, results and limitations. Start with the owner-confirmed tests above. Retest the Duster's missed ABS reply with the Renolink cable and check recovery after a disconnect.
 
   Compare ECU discovery, faults and selected live values against a reference tool on the same equipment. Record scan duration, refresh timing and missed replies. Label unverified combinations explicitly. Update the README to agree with the table. Record partial results if hardware is unavailable.
