@@ -8,28 +8,37 @@
   import { report, say } from "./notice.svelte";
   import { meanings, type CodeInfo } from "./obdCodes";
   import { operations, operating } from "./operations";
+  import { faultCoverage } from "./overview";
+  import ScanProgress from "./ScanProgress.svelte";
   import { s } from "./strings";
   import "./report.css";
   import css from "./report.css?inline";
 
-  let { cards, inventory, inspection, onclose }: {
+  let { cards, inventory, demo, inspection, onclose }: {
+    demo: boolean;
     cards: Card[]; inventory: number; inspection?: System; onclose: () => void;
   } = $props();
   const scans = getContext<FaultScans>(FaultScans);
   const labels = $derived(s.diagnosticReport);
-  const heading = $derived(inspection?.name ?? labels.title);
+  const heading = $derived((demo ? s.connect.modes.demo + " · " : "") + (inspection?.name ?? labels.title));
+  const controller = new AbortController();
+  const { signal } = controller;
+  let cancelled = $state(false);
   const history = $derived(s.inspection);
   let counters = $state.raw<InspectionCounters>();
   const stamp = new Date().toLocaleString();
   const kinds = ["stored", "pending", "permanent"] as const;
   let article = $state<HTMLElement>();
-  let status = $state(s.obd.reading);
+  let status = $state(s.faults.reading);
   let data = $state.raw<Diagnostics>();
   const noIdentification: VehicleInformation = { obd: [], uds: [], gateway_vin: null };
   let identification = $state.raw<VehicleInformation>(noIdentification);
   const vin = $derived(reportVin(identification, data?.ecus));
   let sourceInventory = $state<number>();
   const stale = $derived(sourceInventory !== undefined && sourceInventory !== inventory);
+  $effect(() => {
+    if (stale) controller.abort();
+  });
   let info = $state.raw<Record<string, CodeInfo>>({});
 
   onMount(() => {
@@ -38,6 +47,7 @@
       const system = inspection;
       const participants = system && cards.some((card) => card.matched !== "unknown")
         ? await api.systemEcus(system).catch(() => []) : [];
+      if (stale) return;
       const participant = (card: Card) => participants.find((unit) =>
         unit.address === card.address && unit.bus === card.bus);
       const units = system ? cards.map((card, index) => ({
@@ -52,11 +62,12 @@
           if (!ecu || stale) throw new Error(labels.unavailable);
           return api.readSystemEcu(system, ecu, null);
         },
-      }, units, (card) => status = s.diagnostics.reading(card.name));
+      }, units, (card) => status = s.diagnostics.reading(card.name), signal);
       if (stale) return;
       if (system) {
         status = history.trip;
         counters = await api.inspectionCounters().catch(() => undefined);
+        signal.throwIfAborted();
         if (stale) return;
       }
       status = labels.readingIdentification;
@@ -68,8 +79,12 @@
           // Fault codes remain useful without descriptions.
         }
       }
+      signal.throwIfAborted();
       data = result;
-    }).catch(() => { status = labels.unavailable; });
+    }).catch(() => {
+      status = signal.aborted ? s.vehicle.cancelled : labels.unavailable;
+    });
+    return () => controller.abort();
   });
 
   async function save() {
@@ -100,13 +115,14 @@
 
 {#if stale}
   <p role="status">{labels.connectionChanged}</p>
+{:else if !data && $operating}
+  <ScanProgress label={status} stopping={cancelled} cancel={() => { cancelled = true; controller.abort(); }} />
 {:else if !data}
   <p role="status">{status}</p>
 {:else}
   {@const obd = data.obd}
   {@const units = reportUnits(identification, data, labels.unnamedUnit)}
-  {@const faultChecks = obd?.services.filter((row) => [3, 7, 10, 0x18, 0x19].includes(row.service)) ?? []}
-  {@const available = faultChecks.some((row) => row.status === "Available")}
+  {@const coverage = faultCoverage(obd)}
   <article class="diagnostic-report" bind:this={article}>
     <h1>{heading}</h1>
     {@render fields([
@@ -177,9 +193,9 @@
           </tbody>
         </table>
       {:else}
-        <p>{available ? labels.noCodes : labels.unavailable}</p>
+        <p>{coverage.standard === 0 ? labels.noCodes : labels.unavailable}</p>
       {/if}
-      {#if available && faultChecks.some((row) => row.status === "Failed" || row.status === "Malformed")}
+      {#if coverage.available && coverage.incomplete}
         <p>{labels.incompleteFaultRead}</p>
       {/if}
     {:else}

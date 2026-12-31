@@ -88,7 +88,9 @@ Pick the first open task whose prerequisites are available on `origin/main`. **E
 
 ### 8. Interface polish · `release/ui-polish`
 
-- [ ] Make the main workflows usable on narrow and desktop windows in both themes.
+- [x] Make the main workflows usable on narrow and desktop windows in both themes.
+
+  Completed · 2026-12-31 · Codex · Formatting, Clippy, 432 Rust tests, Svelte check, 111 UI tests, three notice tests and production build passed. Headless Chrome covered connection errors, scanning, cancellation, faults, live readings, recording, HTML and print previews, keyboard controls and scaling at 360 × 520 and 1100 × 760 in both themes. Synthetic replies only. See the [guide and screenshots](user-guide.md), [contrast tests](../app/src/presentation.test.ts) and `cancelling_discovery_discards_partial_results_and_allows_a_fresh_scan`.
 
   Check the shared toolbar spacing, including existing `.grow` elements, and keep navigation and primary actions visible. Make scan progress, cancellation, connection errors and recovery steps clear. Explain when a database is required. Distinguish missing readings from valid zeroes and make Demo visible on simulated reports.
 

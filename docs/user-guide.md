@@ -14,6 +14,10 @@
 
 In **Settings**, choose a theme and metric or imperial units. Change the language in the top bar before connecting or in **Settings** while connected.
 
+In a narrow window the five screens move to the bottom. Scroll the page above them. Use **Tab** or **Shift+Tab** to move between controls, the arrow keys to change a selected option and **Enter** to activate a button.
+
+Standard fault checks, live gauges and recording work without a database. To scan individual control units, [choose your own ECU database](#check-individual-control-units), including in Demo.
+
 ## Connect a car
 
 Park the car, plug the adapter into the diagnostic socket and switch on the ignition. Close other apps using the adapter.
@@ -32,10 +36,14 @@ Leave **CAN speed** and **Connection settings → Adapter preset** on **Automati
 ## Read faults and save a report
 
 1. Choose **Scan** on **Overview**. Connecting alone leaves the scan idle. You can check standard faults without a database. Choose **Scan individual units** to open a database and find other units. Overview includes those units in subsequent checks.
-2. Open **Readiness**. **Not ready** means a self-test is incomplete. Results stay available across screens. Choose **Read again** to refresh.
+2. Choose **View faults** to expand a code or open **Readiness** to check self-tests. **Not ready** means a self-test is incomplete. Results stay available across screens. Choose **Read again** to refresh.
 3. Choose **Save report** on Overview or **Export** in Diagnostics for a fresh report, then **Save HTML** or **Print / Save as PDF**. Check for the vehicle identification number (VIN) before sharing.
 
-An incomplete check shows only the results that came back. An unavailable count means the app could not verify the number of faults. If you see **Incomplete fault list**, choose **Read again**. Clearing that unit requires a complete list. The adapter can report battery voltage. If it cannot, Overview shows the control unit voltage when available after a scan.
+**Cancel** lets the current read finish and stops the remaining checks. A cancelled Overview scan stays out of scan history. A cancelled report cannot be saved. Choose **Back** and start it again. Simulated reports show **Demo** in the heading, including in HTML and print.
+
+![A scan in progress in a narrow window, with Cancel above the results](images/scan.png)
+
+**0 faults** means the checks returned a complete, empty list. **Unavailable** means the count could not be verified. An incomplete check shows only the results that came back. If you see **Incomplete fault list**, choose **Read again**. Clearing that unit requires a complete list. The adapter can report battery voltage. If it cannot, Overview shows the control unit voltage when available after a scan.
 
 Each reading shows when it was collected. Refreshing readiness leaves the time of the standard fault scan unchanged. Selecting a different vehicle clears the previous units and results.
 
@@ -82,7 +90,8 @@ Diagally remembers confirmed choices and gauges automatically only with a consis
 ![Example gauges showing speed, engine speed, coolant temperature, fuel, intake air and battery voltage](images/dashboard.png)
 
 - **Dashboards** — Choose **Add value**, search for a reading and select it. Switch between **Instruments** and **Digital**.
-- **Logs** — Choose readings separately here. Select a value in **Now** for a live graph.
+- **Logs** — Choose readings separately here. Select a value in **Now** for a live graph. In a narrow window, scroll the table sideways or focus it and use the arrow keys.
+- A dash means a reading is unavailable. A zero is a measured value.
 - **Start Recording** continues across screens. Choose **Stop Recording** before disconnecting.
 - Expand a VIN or connection to see recorded days. Select a reading for its graph or **Export CSV** for all days for that car. Demo trips disappear when you close the app.
 
@@ -98,7 +107,7 @@ Without a reliable VIN, each connection stays separate. Distance uses the odomet
 A control unit (ECU) manages part of the car, such as the engine. You supply the file that describes your car’s units.
 
 1. Open **ECU Edit → Vehicle Config → Choose…**. Select your `ecu.zip`, a DDT2000 ZIP or `ecus/eculist.xml` in a DDT2000 folder.
-2. Choose a **Scan project** and select **Scan**. Open an identified unit for **Live**, **Faults** or **Info**.
+2. Choose a **Scan project** and select **Scan**. The counter shows how many addresses have been tried. Cancelling discards the unfinished list. If you cancel **Find closest matches**, completed matches stay available. Open an identified unit for **Live**, **Faults** or **Info**.
 3. In **Diagnostics**, open **ECU faults** to check matched units. For **System checks**, select a system and choose **Start check**. Scan units before exporting to include them in a report.
 
 ## Troubleshooting
@@ -106,6 +115,8 @@ A control unit (ECU) manages part of the car, such as the engine. You supply the
 | Problem | Try this |
 | --- | --- |
 | No port appears | Reconnect the cable or pair Bluetooth again. Choose **Look again**. Bluetooth must provide a serial port. |
+| Connection failed | Close other apps using the adapter. Check the port or network address and choose **Connect** again. |
+| Adapter reconnected | Check the result of the last action before repeating it. Scan again to refresh the readings. |
 | Connected but no readings | Check the ignition and adapter selection. Standard fault scans, gauges and trip recording need a CAN connection. |
 | Missing control unit | Check the vehicle and database, then **Scan again**. Some units may not respond. |
 | No dashboard values | If a manufacturer list appears, choose the make and select **Load gauges**. For compatible Suzuki cars, use **500 kbit/s** and choose **Suzuki** if prompted. Check the readings against the car’s instruments. |

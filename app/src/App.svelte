@@ -60,7 +60,8 @@
 
   const screen = $derived(screens.find((screen) => screen.id === active) ?? screens[0]);
   const connected = $derived(adapter !== "");
-  const connectionStatus = $derived(connected ? s.connectedTo(adapter) : s.disconnected);
+  const demo = $derived(adapter === "Simulator");
+  const connectionStatus = $derived(connected ? s.connectedTo(demo ? s.connect.modes.demo : adapter) : s.disconnected);
 
   // The recorder lives above the rail. Dashboard reads double as trip samples.
   let trip = $state.raw<Trip>();
@@ -144,7 +145,7 @@
 
   // Each screen, and each ECU opened, starts at its top.
   $effect(() => {
-    void [active, ecu];
+    void [active, ecu, connected];
     main.scrollTo(0, 0);
   });
 
@@ -159,11 +160,13 @@
         vehicle = "";
       }
       if (change.kind === "Disconnected") {
+        report(s.lost);
         trip = undefined;
         adapter = "";
         database = "";
       } else if (change.kind === "Reconnected" && connected) {
         adapter = change.identity;
+        say(s.reconnected);
       }
       ecu = null;
       scans.reset();
@@ -316,12 +319,12 @@
     {:else if active === "ecu"}
       <EcuEdit {profile} bind:tab={ecuTab} bind:database bind:vehicles bind:vehicle bind:cards={() => cards, replaceCards} bind:searched bind:ecu {expert} />
     {:else if active === "diagnostics"}
-      <Diagnostics bind:tab={diagnosticTab} {cards} {expert} {inventory}>
+      <Diagnostics bind:tab={diagnosticTab} {cards} {expert} {inventory} {demo}>
         <EcuEdit scanOnly {profile} bind:database bind:vehicles bind:vehicle bind:cards={() => cards, replaceCards} bind:searched bind:ecu {expert} />
       </Diagnostics>
     {:else if active === "dashboards"}
       {#key inventory}
-        <Dashboards {units} {read} bind:profile demo={adapter === "Simulator"} />
+        <Dashboards {units} {read} bind:profile {demo} />
       {/key}
     {:else if active === "logs"}
       <Logs {read} {units} {connected} {trip} {starting} {toggleRecording}

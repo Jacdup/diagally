@@ -2,6 +2,12 @@
   import { notice } from "./notice.svelte";
   import { s } from "./strings";
   import Icon from "./Icon.svelte";
+
+  $effect(() => {
+    if (!notice.message || notice.error) return;
+    const timer = setTimeout(() => { notice.message = ""; }, 5000);
+    return () => clearTimeout(timer);
+  });
 </script>
 
 {#if notice.message}

@@ -180,6 +180,25 @@ fn found(address: &str, bus: Protocol, href: &str, ident: [&str; 4]) -> Found {
 }
 
 #[test]
+fn cancelling_discovery_discards_partial_results_and_allows_a_fresh_scan() {
+    let mut session = Session::new(vehicle());
+    let db = database();
+    let cancel = AtomicBool::new(false);
+    let result = session.scan_cancellable(&db, Some("X84"), &cancel, |done, _, ecu| {
+        assert_eq!(done, 1);
+        assert!(ecu.is_some());
+        cancel.store(true, Ordering::Relaxed);
+    });
+    assert!(matches!(result, Err(Error::Cancelled)));
+    assert!(session.discovered().is_empty());
+    assert!(!session.connection.live_scan);
+    assert_eq!(
+        session.scan(&db, Some("X84"), |_, _, _| {}).unwrap().len(),
+        3
+    );
+}
+
+#[test]
 fn scan_stops_on_failed_adapter_setup() {
     let mut adapter = vehicle();
     adapter.fail_setup = true;

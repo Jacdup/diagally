@@ -1,5 +1,6 @@
 <script lang="ts">
   import { operations } from "./operations";
+  import { faultCoverage } from "./overview";
   import { FaultScans } from "./faults";
   import { getContext, onDestroy, onMount } from "svelte";
   import { api, type ClearResult, type ObdFaults } from "./api";
@@ -36,9 +37,9 @@
       faults = snapshot;
       if (faults.codes.some((c) => c.uds_status === null)) meanings().then((all) => (meaning = all), report);
       failed = "";
-    } catch (error) {
+    } catch {
       faults = null;
-      failed = String(error);
+      failed = s.overview.retry;
     } finally {
       busy = false;
     }
@@ -60,8 +61,8 @@
       scans.reset();
       results = await api.clearObdFaults(preview.confirmation);
       if (!disposed) await scan();
-    } catch (error) {
-      failed = String(error);
+    } catch {
+      failed = s.obd.clearFailed;
     } finally {
       busy = false;
     }
@@ -103,7 +104,10 @@
       </p>
     {/each}
   {/if}
-  {#if faults}
+  {#if busy}
+    <p class="muted" role="status">{s.obd.reading}</p>
+  {:else if faults}
+    {@const coverage = faultCoverage(faults)}
     {#each faults.services.filter((item) => item.service === 0x18 && item.status === "Available") as service (service.ecu)}
       {@const codes = faults.kwp_codes.filter((code) => code.ecu === service.ecu)}
       <h3>{s.obd.ecu(service.ecu)} {s.obd.kwp}</h3>
@@ -163,11 +167,13 @@
           </li>
         {/each}
       </ul>
-    {:else if faults.services.some((item) => [0x03, 0x07, 0x0a].includes(item.service) && item.status === "Available")}
+    {:else if !coverage.incomplete && faults.services.some((item) => [0x03, 0x07, 0x0a].includes(item.service) && item.status === "Available")}
       <p>{s.obd.none}</p>
     {/if}
-    {#if !faults.services.some((item) => item.status === "Available")}
+    {#if !coverage.available}
       <p class="problem">{s.obd.noReply}</p>
+    {:else if coverage.incomplete}
+      <p class="problem">{s.diagnosticReport.incompleteFaultRead}</p>
     {/if}
     {#if faults.services.length}
       <details class="coverage">
@@ -183,10 +189,8 @@
         {/each}
       </details>
     {/if}
-  {:else if busy}
-    <p class="muted" role="status">{s.obd.reading}</p>
   {:else if failed}
-    <p class="problem">{failed}</p>
+    <p class="problem" role="alert">{failed}</p>
   {/if}
 </section>
 

@@ -47,6 +47,15 @@ test("only a complete fault read can show zero", async () => {
   assert.equal(failed.standard, undefined);
 });
 
+test("a self-test or vehicle data alone cannot establish zero faults", () => {
+  for (const service of [1, 0x22]) {
+    const obd = { ...clean, services: [{ ecu: "a", service, status: "Available" }] };
+    const result = summarize({ attempted: true, obd, readiness, ecus: [] });
+    assert.equal(result.standard, undefined);
+    assert.equal(result.status, "partial");
+  }
+});
+
 test("a missing reply or unknown unit stays separate from an empty fault list", async () => {
   const scans = new FaultScans();
   const cards = [{ matched: "exact" }, { matched: "exact" }, { matched: "unknown" }];

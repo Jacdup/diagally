@@ -87,12 +87,14 @@ export function reportUnits(
 }
 
 /** Read sequentially on the one adapter. A failed section must never look clear. */
-export async function collect(reader: Reader, cards: Card[], progress: (card: Card) => void) {
+export async function collect(reader: Reader, cards: Card[], progress: (card: Card) => void, signal?: AbortSignal) {
   const data: Diagnostics = { ecus: [] };
+  signal?.throwIfAborted();
   try {
     data.obd = await reader.obdFaults();
     data.readiness = data.obd.readiness;
   } catch {
+    signal?.throwIfAborted();
     try {
       data.readiness = await reader.obdReadiness();
     } catch {
@@ -101,6 +103,7 @@ export async function collect(reader: Reader, cards: Card[], progress: (card: Ca
   }
 
   for (const card of cards) {
+    signal?.throwIfAborted();
     const row: EcuResult = { card };
     data.ecus.push(row);
     if (card.matched === "unknown") continue;
@@ -117,6 +120,7 @@ export async function collect(reader: Reader, cards: Card[], progress: (card: Ca
       // Leave the faults unavailable for this unit and continue with the next.
     }
   }
+  signal?.throwIfAborted();
   return data;
 }
 

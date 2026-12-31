@@ -652,13 +652,29 @@ impl<A: Adapter> Session<A> {
         &mut self,
         db: &Database<R>,
         project: Option<&str>,
+        progress: impl FnMut(usize, usize, Option<&Found>),
+    ) -> Result<Vec<Found>, Error> {
+        self.scan_cancellable(db, project, &AtomicBool::new(false), progress)
+    }
+
+    /// Finish the current address before stopping. Only a finished scan
+    /// installs routes for subsequent reads.
+    pub fn scan_cancellable<R>(
+        &mut self,
+        db: &Database<R>,
+        project: Option<&str>,
+        cancel: &AtomicBool,
         mut progress: impl FnMut(usize, usize, Option<&Found>),
     ) -> Result<Vec<Found>, Error> {
         self.ecu = None;
         self.discovered_mut().clear();
+        self.connection.live_scan = false;
         let targets = scan_targets(db, project);
         let mut found = Vec::new();
         for (done, (bus, address)) in targets.iter().enumerate() {
+            if cancel.load(Ordering::Relaxed) {
+                break;
+            }
             let identified = match bus {
                 Protocol::Can => self
                     .identify_on_can(db, address, project)?
@@ -684,6 +700,7 @@ impl<A: Adapter> Session<A> {
             found.extend(ecu);
         }
         self.adapter.close_protocol();
+        stop_if(cancel)?;
         self.connection.scanned = found.clone();
         self.connection.live_scan = true;
         Ok(found)

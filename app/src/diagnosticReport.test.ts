@@ -87,6 +87,30 @@ test("the live preview and report retain incomplete lists even when no record de
   }
 });
 
+test("cancelling a scan waits for the current read and skips the remaining units and fallback", async () => {
+  for (const stage of ["standard", "unit"]) {
+    const cancel = new AbortController();
+    const calls = [];
+    await assert.rejects(collect({
+      obdFaults: async () => {
+        calls.push("standard");
+        if (stage === "standard") {
+          cancel.abort();
+          throw Error("No reply");
+        }
+        return { readiness: [] };
+      },
+      obdReadiness: async () => { calls.push("fallback"); return []; },
+      readEcuFaults: async () => {
+        calls.push("unit");
+        cancel.abort();
+        return { faults: [] };
+      },
+    }, [{}, {}], () => {}, cancel.signal), { name: "AbortError" });
+    assert.deepEqual(calls, stage === "standard" ? ["standard"] : ["standard", "unit"]);
+  }
+});
+
 test("tries readiness separately if the OBD fault read fails", async () => {
   const data = await collect({
     obdFaults: async () => { throw Error("No OBD"); },

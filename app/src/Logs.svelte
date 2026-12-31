@@ -138,7 +138,9 @@
   {@const ids = tableIds(selected, groups, expanded)}
   {#if failed}<p class="problem">{labels.loadFailed}</p>{/if}
   {#if connected || groups.size}
-    <div class="table-wrap">
+    <!-- Let keyboard users scroll the columns with the arrow keys. -->
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+    <div class="table-wrap" role="region" aria-label={labels.trips} tabindex="0">
       <table class="days" aria-label={labels.trips}>
         {#if connected || expanded.size}
           <thead>

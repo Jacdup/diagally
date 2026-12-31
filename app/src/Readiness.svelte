@@ -19,9 +19,9 @@
     try {
       rows = await request;
       failed = "";
-    } catch (error) {
+    } catch {
       rows = null;
-      failed = String(error);
+      failed = s.overview.retry;
     } finally {
       busy = false;
     }
@@ -35,7 +35,9 @@
       {rows ? s.obd.refresh : s.vehicle.scan}
     </button>
   </div>
-  {#if rows}
+  {#if busy}
+    <p class="muted" role="status">{s.obd.reading}</p>
+  {:else if rows}
     {#each rows as row (row.ecu)}
       <h3>{s.obd.ecu(row.ecu)} {row.protocols.map((p) => s.obd.protocols[p]).join(" / ")} / {row.lamp === null ? s.obd.unavailable : row.lamp ? s.obd.lampOn : s.obd.lampOff}</h3>
       {#if row.monitors.length}
@@ -50,9 +52,9 @@
       {:else if row.lamp !== null}
         <p>{s.obd.noMonitors}</p>
       {/if}
+    {:else}
+      <p class="problem" role="status">{s.overview.retry}</p>
     {/each}
-  {:else if busy}
-    <p class="muted" role="status">{s.obd.reading}</p>
   {:else if failed}
     <p class="problem">{failed}</p>
   {/if}

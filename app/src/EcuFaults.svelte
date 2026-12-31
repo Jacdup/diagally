@@ -5,6 +5,7 @@
   import { confirm, report } from "./notice.svelte";
   import { operations, operating } from "./operations";
   import { s } from "./strings";
+  import ScanProgress from "./ScanProgress.svelte";
 
   const scans = getContext<FaultScans>(FaultScans);
 
@@ -16,21 +17,24 @@
 
   let reads = $state.raw<Read[]>([]);
   let busy = $state(false);
+  let cancelled = $state(false);
   /** The screen closed: stop asking. */
   let closed = false;
 
   /** One ECU after another, each shown as it is read. */
   async function readAll(refresh = false) {
     busy = true;
+    cancelled = false;
     reads = [];
     for (const card of cards) {
       if (closed) return;
+      if (cancelled) break;
       let read: Read;
       try {
         const reading = await scans.ecu(card, () => api.readEcuFaults(card), refresh);
         read = { card, ...reading };
-      } catch (error) {
-        read = { card, problem: String(error) };
+      } catch {
+        read = { card, problem: s.diagnosticReport.faultsUnavailable };
       }
       reads = [...reads, read];
     }
@@ -65,7 +69,10 @@
     </div>
   {/if}
   {#if busy}
-    <p class="muted" role="status">{s.ecuFaults.reading(reads.length, cards.length)}</p>
+    <ScanProgress label={s.ecuFaults.reading(reads.length, cards.length)}
+      done={reads.length} total={cards.length} stopping={cancelled} cancel={() => cancelled = true} />
+  {:else if cancelled}
+    <p role="status">{s.vehicle.cancelled}</p>
   {/if}
   <ul class="fault-rows">
     {#each reads as read (`${read.card.bus} ${read.card.address}`)}

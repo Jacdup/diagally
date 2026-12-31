@@ -167,7 +167,7 @@ struct State {
     plugins: BTreeMap<String, plugin_windows::Open>,
 }
 
-/// Stops a closest-match search. Kept apart from `State`, which the search holds.
+/// Stops discovery or a closest-match search without locking the worker.
 #[derive(Default)]
 struct Cancel(AtomicBool);
 
@@ -714,7 +714,8 @@ fn reset(state: &mut State) {
 /// Scans the vehicle (or every address with no vehicle), reporting each address
 /// as "scan-progress".
 #[tauri::command]
-async fn scan(app: AppHandle, vehicle: String, request: u32) -> Result<Vec<Card>> {
+async fn scan(app: AppHandle, vehicle: String, request: u32) -> Result<Option<Vec<Card>>> {
+    app.state::<Cancel>().0.store(false, Ordering::Relaxed);
     work(app, move |state, app| {
         state.vehicle.clone_from(&vehicle);
         let State { session, db, .. } = state;
@@ -723,7 +724,8 @@ async fn scan(app: AppHandle, vehicle: String, request: u32) -> Result<Vec<Card>
         };
         let project = (!vehicle.is_empty()).then_some(vehicle.as_str());
         state.fault_clears = Default::default();
-        let scanned = session.scan(db, project, |done, total, ecu| {
+        let cancel = &app.state::<Cancel>().0;
+        let scanned = session.scan_cancellable(db, project, cancel, |done, total, ecu| {
             let ecu = ecu.map(|ecu| card(db, ecu));
             let unit = "addresses";
             let progress = Progress {
@@ -736,7 +738,8 @@ async fn scan(app: AppHandle, vehicle: String, request: u32) -> Result<Vec<Card>
             let _ = app.emit("scan-progress", progress);
         });
         match scanned {
-            Ok(scanned) => Ok(scanned.iter().map(|ecu| card(db, ecu)).collect()),
+            Ok(scanned) => Ok(Some(scanned.iter().map(|ecu| card(db, ecu)).collect())),
+            Err(Error::Cancelled) => Ok(None),
             Err(e) => Err(recover(state, app, e)),
         }
     })
@@ -783,7 +786,7 @@ async fn find_closest(app: AppHandle, request: u32) -> Result<Vec<Card>> {
     .await
 }
 
-/// Stops the closest-match search. Doesn't wait for the worker, which the search holds.
+/// Stop between addresses or search steps, after the current exchange.
 #[tauri::command]
 fn cancel_search(cancel: tauri::State<Cancel>) {
     cancel.0.store(true, Ordering::Relaxed);

@@ -10,6 +10,7 @@
   import { historyKey, recordScan } from "./scanHistory";
   import { saveScan } from "./scanStorage";
   import ScanHistory from "./ScanHistory.svelte";
+  import ScanProgress from "./ScanProgress.svelte";
   import { s } from "./strings";
   import { identify, type VehicleProfile } from "./vehicleProfiles";
 
@@ -32,6 +33,8 @@
   let history = $state(false);
   let saved = $state<"failed" | "saved" | "unidentified">();
   let progress = $state("");
+  let controller: AbortController | undefined;
+  let cancelled = $state(false);
   let revision = 0;
   const result = $derived(summarize(data, info));
   const vin = $derived(info && reportVin(info));
@@ -40,26 +43,30 @@
 
   onMount(() => {
     void refresh();
-    return () => { revision++; };
+    return () => { revision++; controller?.abort(); };
   });
 
-  async function refresh(current = ++revision) {
+  async function refresh(current = ++revision, signal?: AbortSignal) {
     info = undefined;
     voltage = supply = undefined;
     const snapshot = await scans.snapshot(cards);
+    signal?.throwIfAborted();
     if (current !== revision) return;
     data = snapshot;
     const reading = await api.batteryVoltage().catch(() => null);
+    signal?.throwIfAborted();
     if (current !== revision) return;
     voltage = reading;
     // Only use a vehicle reading after discovery. A control unit's supply
     // can differ from the voltage at the adapter.
     if (reading == null && snapshot.obd) {
       const sample = await api.obdRead([0x42]).catch(() => undefined);
+      signal?.throwIfAborted();
       if (current !== revision) return;
       supply = sample?.values[0x42];
     }
     const identity = await identifyForReport(api.vehicleInformation);
+    signal?.throwIfAborted();
     if (current !== revision) return;
     info = identity;
     profile = identify(vin ?? { value: null, conflicts: [] }, demo, localStorage, profile);
@@ -67,6 +74,9 @@
 
   async function scan() {
     const current = ++revision;
+    controller = new AbortController();
+    const { signal } = controller;
+    cancelled = false;
     saved = undefined;
     scans.reset();
     data = { ecus: [] };
@@ -76,13 +86,13 @@
     try {
       const reading = await collect({
         obdFaults: () => scans.scanObd(api.obdFaults),
-        obdReadiness: () => current === revision ? scans.scanReadiness(api.obdReadiness) : Promise.reject(),
-        readEcuFaults: (card) => current === revision
-          ? scans.ecu(card, () => api.readEcuFaults(card), true) : Promise.reject(),
-      }, cards, card => progress = s.diagnostics.reading(card.name));
+        obdReadiness: () => scans.scanReadiness(api.obdReadiness),
+        readEcuFaults: (card) => scans.ecu(card, () => api.readEcuFaults(card), true),
+      }, cards, card => progress = s.diagnostics.reading(card.name), signal);
       if (current !== revision) return;
       progress = s.diagnosticReport.readingIdentification;
-      await refresh(current);
+      await refresh(current, signal);
+      progress = "";
       if (current !== revision || !profile) return;
       if (!vehicle) {
         saved = "unidentified";
@@ -94,6 +104,12 @@
       } catch {
         saved = "failed";
       }
+    } catch (error) {
+      if (current !== revision) return;
+      if (!signal.aborted) throw error;
+      scans.reset();
+      data = await scans.snapshot(cards);
+      voltage = supply = undefined;
     } finally {
       progress = "";
     }
@@ -103,7 +119,7 @@
 {#if history}
   <ScanHistory {vehicle} connected onback={() => history = false} />
 {:else if exporting}
-  <DiagnosticReport {cards} {inventory} onclose={() => { saved = undefined; exporting = false; void refresh(); }} />
+  <DiagnosticReport {cards} {inventory} {demo} onclose={() => { saved = undefined; cancelled = false; exporting = false; void refresh(); }} />
 {:else}
   <section class="panel">
     <div class="toolbar">
@@ -118,6 +134,19 @@
       <button disabled={$operating} onclick={() => { revision++; exporting = true; }}><Icon name="export" />{labels.save}</button>
       <button disabled={$operating} onclick={() => history = true}>{s.scanHistory.title}</button>
     </div>
+    {#if progress}
+      <ScanProgress label={progress} stopping={cancelled} cancel={() => { cancelled = true; controller?.abort(); }} />
+    {:else if cancelled}
+      <p role="status">{s.vehicle.cancelled}</p>
+    {:else}
+      <div class="status" role="status">
+        <span class="tag" class:fail={result.status === "failed"} class:warn={result.status === "partial"}
+          class:ok={result.status === "complete"}>{labels.statuses[result.status]}</span>
+        {#if result.status === "unscanned"}{labels.start}
+        {:else if result.status === "failed"}{labels.retry}
+        {:else if result.status === "partial"}{labels.partial}{/if}
+      </div>
+    {/if}
     <dl class="identity">
       <div><dt>{labels.vehicle}</dt><dd>{vin?.conflicts.length ? labels.conflicting : vin?.value ?? labels.unknown}</dd></div>
       <div><dt>{labels.adapter}</dt><dd>{demo ? s.connect.modes.demo : s.connectedTo(adapter)}</dd></div>
@@ -126,18 +155,6 @@
       </div>
       <div><dt>{labels.last}</dt><dd>{data.time?.toLocaleString() ?? (data.attempted ? labels.unavailable : labels.statuses.unscanned)}</dd></div>
     </dl>
-
-    <div class="status" role="status">
-      {#if progress}
-        <progress></progress>{progress}
-      {:else}
-        <span class="tag" class:fail={result.status === "failed"} class:warn={result.status === "partial"}
-          class:ok={result.status === "complete"}>{labels.statuses[result.status]}</span>
-        {#if result.status === "unscanned"}{labels.start}
-        {:else if result.status === "failed"}{labels.retry}
-        {:else if result.status === "partial"}{labels.partial}{/if}
-      {/if}
-    </div>
 
     {#if saved}<p class="small" class:problem={saved === "failed"} role="status">{s.scanHistory[saved]}</p>{/if}
     <div class="results">
@@ -162,6 +179,7 @@
       <span class="grow"></span>
       <button disabled={$operating} onclick={() => ondiagnostics("ecu")}>{cards.length ? s.diagnostics.tabs.ecu : labels.more}</button>
     </div>
+    {#if !cards.length}<p class="muted small">{s.database.need}</p>{/if}
     <ul class="fault-rows">
       {#each result.units as row}
         <li>

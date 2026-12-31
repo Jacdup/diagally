@@ -31,6 +31,7 @@
   const serial = $derived(mode === "usb" || mode === "bluetooth");
   let looking = $state(false);
   let busy = $state(false);
+  let failed = $state("");
 
   // Ports the system doesn't say the type of show under both USB and Bluetooth.
   const listed = $derived(ports.filter((p) => p.kind === mode || p.kind === "other"));
@@ -58,6 +59,7 @@
       ? { ...preset("auto", ethernet), ...saved, kind: saved.kind || "auto", tls: saved.tls || requireTls }
       : { ...preset("auto", ethernet), tls: requireTls };
     status = undefined;
+    failed = "";
   });
 
   async function inspect() {
@@ -91,16 +93,16 @@
         mode = kind === "bluetooth" ? "bluetooth" : "usb";
         port = saved.adapter;
       }
-    } catch (error) {
-      report(error);
+    } catch {
+      report(s.connect.portsFailed);
     }
   });
 
   async function refresh() {
     try {
       ports = await api.adapters();
-    } catch (error) {
-      report(error);
+    } catch {
+      report(s.connect.portsFailed);
     }
   }
 
@@ -109,8 +111,8 @@
     try {
       cars = await api.carsOnEthernet();
       if (cars.length && !cars.some((found) => found.address === car)) car = cars[0].address;
-    } catch (error) {
-      report(error);
+    } catch {
+      report(s.connect.noCar);
     } finally {
       looking = false;
     }
@@ -118,23 +120,28 @@
 
   async function connect(event: SubmitEvent) {
     event.preventDefault();
+    failed = "";
     busy = true;
     try {
       const automatic = mode === "demo" || mode === "ethernet" || speed === "auto";
       const options = { ...$state.snapshot(profile), manual: mode === "ethernet" && !!manual.trim() };
       onconnected(await api.connect(target, automatic ? null : speed === "fast" ? 500 : 250, options));
-    } catch (error) {
-      report(error);
+    } catch {
+      failed = s.connect.failed[mode];
     } finally {
       busy = false;
     }
+  }
+
+  function showFailure(message: HTMLElement) {
+    message.scrollIntoView({ block: "center" });
   }
 </script>
 
 {#if history}<ScanHistory onback={() => history = false} />{/if}
 <form class="panel narrow" onsubmit={connect} hidden={history}>
   <h1>{s.connect.title}</h1>
-  <p class="muted">{s.connect.hint}</p>
+  {#if mode !== "demo"}<p class="muted">{s.connect.hint}</p>{/if}
 
   <div class="field">
     <span>{s.connect.connection}</span>
@@ -250,12 +257,22 @@
     </details>
   {/if}
 
-  <button class="primary wide" disabled={busy || !target}>
-    {busy ? s.connect.connecting : s.connect.connect}
-  </button>
+  {#if failed}<p class="problem" role="alert" use:showFailure>{failed}</p>{/if}
+  <div class="submit">
+    <button class="primary wide" disabled={busy || !target}>
+      {busy ? s.connect.connecting : s.connect.connect}
+    </button>
+  </div>
   <button type="button" class="wide" disabled={busy} onclick={() => history = true}>{s.scanHistory.title}</button>
 </form>
 
 <style>
-  .wide + .wide { margin-top: .75rem; }
+  .submit {
+    position: sticky;
+    bottom: 0;
+    background: var(--surface);
+    padding-block: 0.5rem;
+    margin-block: -0.5rem 0.25rem;
+  }
+  form :is(input, select, summary, button) { scroll-margin-bottom: 4rem; }
 </style>
