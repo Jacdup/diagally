@@ -11,7 +11,7 @@ export type Profile = {
 };
 export type GatewayStatus = { node: number | null; sockets: [number, number] | null; power: number | null; max_bytes: number | null };
 export type Activity = { exchanges: [string, string][] } & Record<"frames" | "buffer_full" | "unknown" | "no_data" | "timeouts" | "receive" | "can", number>;
-export type Settings = { adapter: string; database: string; vehicle: string; profiles: Record<string, Profile> };
+export type Settings = { adapter: string; database: string; profiles: Record<string, Profile> };
 export type Port = { name: string; kind: "usb" | "bluetooth" | "other"; description: string };
 /** A car found on Ethernet: `address` is what `connect` takes. */
 export type EthernetCar = { address: string; vin: string };
@@ -46,8 +46,8 @@ export type Card = {
   ident: Ident;
   identification_rescan_required: boolean;
 };
-/** A database's vehicles as (project code, name), and the one last scanned. */
-export type Vehicles = { vehicles: [string, string][]; vehicle: string };
+/** A database's vehicles as (project code, name). */
+export type Vehicles = { vehicles: [string, string][] };
 export type Rect = { left: number; top: number; width: number; height: number };
 export type Font = { name: string; size: number; bold: boolean; italic: boolean };
 type Paint = { color: string; font_color: string };
@@ -313,6 +313,7 @@ export type VehicleInformation = {
 const today = () => new Date().toLocaleDateString("sv");
 
 type InventoryChange =
+  | { kind: "DatabaseOpened" | "ProjectChanged" }
   | { kind: "VehicleChanged" }
   | { kind: "Reconnected"; identity: string }
   | { kind: "Disconnected" };
@@ -363,7 +364,7 @@ export const api = {
   exportDefinition: (doc: import("./authoring").Document) => invoke<boolean>("export_definition", { doc }),
   buildDatabase: () => invoke<boolean>("build_database"),
   disconnect: () => invoke<void>("disconnect"),
-  forgetVehicle: () => invoke<void>("forget_vehicle"),
+  forgetVehicle: (vehicle: string) => invoke<void>("forget_vehicle", { vehicle }),
   scan: (vehicle: string, request: number) => invoke<Card[]>("scan", { vehicle, request }),
   onInventoryInvalidated: (handle: (change: InventoryChange) => void) =>
     listen<InventoryChange>("inventory-invalidated", ({ payload }) => handle(payload)),

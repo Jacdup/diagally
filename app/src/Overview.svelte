@@ -8,8 +8,11 @@
   import { operations, operating } from "./operations";
   import { summarize, type Snapshot } from "./overview";
   import { s } from "./strings";
+  import { identify, type VehicleProfile } from "./vehicleProfiles";
+  import ProfileEditor from "./ProfileEditor.svelte";
 
-  let { adapter, cards, inventory, ondiagnostics, onlive }: {
+  let { adapter, cards, inventory, profile = $bindable(), ondiagnostics, onlive }: {
+    profile: VehicleProfile | undefined;
     adapter: string;
     cards: Card[];
     inventory: number;
@@ -25,6 +28,7 @@
   let supply = $state<number>();
   let exporting = $state(false);
   let progress = $state("");
+  let identifying = $state(true);
   let revision = 0;
   const result = $derived(summarize(data, info));
   const vin = $derived(info && reportVin(info));
@@ -35,8 +39,9 @@
     return () => { revision++; };
   });
 
-  async function refresh() {
+  async function refresh(previous = profile) {
     const current = ++revision;
+    identifying = true;
     info = undefined;
     voltage = supply = undefined;
     const snapshot = await scans.snapshot(cards);
@@ -53,11 +58,16 @@
       supply = sample?.values[0x42];
     }
     const identity = await identifyForReport(api.vehicleInformation);
-    if (current === revision) info = identity;
+    if (current !== revision) return;
+    info = identity;
+    profile = identify(vin ?? { value: null, conflicts: [] }, demo, localStorage, previous);
+    identifying = false;
   }
 
   async function scan() {
     const current = ++revision;
+    const previous = profile;
+    profile = undefined;
     scans.reset();
     data = { ecus: [] };
     info = undefined;
@@ -72,7 +82,7 @@
       }, cards, card => progress = s.diagnostics.reading(card.name));
       if (current !== revision) return;
       progress = s.diagnosticReport.readingIdentification;
-      await refresh();
+      await refresh(previous);
     } finally {
       progress = "";
     }
@@ -102,6 +112,10 @@
       </div>
       <div><dt>{labels.last}</dt><dd>{data.time?.toLocaleString() ?? (data.attempted ? labels.unavailable : labels.statuses.unscanned)}</dd></div>
     </dl>
+
+    {#if !identifying && profile}
+      <ProfileEditor bind:profile />
+    {/if}
 
     <div class="status" role="status">
       {#if progress}

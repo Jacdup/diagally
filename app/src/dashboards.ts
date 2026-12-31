@@ -3,6 +3,12 @@
 /** Shown at first: speed, engine speed, coolant, fuel level, intake air and battery. */
 export const defaultGauges: readonly number[] = [0x0d, 0x0c, 0x05, 0x2f, 0x0f, 0x42];
 
+/** Rank common readings, keeping the car's advertised signal definitions. */
+export function suggestedReadings<T extends { id: number }>(supported: T[], chosen: readonly number[]) {
+  const common = [...defaultGauges, 0x04, 0x11, 0x5c, 0x46, 0x10];
+  return availableGauges(common.filter(id => !chosen.includes(id)), supported).slice(0, 6);
+}
+
 /** The gauges saved as `text` (JSON), or the defaults where there is none or it is garbled. */
 export function savedGauges(text: string | null, fallback: readonly number[] = defaultGauges): readonly number[] {
   try {

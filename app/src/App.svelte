@@ -5,6 +5,7 @@
   import { availableGauges, savedGauges } from "./dashboards";
   import { TripSampler } from "./trips";
   import { reportVin } from "./diagnosticReport";
+  import type { VehicleProfile } from "./vehicleProfiles";
   import { api, type Card, type EcuView, type Trip } from "./api";
   import { report } from "./notice.svelte";
   import { screens, type ScreenId } from "./screens";
@@ -38,6 +39,7 @@
   let database = $state("");
   let vehicles = $state<[string, string][]>([]);
   let vehicle = $state("");
+  let profile = $state.raw<VehicleProfile>();
   let cards = $state<Card[]>([]);
   function replaceCards(next: Card[]) {
     scans.reset();
@@ -144,6 +146,10 @@
 
   onMount(() => {
     const listener = api.onInventoryInvalidated((change) => {
+      if (change.kind !== "DatabaseOpened" && change.kind !== "ProjectChanged") {
+        profile = undefined;
+        vehicle = "";
+      }
       if (change.kind === "Disconnected") {
         trip = undefined;
         adapter = "";
@@ -161,6 +167,8 @@
   });
 
   function onconnected(identity: string) {
+    profile = undefined;
+    vehicle = "";
     scans.reset();
     inventory++;
     diagnosticTab = "obd";
@@ -176,6 +184,7 @@
   let inventory = $state(0);
   let disconnecting = $state(false);
   function disconnect() {
+    profile = undefined;
     scans.reset();
     inventory++;
     trip = undefined;
@@ -228,18 +237,20 @@
       <Connect {onconnected} />
     {:else if active === "overview"}
       {#key inventory}
-        <Overview {adapter} {cards} {inventory}
+        <Overview {adapter} {cards} {inventory} bind:profile
           ondiagnostics={(tab) => { diagnosticTab = tab; active = "diagnostics"; }}
           onlive={() => (active = "dashboards")} />
       {/key}
     {:else if active === "ecu"}
-      <EcuEdit bind:tab={ecuTab} bind:database bind:vehicles bind:vehicle bind:cards={() => cards, replaceCards} bind:searched bind:ecu {expert} />
+      <EcuEdit {profile} bind:tab={ecuTab} bind:database bind:vehicles bind:vehicle bind:cards={() => cards, replaceCards} bind:searched bind:ecu {expert} />
     {:else if active === "diagnostics"}
       <Diagnostics bind:tab={diagnosticTab} {cards} {expert} {inventory}>
-        <EcuEdit scanOnly bind:database bind:vehicles bind:vehicle bind:cards={() => cards, replaceCards} bind:searched bind:ecu {expert} />
+        <EcuEdit scanOnly {profile} bind:database bind:vehicles bind:vehicle bind:cards={() => cards, replaceCards} bind:searched bind:ecu {expert} />
       </Diagnostics>
     {:else if active === "dashboards"}
-      <Dashboards {units} {read} />
+      {#key inventory}
+        <Dashboards {units} {read} bind:profile demo={adapter === "Simulator"} />
+      {/key}
     {:else if active === "logs"}
       <Logs {read} {units} {connected} {trip} {starting} {toggleRecording}
         onselection={(pids) => { if (trip) trip = { ...trip, pids }; }} />

@@ -56,8 +56,6 @@ struct Settings {
     adapter: String,
     /// Path of ecu.zip.
     database: String,
-    /// Vehicle project code; empty for all.
-    vehicle: String,
     /// Last successful speed per serial port.
     baud_rates: BTreeMap<String, u32>,
     profiles: BTreeMap<String, Profile>,
@@ -138,6 +136,8 @@ struct State {
     session: Option<DiagSession>,
     fault_clears: diagnostics::FaultClears,
     db: Option<Database>,
+    /// Project chosen for this connection and database. Empty for all.
+    vehicle: String,
     layout: Option<Layout>,
     /// The Live screen being recorded to a CSV file.
     recording: Option<recording::Recording<BufWriter<File>>>,
@@ -188,12 +188,11 @@ struct Port {
     description: String,
 }
 
-/// A database's vehicles, and the one last scanned.
+/// A database's vehicles, before a project has been selected.
 #[derive(Debug, Serialize)]
 struct Vehicles {
     /// (project code, vehicle name) for vehicles in the database, by name.
     vehicles: Vec<(String, String)>,
-    vehicle: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -391,6 +390,8 @@ fn recover(state: &mut State, app: &AppHandle, error: Error) -> String {
 #[derive(Clone, Serialize)]
 #[serde(tag = "kind")]
 enum InventoryChange {
+    DatabaseOpened,
+    ProjectChanged,
     VehicleChanged,
     Reconnected { identity: String },
     Disconnected,
@@ -400,6 +401,7 @@ fn finish_recovery(
     state: &mut State,
     reopened: Result<(DiagSession, String)>,
 ) -> (InventoryChange, String) {
+    state.vehicle.clear();
     match reopened {
         Ok((session, identity)) => {
             state.session = Some(session);
@@ -647,10 +649,10 @@ async fn open_database(app: AppHandle, database: String) -> Result<Vehicles> {
         settings.database = database;
         save_settings(app, &settings);
         session(state)?.discovered_mut().clear();
-        invalidate_vehicle(state, app, InventoryChange::VehicleChanged);
+        state.vehicle.clear();
+        invalidate_vehicle(state, app, InventoryChange::DatabaseOpened);
         let opened = Vehicles {
             vehicles: vehicles(&db),
-            vehicle: settings.vehicle,
         };
         state.db = Some(db);
         Ok(opened)
@@ -659,10 +661,11 @@ async fn open_database(app: AppHandle, database: String) -> Result<Vehicles> {
 }
 
 #[tauri::command]
-async fn forget_vehicle(app: AppHandle) -> Result<()> {
-    work(app, |state, app| {
+async fn forget_vehicle(app: AppHandle, vehicle: String) -> Result<()> {
+    work(app, move |state, app| {
         session(state)?.forget_vehicle();
-        invalidate_vehicle(state, app, InventoryChange::VehicleChanged);
+        state.vehicle = vehicle;
+        invalidate_vehicle(state, app, InventoryChange::ProjectChanged);
         Ok(())
     })
     .await
@@ -694,9 +697,7 @@ fn reset(state: &mut State) {
 #[tauri::command]
 async fn scan(app: AppHandle, vehicle: String, request: u32) -> Result<Vec<Card>> {
     work(app, move |state, app| {
-        let mut settings = load_settings(app);
-        settings.vehicle = vehicle.clone();
-        save_settings(app, &settings);
+        state.vehicle.clone_from(&vehicle);
         let State { session, db, .. } = state;
         let (Some(session), Some(db)) = (session, db) else {
             return Err("Not connected".into());
@@ -733,7 +734,7 @@ async fn scan(app: AppHandle, vehicle: String, request: u32) -> Result<Vec<Card>
 async fn find_closest(app: AppHandle, request: u32) -> Result<Vec<Card>> {
     app.state::<Cancel>().0.store(false, Ordering::Relaxed);
     work(app, move |state, app| {
-        let vehicle = load_settings(app).vehicle;
+        let vehicle = &state.vehicle;
         let State { session, db, .. } = state;
         let (Some(session), Some(db)) = (session, db) else {
             return Err("Not connected".into());
@@ -794,7 +795,7 @@ async fn save_car(app: AppHandle, name: String) -> Result<Vec<String>> {
         cars.retain(|car| car.name != name);
         cars.push(SavedCar {
             name,
-            vehicle: load_settings(app).vehicle,
+            vehicle: state.vehicle.clone(),
             ecus: state.found().to_vec(),
         });
         cars.sort_by(|a, b| a.name.cmp(&b.name));
@@ -817,9 +818,7 @@ async fn load_car(app: AppHandle, name: String) -> Result<Loaded> {
         *session(state)?.discovered_mut() = car.ecus;
         state.fault_clears = Default::default();
         // A closest-match search goes by the car's vehicle, as after its scan.
-        let mut settings = load_settings(app);
-        settings.vehicle = car.vehicle.clone();
-        save_settings(app, &settings);
+        state.vehicle.clone_from(&car.vehicle);
         Ok(Loaded {
             vehicle: car.vehicle,
             cards,
@@ -903,9 +902,9 @@ async fn definitions(
     bus: Option<Protocol>,
     every: bool,
 ) -> Result<Vec<Definition>> {
-    work(app, move |state, app| {
+    work(app, move |state, _| {
         let db = state.db.as_ref().ok_or(NO_DATABASE)?;
-        let vehicle = load_settings(app).vehicle;
+        let vehicle = &state.vehicle;
         let project = (!vehicle.is_empty()).then_some(vehicle.as_str());
         let hrefs: Vec<String> = match (address, bus) {
             (Some(address), Some(bus)) => {
@@ -1048,6 +1047,7 @@ async fn switch_can_line(app: AppHandle, generation: u64, second: bool) -> Resul
         {
             return Err("Reopen the ECU before changing the line.".into());
         }
+        state.vehicle.clear();
         invalidate_vehicle(state, app, InventoryChange::VehicleChanged);
         on_session(state, app, Job::Definition, |s| s.select_can_line(second))?;
         state.profile.second = second;
@@ -1403,11 +1403,15 @@ mod recovery_tests {
 
     #[test]
     fn recovery_reports_the_installed_session_or_a_lost_connection() {
-        let mut state = State::default();
+        let mut state = State {
+            vehicle: "previous".into(),
+            ..State::default()
+        };
         let link: Box<dyn Adapter + Send> = Box::new(Simulator::new(Database::empty()));
         let (change, message) =
             finish_recovery(&mut state, Ok((Session::new(link), "replacement".into())));
         assert!(state.session.is_some());
+        assert!(state.vehicle.is_empty());
         assert_eq!(message, RECONNECTED);
         assert_eq!(
             serde_json::to_value(change).unwrap(),

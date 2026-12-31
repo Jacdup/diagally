@@ -7,8 +7,10 @@
   import Menu from "./Menu.svelte";
   import { confirm, report, say } from "./notice.svelte";
   import { matchText, s } from "./strings";
+  import { suggestedProject, type VehicleProfile } from "./vehicleProfiles";
 
   let {
+    profile,
     vehicles,
     vehicle = $bindable(),
     cards = $bindable(),
@@ -17,6 +19,7 @@
     onopen,
     onopened,
   }: {
+    profile?: VehicleProfile;
     vehicles: [string, string][];
     vehicle: string;
     cards: Card[];
@@ -30,6 +33,7 @@
 
   /** Choosing a definition: for this scanned ECU, or null for any; else false. */
   let choosing = $state<Card | null | false>(false);
+  const suggestion = $derived(suggestedProject(profile?.choice ?? profile?.hint, vehicles));
 
   async function open(card: Card) {
     busy = "open";
@@ -99,7 +103,7 @@
 
   async function selectVehicle(next: string) {
     try {
-      await operations.run(api.forgetVehicle);
+      await operations.run(() => api.forgetVehicle(next));
       cards = [];
       searched = false;
       scanned = false;
@@ -179,6 +183,10 @@
         {/each}
       </select>
     </label>
+    {#if suggestion && vehicle !== suggestion[0]}
+      {@const [code, name] = suggestion}
+      <button disabled={!!busy || $operating} onclick={() => selectVehicle(code)}>{s.vehicleProfile.project(name)}</button>
+    {/if}
     <button class="primary" onclick={scan} disabled={!!busy || $operating}>
       {scanned || cards.length ? s.vehicle.rescan : s.vehicle.scan}
     </button>

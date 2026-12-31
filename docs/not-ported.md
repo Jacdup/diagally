@@ -277,6 +277,10 @@ Field references include
 
 Generic OBD over K-line, J1850 and DoIP is unsupported.
 
+## Vehicle profiles
+
+Diagally adds [local vehicle profiles](vehicle-profiles.md) and dashboard choices keyed by a confirmed VIN. The scan project belongs to the current connection and database. Opening a database starts with all vehicles and offers a matching project for the user to select.
+
 ## Trip stats
 
 Trip recording in Logs runs across screens until stopped or disconnected. It groups daily totals by VIN and exports one car at a time as CSV. Distance and engine runtime come from vehicle counters. App timing and sampled gauge values play no part in totals. Trip Stats saves timestamped samples for selected values and plots them by day. ECU screen recording remains separate.

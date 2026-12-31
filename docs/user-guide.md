@@ -42,6 +42,14 @@ Each reading shows when it was collected. Refreshing readiness leaves the time o
 > [!WARNING]
 > Leave **Settings → Write Mode** off for normal checks. Changing a setting in the car can disable a vehicle function. Save a report before clearing faults. Clearing emissions codes resets self-tests. Permanent codes remain until the car passes its tests.
 
+## Choose your vehicle
+
+On **Overview**, scan first so the car can report its VIN. Select **Choose vehicle** to check a suggestion or enter the make and model yourself. Select **Use vehicle** to confirm. **Edit vehicle** lets you correct the details or forget the profile and its saved gauges.
+
+Diagally remembers your choice on this device when it reads one consistent VIN. Demo, missing numbers and conflicting numbers allow a temporary choice only. If the car later reports a different identity, check the details again. A profile never permits changes to a control unit.
+
+**Dashboards → Add value** suggests readings the car supports. Each confirmed VIN keeps its own gauges. When you open an ECU database, a matching vehicle may appear beside the list. Choose it or select another entry before scanning. [How vehicle suggestions work](vehicle-profiles.md)
+
 ## Watch and record readings
 
 ![Example gauges showing speed, engine speed, coolant temperature, fuel, intake air and battery voltage](images/dashboard.png)

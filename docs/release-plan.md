@@ -60,7 +60,9 @@ Pick the first open task whose prerequisites are available on `origin/main`. **E
 
 ### 5. Vehicle identification and profiles · `release/vehicle-profiles`
 
-- [ ] Identify the vehicle where possible and apply the user's confirmed profile.
+- [x] Identify the vehicle where possible and apply the user's confirmed profile.
+
+  Completed · 2026-12-31 · Codex · Formatting, Clippy, 415 Rust tests, Svelte check, 91 UI tests, three notice tests and production build passed. See [profile tests](../app/src/vehicleProfiles.test.ts) and [identification limits](vehicle-profiles.md). Headless browser checks covered correction, project suggestions, conflicts, reconnection and dashboard recall. Synthetic replies only.
 
   Use standard identification reads first. Suggest a make, model and compatible live readings where supported. Offer manual selection and correction. Remember confirmed choices, and suggest a matching project when the user supplies an ECU database. Show the selected vehicle on Overview once task 4 lands.
 

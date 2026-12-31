@@ -1,17 +1,21 @@
 <script lang="ts">
-  import { onMount, untrack, type Snippet } from "svelte";
+  import { onMount, type Snippet } from "svelte";
   import { api, type Manufacturer, type ManufacturerSelection, type ObdPid } from "./api";
   import SearchDropdown from "./SearchDropdown.svelte";
   import Segmented from "./Segmented.svelte";
   import { operating } from "./operations";
-  import { defaultGauges, availableGauges, savedGauges, savedStyle, trendSeconds, type Sample } from "./dashboards";
+  import { defaultGauges, availableGauges, savedGauges, savedStyle, suggestedReadings, trendSeconds, type Sample } from "./dashboards";
+  import { gaugeKey, identify, type VehicleProfile } from "./vehicleProfiles";
+  import { identifyForReport, reportVin } from "./diagnosticReport";
   import { interrupted, sample, visibleSample, type Live } from "./live";
   import { s } from "./strings";
   import { convert, type Units } from "./units";
   import Gauge from "./Gauge.svelte";
   import Icon from "./Icon.svelte";
 
-  let { units, read, logTable, onselection }: {
+  let { units, read, logTable, onselection, profile = $bindable(), demo }: {
+    profile?: VehicleProfile;
+    demo?: boolean;
     units: Units;
     read: typeof api.obdRead;
     logTable?: Snippet<[ObdPid[], Sample[], Record<number, number>, (id: number) => void]>;
@@ -19,7 +23,7 @@
   } = $props();
 
   // Each screen has its own saved selection.
-  const key = untrack(() => logTable ? "logValues" : "gauges");
+  const key = $derived(logTable ? "logValues" : gaugeKey(profile));
   let search = $state("");
 
   /** The values the engine supports; null until it has said. */
@@ -27,7 +31,8 @@
   /** Why the engine couldn't be found. */
   let failed = $state("");
   /** The gauges chosen, in order; kept for other cars where this one lacks some. */
-  let chosen = $state.raw(savedGauges(localStorage.getItem(key), key === "logValues" ? [] : defaultGauges));
+  const defaults = savedGauges(localStorage.getItem("gauges"), defaultGauges);
+  let chosen = $derived(savedGauges(localStorage.getItem(key), logTable ? [] : defaults));
   let style = $state(savedStyle(localStorage.getItem("dashboardStyle")));
   let samples = $state.raw<Sample[]>([]);
   $effect(() => localStorage.setItem("dashboardStyle", style));
@@ -41,7 +46,9 @@
   $effect(() => localStorage.setItem(key, JSON.stringify(chosen)));
 
   const gauges = $derived(availableGauges(chosen, pids ?? []));
+  const suggestions = $derived(search.trim() ? [] : suggestedReadings(pids ?? [], chosen));
   const addable = $derived(pids?.filter((pid) => !chosen.includes(pid.id)
+    && !suggestions.includes(pid)
     && name(pid.id).toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()))
     .sort((a,b) => name(a.id).localeCompare(name(b.id))) ?? []);
 
@@ -62,10 +69,17 @@
 
   async function discover(selection?: ManufacturerSelection) {
     const supported = await api.obdPids(selection);
+    // A direct visit can be the first discovery on a connection. Try once,
+    // before polling, and never replace a manual choice or a conflict.
+    if (shown && !logTable && !demo && !manufacturerGeneration && !profile?.identity && !profile?.choice) {
+      const info = await identifyForReport(api.vehicleInformation);
+      if (shown && info) profile = identify(reportVin(info), false, localStorage);
+    }
     pids = supported.pids;
     manufacturers = supported.manufacturers;
     manufacturerGeneration = supported.generation;
-    if (manufacturer && !manufacturers.includes(manufacturer)) manufacturer = "";
+    const make = (profile?.choice ?? profile?.hint)?.make.toLowerCase();
+    manufacturer = manufacturers.find(option => option.toLowerCase() === make) ?? "";
     return supported.generation;
   }
 
@@ -141,6 +155,7 @@
   {#if !logTable}
     <div class="toolbar">
       <h2>{s.screens.dashboards}</h2>
+      {#if profile?.choice}<span>{profile.choice.make} {profile.choice.model}</span>{/if}
       <span class="grow"></span>
       <Segmented label={s.dashboards.style} options={s.dashboards.styles}
         icons={{ instruments: "dashboards", digital: "digital" }}
@@ -174,10 +189,17 @@
       <SearchDropdown label={s.dashboards.addValue} placeholder={s.dashboards.filter}
         bind:search disabled={$operating || !pids.some((pid) => !chosen.includes(pid.id))}>
         {#snippet children(close)}
+          {#if suggestions.length}
+            <p class="muted small">{s.vehicleProfile.readings}</p>
+            {#each suggestions as pid (pid.id)}
+              <button onclick={() => { close(); toggle(pid.id); }}>{name(pid.id)}</button>
+            {/each}
+            {#if addable.length}<p class="muted small">{s.vehicleProfile.other}</p>{/if}
+          {/if}
           {#each addable as pid (pid.id)}
             <button onclick={() => { close(); toggle(pid.id); }}>{name(pid.id)}</button>
           {:else}
-            <p class="muted small" role="status">{s.live.noneFound}</p>
+            {#if !suggestions.length}<p class="muted small" role="status">{s.live.noneFound}</p>{/if}
           {/each}
         {/snippet}
       </SearchDropdown>

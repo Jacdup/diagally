@@ -9,9 +9,11 @@
   import { s } from "./strings";
   import Ecu from "./Ecu.svelte";
   import Vehicle from "./Vehicle.svelte";
+  import type { VehicleProfile } from "./vehicleProfiles";
 
   /** The database, the car's ECUs as a scan found them, then the one opened. */
   let {
+    profile,
     database = $bindable(),
     vehicles = $bindable(),
     vehicle = $bindable(),
@@ -22,6 +24,7 @@
     scanOnly = false,
     tab = $bindable("vehicle"),
   }: {
+    profile?: VehicleProfile;
     /** The open database's path; empty until one is. */
     database: string;
     vehicles: [string, string][];
@@ -39,7 +42,7 @@
   function opened(found: Vehicles) {
     ecu = null;
     vehicles = found.vehicles;
-    vehicle = found.vehicle;
+    vehicle = "";
     cards = [];
     searched = false;
   }
@@ -76,6 +79,7 @@
   <Database bind:path={database} onopened={opened} />
   {#if database}
     <Vehicle
+      {profile}
       {vehicles}
       bind:vehicle
       {scanOnly}
