@@ -87,10 +87,17 @@ fn save_file(path: &Path, backup: &Backup) -> io::Result<()> {
         .map_err(io::Error::other)?;
     let report = serde_json::json!({
         "control_unit": backup.unit,
-        "address": backup.address,
-        "identity": backup.ident,
+        "address": backup.target.address,
+        "identity": backup.target.ident,
         "read_at": time,
         "original_settings": backup.settings,
+        "metadata": {
+            "vehicle_fingerprint": backup.vehicle_fingerprint,
+            "definition": backup.target.definition.as_ref().map(|(href,_)| href),
+            "bus": backup.target.bus,
+            "route": backup.target.can_route,
+            "second_line": backup.second_line,
+        },
     });
     // A retry must never truncate a previous backup. Surface delayed write
     // failures before allowing the pending change to proceed.
@@ -103,19 +110,30 @@ fn save_file(path: &Path, backup: &Backup) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use diag::session::backup::Original;
+    use diag::session::backup::{Original, Record};
 
     #[test]
     fn backup_file_preserves_identity_time_and_missing_values_without_overwriting() {
         let backup = Backup {
             time: std::time::UNIX_EPOCH,
             unit: "Doors".into(),
-            address: "26".into(),
-            ident: diag::db::AutoIdent {
-                supplier_code: "Example".into(),
-                ..Default::default()
+            target: diag::session::Found {
+                address: "26".into(),
+                ident: diag::db::AutoIdent {
+                    supplier_code: "Example".into(),
+                    ..Default::default()
+                },
+                definition: Some(("doors.json".into(), diag::db::Match::Exact)),
+                bus: diag::db::Protocol::Can,
+                can_route: Some(diag::session::CanRoute {
+                    tx: "745".into(),
+                    rx: "765".into(),
+                }),
             },
+            second_line: Some(true),
+            vehicle_fingerprint: "example".into(),
             settings: vec![Original {
+                record: Some(Record::Local(1)),
                 bytes: Some("005A".into()),
                 values: [("Limit".into(), Some("90".into())), ("Lock".into(), None)].into(),
             }],
@@ -135,6 +153,12 @@ mod tests {
         assert_eq!(file["read_at"], "1970-01-01T00:00:00Z");
         assert_eq!(file["control_unit"], "Doors");
         assert_eq!(file["identity"]["supplier_code"], "Example");
+        assert_eq!(file["metadata"]["vehicle_fingerprint"], "example");
+        assert_eq!(file["metadata"]["definition"], "doors.json");
+        assert_eq!(file["metadata"]["bus"], "CAN");
+        assert_eq!(file["metadata"]["route"]["tx"], "745");
+        assert_eq!(file["metadata"]["second_line"], true);
+        assert_eq!(file["original_settings"][0]["record"]["local"], 1);
         assert_eq!(
             file["original_settings"][0]["values"],
             serde_json::json!({"Limit":"90","Lock":null})

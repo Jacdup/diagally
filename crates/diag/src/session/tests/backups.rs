@@ -104,10 +104,50 @@ fn backup_reads_fresh_settings_before_a_button_changes_anything() {
     let saved = dialog.saved.lock().unwrap();
     let backup = &saved[0];
     assert!(backup.time >= before);
-    assert_eq!(backup.ident.supplier_code.trim(), "CONTI");
+    assert_eq!(backup.target.ident.supplier_code.trim(), "CONTI");
+    assert_eq!(backup.vehicle_fingerprint.len(), 64);
+    assert_eq!(backup.second_line, Some(false));
     assert_eq!(backup.settings[0].values["Limit"].as_deref(), Some("90"));
     assert_eq!(backup.settings[0].bytes.as_deref(), Some("005A"));
     assert_eq!(writes(&session), 1);
+}
+
+#[test]
+fn unnamed_backup_records_keep_their_numbers_independent_of_order() {
+    let mut session = configured("620100005A");
+    session.adapter = session
+        .adapter
+        .answers("745", &[("220200", "62020055"), ("220300", "62030066")]);
+    let file = &mut session.ecu.as_mut().unwrap().file;
+    let mut button = screen().buttons.remove(0);
+    button.send.clear();
+    for (name, bytes) in [("A", "2E030000"), ("B", "2E020000")] {
+        file.requests
+            .push(serde_json::from_value(json!({"name":name,"sentbytes":bytes})).unwrap());
+        button.send.push(crate::db::Send {
+            request: name.into(),
+            delay: "0".into(),
+        });
+    }
+    let dialog = Arc::new(Dialog {
+        failure: Some(Failure::Cancelled),
+        ..Dialog::default()
+    });
+    session.backup = Some(dialog.clone());
+    assert!(session.press_button(&button, &BTreeMap::new()).is_err());
+    let saved = dialog.saved.lock().unwrap();
+    let records = serde_json::to_value(&saved[0].settings).unwrap();
+    for (number, bytes) in [(0x0200, "55"), (0x0300, "66")] {
+        let record = records
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["record"]["standard"] == number)
+            .unwrap();
+        assert_eq!(record["values"], json!({}));
+        assert_eq!(record["bytes"], bytes);
+    }
+    assert_eq!(writes(&session), 0);
 }
 
 #[test]

@@ -264,7 +264,7 @@ pub async fn clear_ecu_faults(
     work(app, move |state, app| {
         let (file, target) = resolve(state, &address, bus)?;
         let current = target.ok_or("This control unit cannot be cleared.")?;
-        let expert = state.expert && session(state)?.expert;
+        let expert = state.write_mode.is_some() && session(state)?.expert;
         state
             .fault_clears
             .consume(expert, &current, &confirmation)?;

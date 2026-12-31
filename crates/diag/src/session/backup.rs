@@ -1,6 +1,7 @@
 //! A backup is scoped to the proposed change. No screen values or proposed
 //! inputs are a source of original values.
 use super::*;
+use sha2::{Digest, Sha256};
 use std::time::SystemTime;
 
 pub enum Choice {
@@ -27,17 +28,40 @@ pub trait Prompt: Send + Sync {
 #[derive(Clone)]
 pub struct Backup {
     pub unit: String,
-    pub address: String,
-    pub ident: AutoIdent,
+    pub target: Found,
+    pub second_line: Option<bool>,
+    pub vehicle_fingerprint: String,
     pub time: SystemTime,
     pub settings: Vec<Original>,
 }
 
 #[derive(Clone, Serialize)]
 pub struct Original {
+    pub record: Option<Record>,
     /// Keep the entire original payload, including unnamed and reserved bits.
     pub bytes: Option<String>,
     pub values: BTreeMap<String, Option<String>>,
+}
+
+// The two numbering spaces must stay distinct even for the same numeric
+// value. Keep this machine key separate from the human-readable settings.
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Record {
+    Standard(u16),
+    Local(u8),
+}
+
+impl Record {
+    fn read(self) -> Vec<u8> {
+        match self {
+            Self::Standard(id) => {
+                let [hi, lo] = id.to_be_bytes();
+                vec![0x22, hi, lo]
+            }
+            Self::Local(id) => vec![0x21, id],
+        }
+    }
 }
 
 pub(super) enum Source<'a> {
@@ -94,7 +118,7 @@ impl<A: Adapter> Session<A> {
             Choice::Save => {}
         }
         loop {
-            self.verify_change(found, writes[0])?;
+            let vin = self.verify_change(found, writes[0])?;
             let file = match source {
                 Source::Editor => self.ecu.as_ref().map(|ecu| &ecu.file),
                 Source::Utility(file) => file,
@@ -102,8 +126,9 @@ impl<A: Adapter> Session<A> {
             let backup = Backup {
                 time: SystemTime::now(),
                 unit: file.map(|file| file.name.clone()).unwrap_or_default(),
-                address: found.address.clone(),
-                ident: found.ident.clone(),
+                target: found.clone(),
+                second_line: self.can_line(),
+                vehicle_fingerprint: hex::lower(&Sha256::digest(vin.as_bytes())),
                 settings: writes
                     .iter()
                     .map(|write| original(&mut self.adapter, file, write))
@@ -133,15 +158,22 @@ fn original(
     write: &[u8],
 ) -> Result<Original, elm::Error> {
     let mut original = Original {
+        record: match write {
+            [0x2e, hi, lo, ..] => Some(Record::Standard(u16::from_be_bytes([*hi, *lo]))),
+            [0x3b, id, ..] => Some(Record::Local(*id)),
+            _ => None,
+        },
         bytes: None,
         values: BTreeMap::new(),
     };
-    let read = match write {
-        [0x2e, hi, lo, _, ..] => vec![0x22, *hi, *lo],
-        [0x3b, id, _, ..] => vec![0x21, *id],
-        _ => return Ok(original),
+    let Some(record) = original.record else {
+        return Ok(original);
     };
+    let read = record.read();
     let header = read.len();
+    if write.len() <= header {
+        return Ok(original);
+    }
     let reply = match adapter.request(&read) {
         Ok(bytes)
             if bytes.len() >= write.len()

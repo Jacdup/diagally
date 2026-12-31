@@ -80,7 +80,7 @@ impl<A: Adapter> Session<A> {
         &mut self,
         found: &Found,
         request: &[u8],
-    ) -> Result<(), elm::Error> {
+    ) -> Result<String, elm::Error> {
         let denied = elm::Error::UnverifiedTarget;
         // Standard clearing is only available through the confirmed OBD set.
         if request.first() == Some(&obd::CLEAR) || !self.recently_verified(found) {
@@ -109,7 +109,7 @@ impl<A: Adapter> Session<A> {
             self.connection.pending = None;
             return Err(denied);
         }
-        Ok(())
+        vin.ok_or(denied)
     }
 
     /// Plugins select a definition. A macro must establish its own physical

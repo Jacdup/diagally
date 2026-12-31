@@ -131,7 +131,7 @@ pub async fn run_macro(
     control.stop.store(false, Ordering::Relaxed);
     *control.key.lock().unwrap_or_else(|e| e.into_inner()) = None;
     work(app, move |state, app| {
-        if !state.expert {
+        if state.write_mode.is_none() {
             return Err("Write Mode needed".into());
         }
         let file = PathBuf::from(&path);
