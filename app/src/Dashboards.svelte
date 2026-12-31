@@ -5,7 +5,8 @@
   import Segmented from "./Segmented.svelte";
   import { operating } from "./operations";
   import { defaultGauges, availableGauges, savedGauges, savedStyle, suggestedReadings, trendSeconds, type Sample } from "./dashboards";
-  import { gaugeKey, identify, type VehicleProfile } from "./vehicleProfiles";
+  import { chooseGauges, dashboardProfile, gaugeKey, type VehicleProfile } from "./vehicleProfiles";
+  import { report } from "./notice.svelte";
   import { identifyForReport, reportVin } from "./diagnosticReport";
   import { interrupted, sample, visibleSample, type Live } from "./live";
   import { s } from "./strings";
@@ -22,17 +23,19 @@
     onselection?: (pids: number[]) => void;
   } = $props();
 
-  // Each screen has its own saved selection.
-  const key = $derived(logTable ? "logValues" : gaugeKey(profile));
   let search = $state("");
 
   /** The values the engine supports; null until it has said. */
   let pids = $state.raw<ObdPid[] | null>(null);
   /** Why the engine couldn't be found. */
   let failed = $state("");
-  /** The gauges chosen, in order; kept for other cars where this one lacks some. */
+  // The old shared gauges are a read-only starting point for new profiles.
   const defaults = savedGauges(localStorage.getItem("gauges"), defaultGauges);
-  let chosen = $derived(savedGauges(localStorage.getItem(key), logTable ? [] : defaults));
+  let chosen = $derived.by(() => {
+    if (logTable) return savedGauges(localStorage.getItem("logValues"), []);
+    const key = gaugeKey(profile);
+    return key ? savedGauges(localStorage.getItem(key), defaults) : profile?.gauges ?? defaults;
+  });
   let style = $state(savedStyle(localStorage.getItem("dashboardStyle")));
   let samples = $state.raw<Sample[]>([]);
   $effect(() => localStorage.setItem("dashboardStyle", style));
@@ -42,8 +45,6 @@
   const visible = $derived(visibleSample(live, now));
   /** While the screen is shown. */
   let shown = true;
-
-  $effect(() => localStorage.setItem(key, JSON.stringify(chosen)));
 
   const gauges = $derived(availableGauges(chosen, pids ?? []));
   const suggestions = $derived(search.trim() ? [] : suggestedReadings(pids ?? [], chosen));
@@ -65,15 +66,23 @@
 
   let manufacturers = $state.raw<Manufacturer[]>([]);
   let manufacturer = $state<Manufacturer | "">("");
-  let manufacturerGeneration = 0;
+  let manufacturerGeneration: number | undefined;
 
   async function discover(selection?: ManufacturerSelection) {
     const supported = await api.obdPids(selection);
-    // A direct visit can be the first discovery on a connection. Try once,
-    // before polling, and never replace a manual choice or a conflict.
-    if (shown && !logTable && !demo && !manufacturerGeneration && !profile?.identity && !profile?.choice) {
-      const info = await identifyForReport(api.vehicleInformation);
-      if (shown && info) profile = identify(reportVin(info), false, localStorage);
+    if (shown && !logTable) {
+      if (manufacturerGeneration !== supported.generation) {
+        pids = null;
+        samples = [];
+        live = { reading: null, last: null, error: "" };
+      }
+      const current = await dashboardProfile(profile, manufacturerGeneration, supported.generation,
+        !!demo, localStorage, async () => {
+          const info = await identifyForReport(api.vehicleInformation);
+          return info && reportVin(info);
+        });
+      if (!shown) return supported.generation;
+      profile = current;
     }
     pids = supported.pids;
     manufacturers = supported.manufacturers;
@@ -84,7 +93,7 @@
   }
 
   function useManufacturer() {
-    if (manufacturer) start({ manufacturer, generation: manufacturerGeneration });
+    if (manufacturer && manufacturerGeneration !== undefined) start({ manufacturer, generation: manufacturerGeneration });
   }
 
   const hasPids = $derived(Boolean(pids?.length));
@@ -138,6 +147,12 @@
   function toggle(id: number) {
     if ($operating) return;
     chosen = chosen.includes(id) ? chosen.filter((v) => v !== id) : [...chosen, id];
+    try {
+      if (logTable) localStorage.setItem("logValues", JSON.stringify(chosen));
+      else if (profile) profile = chooseGauges(profile, chosen, localStorage);
+    } catch {
+      report(s.vehicleProfile.failed);
+    }
     onselection?.(availableGauges(chosen, pids ?? []).map((pid) => pid.id));
   }
 
@@ -155,7 +170,7 @@
   {#if !logTable}
     <div class="toolbar">
       <h2>{s.screens.dashboards}</h2>
-      {#if profile?.choice}<span>{profile.choice.make} {profile.choice.model}</span>{/if}
+      {#if pids && profile?.choice}<span>{profile.choice.make} {profile.choice.model}</span>{/if}
       <span class="grow"></span>
       <Segmented label={s.dashboards.style} options={s.dashboards.styles}
         icons={{ instruments: "dashboards", digital: "digital" }}

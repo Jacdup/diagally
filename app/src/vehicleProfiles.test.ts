@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { reportVin } from "./diagnosticReport.ts";
-import { identify, confirmProfile, suggestedProject, gaugeKey } from "./vehicleProfiles.ts";
-import { suggestedReadings } from "./dashboards.ts";
+import { identify, confirmProfile, suggestedProject, gaugeKey, chooseGauges, dashboardProfile } from "./vehicleProfiles.ts";
+import { suggestedReadings, savedGauges } from "./dashboards.ts";
 
 const first = "UU1HSTEST00000001";
 const second = "UU1HSTEST00000002";
@@ -23,7 +23,7 @@ test("a suggestion never becomes a selection until confirmed, and a correction w
   const car = identify(live(first, first), false, saved);
   assert.deepEqual(car.hint, { make: "Dacia", model: "Duster" });
   assert.equal(car.choice, undefined);
-  assert.equal(gaugeKey(car), "gauges");
+  assert.equal(gaugeKey(car), undefined);
   assert.equal(saved.entries.size, 0);
   const chosen = confirmProfile(car, car.hint, saved);
   assert.deepEqual(identify(live(first), false, saved).choice, car.hint);
@@ -44,6 +44,46 @@ test("two cars on one adapter never inherit each other's profile or dashboard", 
   const chosen = confirmProfile(other, { make: "Two", model: "B" }, saved);
   assert.notEqual(gaugeKey(car), gaugeKey(chosen));
   assert.deepEqual(identify(live(first), false, saved, chosen).choice, car.choice);
+});
+
+test("first dashboard discovery replaces a temporary choice and rediscovery checks the new car", async () => {
+  const saved = storage();
+  const car = confirmProfile(identify(live(first), false, saved), { make: "One", model: "A" }, saved);
+  const other = confirmProfile(identify(live(second), false, saved), { make: "Two", model: "B" }, saved);
+  const manual = confirmProfile(identify(live(null), false, saved), { make: "Local", model: "" }, saved);
+  const discover = (previous, last, generation, read) =>
+    dashboardProfile(previous, last, generation, false, saved, read);
+  assert.deepEqual(await discover(manual, undefined, 1, async () => live(null)), manual);
+  const found = await discover(manual, undefined, 1, async () => live(first));
+  assert.deepEqual(found, car);
+  assert.equal(await discover(found, 1, 1, () => assert.fail("repeated lookup")), found);
+  assert.deepEqual(await discover(found, 1, 2, async () => live(second)), other);
+  assert.equal((await discover(found, 1, 2, async () => undefined)).choice, undefined);
+  assert.equal((await discover(manual, 1, 2, async () => live(null))).choice, undefined);
+});
+
+test("two temporary connections and Demo keep gauge edits in memory and leave defaults intact", () => {
+  const saved = storage();
+  saved.setItem("gauges", "[12]");
+  const selection = profile => profile.gauges ?? savedGauges(saved.getItem(gaugeKey(profile) ?? "gauges"));
+  for (const [demo, reading, id] of [
+    [false, live(null), 5], [false, live(null), 7], [false, live(first, second), 8], [true, live(first), 9],
+  ]) {
+    const temporary = identify(reading, demo, saved);
+    assert.deepEqual(selection(temporary), [12]);
+    const changed = chooseGauges(temporary, [id], saved);
+    assert.deepEqual(selection(identify(reading, demo, saved, changed)), [id]);
+    assert.deepEqual(selection(identify(reading, !demo, saved, changed)), [12]);
+  }
+  assert.deepEqual([...saved.entries], [["gauges", "[12]"]]);
+  const unconfirmed = chooseGauges(identify(live(first), false, saved), [17], saved);
+  assert.deepEqual(selection(identify(live(first), false, saved)), [12]);
+  const car = confirmProfile(unconfirmed, unconfirmed.hint, saved);
+  assert.deepEqual(selection(identify(live(first), false, saved)), [17]);
+  chooseGauges(car, [66], saved);
+  assert.deepEqual(selection(identify(live(first), false, saved)), [66]);
+  assert.deepEqual(selection(identify(live(second), false, saved)), [12]);
+  assert.equal(saved.getItem("gauges"), "[12]");
 });
 
 test("missing, placeholder, conflicting and Demo identities never access a saved choice", () => {

@@ -8,6 +8,8 @@ export type VehicleProfile = {
   key?: string;
   hint?: Vehicle;
   choice?: Vehicle;
+  /** Edits before confirmation stay with this identity on this connection. */
+  gauges?: readonly number[];
 };
 
 // Offline hints only. A manufacturer prefix alone can't identify a model.
@@ -47,26 +49,48 @@ export function identify(
 ): VehicleProfile {
   const identity = demo ? "demo" : conflicts.length
     ? JSON.stringify(conflicts.map(row => row.vin).sort()) : value ?? "";
+  const same = previous?.identity === identity ? previous : undefined;
   if (!demo && !conflicts.length && value && /^[A-HJ-NPR-Z0-9]{17}$/.test(value) && !/^(.)\1+$/.test(value)) {
     const key = "vehicle:" + value;
-    return { identity, key, hint: hintFor(value), choice: savedChoice(storage, key) };
+    const choice = savedChoice(storage, key);
+    return { identity, key, hint: hintFor(value), choice, gauges: choice ? undefined : same?.gauges };
   }
-  return { identity, choice: previous?.identity === identity ? previous.choice : undefined };
+  return { identity, choice: same?.choice, gauges: same?.gauges };
+}
+
+/** Discovery may be the first opportunity to read a VIN. Across generations
+ * even identical missing numbers belong to separate connections. */
+export async function dashboardProfile(
+  previous: VehicleProfile | undefined, last: number | undefined, generation: number,
+  demo: boolean, storage: Preferences, read: () => Promise<ReturnType<typeof reportVin> | undefined>,
+) {
+  if (last === generation && previous) return previous;
+  const vin = demo ? undefined : await read();
+  return identify(vin ?? { value: null, conflicts: [] }, demo, storage, last === undefined ? previous : undefined);
 }
 
 export function confirmProfile(profile: VehicleProfile, choice: Vehicle | undefined, storage: Preferences): VehicleProfile {
   if (profile.key) {
-    if (choice) storage.setItem(profile.key, JSON.stringify(choice));
-    else {
+    if (choice) {
+      storage.setItem(profile.key, JSON.stringify(choice));
+      if (profile.gauges) storage.setItem(profile.key + ":gauges", JSON.stringify(profile.gauges));
+    } else {
       storage.removeItem(profile.key);
       storage.removeItem(profile.key + ":gauges");
     }
   }
-  return { ...profile, choice };
+  return { ...profile, choice, gauges: choice && !profile.key ? profile.gauges : undefined };
 }
 
 export function gaugeKey(profile?: VehicleProfile) {
-  return profile?.choice && profile.key ? profile.key + ":gauges" : "gauges";
+  return profile?.choice && profile.key ? profile.key + ":gauges" : undefined;
+}
+
+export function chooseGauges(profile: VehicleProfile, gauges: readonly number[], storage: Preferences): VehicleProfile {
+  const key = gaugeKey(profile);
+  if (!key) return { ...profile, gauges };
+  storage.setItem(key, JSON.stringify(gauges));
+  return profile;
 }
 
 /** Project names may include a generation or trim after the model. Don't

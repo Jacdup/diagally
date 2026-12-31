@@ -1,8 +1,10 @@
 # Vehicle profiles
 
-Overview uses the same standard identification reads as the diagnostic report. Connecting alone leaves emissions discovery idle. Opening Dashboards can discover the car first, so it also checks for a VIN after discovery if identification is still pending. Live readings come from the current connection's capabilities.
+Overview uses the same standard identification reads as the diagnostic report. Connecting alone leaves emissions discovery idle. Dashboards checks for a VIN on first discovery and again if the connection changes. Live readings come from the current connection's capabilities.
 
 The app stores a confirmed make and model under `vehicle:<VIN>` in local webview storage and the dashboard selection under `vehicle:<VIN>:gauges`. **Forget vehicle** removes both. Saved scans, trips, logs and reports are independent. An adapter address, a saved scan or a database match cannot restore a profile. A manual choice without a reliable VIN lasts only while the same identity and connection remain active. Demo never looks up a saved profile.
+
+The previous shared dashboard selection supplies defaults. Changes in Demo or on an unconfirmed vehicle stay in memory for that identity and connection. Confirming a reliable VIN saves any gauge choices already made for that VIN.
 
 ## Offline suggestions
 
