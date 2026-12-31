@@ -412,7 +412,8 @@ export const api = {
   /** Sends a request typed in hex to the open ECU; its reply, in hex. */
   sendCommand: (command: string) => operations.run(() => invoke<string>("send_command", { command })),
   testerPresent: () => invoke<void>("tester_present"),
-  setExpert: (on: boolean) => operations.run(() => invoke<void>("set_expert", { on })),
+  setExpert: (on: boolean, labels: typeof import("./strings").s.backup) =>
+    operations.run(() => invoke<void>("set_expert", { on, labels })),
   systems: () => invoke<Systems>("list_systems"),
   /** The scanned ECUs taking part in `system`: those with a role first. */
   systemEcus: (system: System) => invoke<Taking[]>("system_ecus", { system }),
@@ -440,7 +441,7 @@ export const api = {
   inspectionCounters: () => invoke<InspectionCounters>("inspection_counters"),
   obdReadiness: () => invoke<Readiness[]>("obd_readiness"),
   obdFaults: () => invoke<ObdFaults>("obd_faults"),
-  /** Only a live, exact match with a fresh confirmation can be cleared. */
+  /** Clear only the unit from this connection's confirmed fault reading. */
   clearEcuFaults: ({ address, bus }: Card, confirmation: string) =>
     invoke<void>("clear_ecu_faults", { address, bus, confirmation }),
   readEcuFaults: ({ address, bus }: Card) => invoke<EcuReading>("read_ecu_faults", { address, bus }),

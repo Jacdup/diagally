@@ -42,6 +42,16 @@ Each reading shows when it was collected. Refreshing readiness leaves the time o
 > [!WARNING]
 > Leave **Settings → Write Mode** off for normal checks. Changing a setting in the car can disable a vehicle function. Save a report before clearing faults. Clearing emissions codes resets self-tests. Permanent codes remain until the car passes its tests.
 
+### Save settings before a change
+
+In **ECU Edit**, open the unit and wait for a live value or read its faults. Once a read succeeds, you can make changes in **Write Mode** on that connection. This also works in Demo and with a manually chosen definition. Check the readings before you proceed. Different versions of a unit can return the same data.
+
+Diagally offers **Save backup** before a configuration change. Choose a new file name. Diagally reads the current settings even if the screen shows an older value. Keep the adapter connected to the same vehicle throughout. Diagally does not check the vehicle’s identity again.
+
+Open the JSON file in a text editor to see the control unit, time in UTC, original values and their stored bytes. Each record has a number so you can tell unnamed settings apart. A missing reading appears as `null`. The file includes connection details and may include a fingerprint derived from a VIN already read from the unit. Keep it private because the fingerprint and settings can identify the car. Diagally cannot restore it automatically.
+
+If a reading is incomplete, saving fails or you cancel the file picker, the change stops. **Try again** reads the settings again. **Cancel** leaves the pending change unsent. **Change without backup** skips saving for that change. A macro or plugin can ask separately for each change. Cancelling a later one leaves earlier changes in place.
+
 ## Watch and record readings
 
 ![Example gauges showing speed, engine speed, coolant temperature, fuel, intake air and battery voltage](images/dashboard.png)
@@ -74,7 +84,7 @@ A control unit (ECU) manages part of the car, such as the engine. You supply the
 | Connected but no readings | Check the ignition and adapter selection. Standard fault scans, gauges and trip recording need a CAN connection. |
 | Missing control unit | Check the vehicle and database, then **Scan again**. Some units may not respond. |
 | No dashboard values | If a manufacturer list appears, choose the make and select **Load gauges**. For compatible Suzuki cars, use **500 kbit/s** and choose **Suzuki** if prompted. Check the readings against the car’s instruments. |
-| Cannot change a setting or clear an individual unit’s faults | Run a fresh vehicle scan and use an exact match within five minutes. The unit must confirm the same vehicle and identity. Saved scans and manual choices allow reads only. |
-| Cannot clear emissions faults | Choose **Read again**. Every selected unit must confirm the same vehicle and report its own calibration details. If one cannot be verified, clearing stays unavailable. |
+| Cannot change a setting or clear an individual unit’s faults | Turn on Write Mode and read data from that unit on this connection. A new connection needs a new reading. Read the faults again if the confirmation has expired. |
+| Cannot clear emissions faults | Choose **Read again** and confirm which units to clear. Only units that returned stored or pending fault data can be cleared. |
 
 [Back to the overview](../README.md)

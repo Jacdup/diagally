@@ -617,6 +617,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serialport",
+ "sha2 0.10.9",
  "zip",
 ]
 
@@ -632,6 +633,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
+ "time",
 ]
 
 [[package]]

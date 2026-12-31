@@ -27,7 +27,7 @@
       return;
     }
     try {
-      await api.setExpert(on);
+      await api.setExpert(on, s.backup);
       expert = on;
     } catch (error) {
       box.checked = expert;

@@ -6,6 +6,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod authoring;
+mod backup;
 mod dashboards;
 mod diagnostics;
 mod history;
@@ -129,8 +130,8 @@ struct Loaded {
 
 #[derive(Default)]
 struct State {
-    /// Allows requests that can change the ECU; off at every start.
-    expert: bool,
+    /// Write Mode is enabled only while its backup prompt is installed.
+    write_mode: Option<std::sync::Arc<dyn session::backup::Prompt>>,
     /// What `session` was opened on, to open it again.
     adapter: String,
     can_rate: Option<elm::CanBitRate>,
@@ -437,7 +438,7 @@ fn on_session<T>(
     run_job(
         state,
         kind,
-        state.expert,
+        state.write_mode.is_some(),
         |state| {
             job(state
                 .session
@@ -617,8 +618,7 @@ async fn connect(
             .insert(adapter.clone(), state.profile.clone());
         settings.adapter = adapter;
         save_settings(app, &settings);
-        let mut session = Session::new(link);
-        session.expert = state.expert;
+        let mut session = state.new_session(link);
         // As in ddt4all, the demo isn't logged.
         if state.adapter != SIMULATOR
             && let Some(log) = log_dir(app).and_then(|dir| ScreenLog::in_dir(&dir).ok())
@@ -646,7 +646,7 @@ async fn open_database(app: AppHandle, database: String) -> Result<Vehicles> {
         let mut settings = load_settings(app);
         settings.database = database;
         save_settings(app, &settings);
-        session(state)?.discovered_mut().clear();
+        session(state)?.forget_vehicle();
         invalidate_vehicle(state, app, InventoryChange::VehicleChanged);
         let opened = Vehicles {
             vehicles: vehicles(&db),
@@ -684,7 +684,7 @@ fn reset(state: &mut State) {
         session.close();
     }
     *state = State {
-        expert: state.expert,
+        write_mode: state.write_mode.take(),
         ..State::default()
     };
 }
@@ -716,10 +716,7 @@ async fn scan(app: AppHandle, vehicle: String, request: u32) -> Result<Vec<Card>
             let _ = app.emit("scan-progress", progress);
         });
         match scanned {
-            Ok(scanned) => {
-                state.fault_clears.live_scan = true;
-                Ok(scanned.iter().map(|ecu| card(db, ecu)).collect())
-            }
+            Ok(scanned) => Ok(scanned.iter().map(|ecu| card(db, ecu)).collect()),
             Err(e) => Err(recover(state, app, e)),
         }
     })
@@ -814,7 +811,9 @@ async fn load_car(app: AppHandle, name: String) -> Result<Loaded> {
             .ok_or("That car is no longer saved")?;
         let db = state.db.as_ref().ok_or(NO_DATABASE)?;
         let cards = car.ecus.iter().map(|ecu| card(db, ecu)).collect();
-        *session(state)?.discovered_mut() = car.ecus;
+        let session = session(state)?;
+        session.forget_vehicle();
+        *session.discovered_mut() = car.ecus;
         state.fault_clears = Default::default();
         // A closest-match search goes by the car's vehicle, as after its scan.
         let mut settings = load_settings(app);
@@ -1188,7 +1187,7 @@ async fn adapter_activity(app: AppHandle) -> Result<serde_json::Value> {
 async fn adapter_query(app: AppHandle, line: String) -> Result<String> {
     let query = elm::status_query(&line).ok_or("Unsupported query")?;
     work(app, move |state, app| {
-        if !state.expert {
+        if state.write_mode.is_none() {
             return Err("Write Mode needed".into());
         }
         on_session(state, app, Job::Definition, |s| {
@@ -1258,11 +1257,19 @@ async fn tester_present(app: AppHandle) -> Result<()> {
 }
 
 #[tauri::command]
-async fn set_expert(app: AppHandle, on: bool) -> Result<()> {
-    work(app, move |state, _| {
-        state.expert = on;
+async fn set_expert(app: AppHandle, on: bool, labels: backup::Labels) -> Result<()> {
+    work(app, move |state, app| {
+        state.write_mode = if on {
+            Some(std::sync::Arc::new(backup::Dialog {
+                app: app.clone(),
+                labels,
+            }))
+        } else {
+            None
+        };
         if let Some(session) = &mut state.session {
-            session.expert = on;
+            session.expert = state.write_mode.is_some();
+            session.backup = state.write_mode.clone();
         }
         Ok(())
     })
@@ -1376,6 +1383,13 @@ fn invalidate_vehicle(state: &mut State, app: &AppHandle, change: InventoryChang
 }
 
 impl State {
+    fn new_session(&self, link: Box<dyn Adapter + Send>) -> DiagSession {
+        let mut session = Session::new(link);
+        session.expert = self.write_mode.is_some();
+        session.backup = self.write_mode.clone();
+        session
+    }
+
     fn found(&self) -> &[Found] {
         self.session.as_ref().map_or(&[], Session::discovered)
     }
@@ -1384,6 +1398,60 @@ impl State {
 #[cfg(test)]
 mod recovery_tests {
     use super::*;
+
+    #[test]
+    fn write_mode_still_offers_a_backup_after_connect_and_reconnect() {
+        use session::backup::{Backup, Choice, Failure, Prompt};
+        struct Cancel;
+        impl Prompt for Cancel {
+            fn choose(&self) -> Choice {
+                Choice::Cancel
+            }
+            fn save(&self, _: &Backup) -> std::result::Result<(), Failure> {
+                unreachable!()
+            }
+            fn retry(&self, _: Failure) -> bool {
+                unreachable!()
+            }
+        }
+        let mut db = Database::empty();
+        db.ecus.insert(
+            "doors.json".into(),
+            diag::db::EcuEntry {
+                name: "Doors".into(),
+                group: "Doors".into(),
+                address: "26".into(),
+                protocol: Protocol::Can,
+                projects: vec!["X84".into()],
+                autoidents: vec![AutoIdent {
+                    diagnostic_version: "12".into(),
+                    supplier_code: "TEST".into(),
+                    soft_version: "1234".into(),
+                    version: "1000".into(),
+                }],
+            },
+        );
+        let mut state = State {
+            write_mode: Some(std::sync::Arc::new(Cancel)),
+            ..State::default()
+        };
+        for _ in 0..2 {
+            reset(&mut state);
+            let mut simulated = Database::empty();
+            simulated.ecus.clone_from(&db.ecus);
+            state.session = Some(state.new_session(Box::new(Simulator::new(simulated))));
+            let session = session(&mut state).unwrap();
+            let found = session.scan(&db, Some("X84"), |_, _, _| {}).unwrap();
+            let file=EcuFile::from_json(br#"{"ecuname":"Doors","obd":{"protocol":"CAN","funcaddr":"26","send_id":"745","recv_id":"765"},"devices":[],"requests":[],"data":{}}"#).unwrap();
+            session.open_found(file, &found[0]).unwrap();
+            session.send_command(&[0x22, 0xf1, 0x94]).unwrap();
+            assert!(matches!(
+                session.send_command(&[0x2e, 1, 0, 7]),
+                Err(Error::Adapter(elm::Error::BackupStopped))
+            ));
+            reset(&mut state);
+        }
+    }
 
     #[test]
     fn choosing_a_definition_after_changing_projects_cannot_restore_old_units() {

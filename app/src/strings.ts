@@ -261,7 +261,7 @@ const en = {
     noMonitors: "The engine reports no self-tests.",
     refresh: "Read again",
     expertToClear: "Clearing needs Write Mode.",
-    unverified: "Some control units could not be verified. Read the faults again before clearing.",
+    unverified: "Read the faults again before clearing.",
     confirmClear:
       "Clear OBD emissions faults and reset self-tests? Permanent codes and manufacturer-specific UDS faults will remain. Selected ECUs",
     monitors: {
@@ -1377,6 +1377,17 @@ const en = {
     messageList: "Message list",
     frame: "Frame",
     start: "Start",
+  },
+  backup: {
+    title: "Original settings",
+    question: "Save the current settings to a file before making this change?",
+    save: "Save backup",
+    skip: "Change without backup",
+    cancel: "Cancel",
+    retry: "Try again",
+    cancelled: "Backup cancelled. Try saving again or cancel the change.",
+    failed: "The backup could not be saved. Try a new file name or another folder.",
+    incomplete: "Some settings could not be read. The file marks missing values as null. Try again or cancel the change.",
   },
   settingsPanel: {
     theme: "Theme",

@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use diag::db::{Addressing, EcuEntry, EcuFile, Fault, Match, Obd, Protocol};
+use diag::db::{Addressing, EcuFile, Fault, Obd, Protocol};
 use diag::identification::{READ_BUDGET, VehicleInformation};
 use diag::obd;
 use diag::session::{Error, Found, Session};
@@ -89,7 +89,15 @@ pub async fn clear_obd_faults(
     confirmation: String,
 ) -> Result<Vec<obd::ClearResult>> {
     work(app, move |state, app| {
-        let (results, lost) = session(state)?.clear_obd(&confirmation).map_err(text)?;
+        let (results, lost) =
+            session(state)?
+                .clear_obd(&confirmation)
+                .map_err(|error| match error {
+                    Error::Adapter(diag::elm::Error::UnverifiedTarget) => {
+                        "Read the faults again before clearing.".to_owned()
+                    }
+                    other => text(other),
+                })?;
         if lost {
             recover(state, app, Error::Adapter(diag::elm::Error::Desynchronized));
         }
@@ -120,8 +128,6 @@ struct Pending {
 
 #[derive(Default)]
 pub struct FaultClears {
-    // An exact match restored from a saved car is not evidence about this connection.
-    pub live_scan: bool,
     pending: Vec<Pending>,
 }
 
@@ -131,11 +137,8 @@ impl FaultClears {
             .retain(|p| p.target.found.address != address || p.target.found.bus != bus);
     }
 
-    fn issue(&mut self, target: Target) -> Option<String> {
+    fn issue(&mut self, target: Target) -> String {
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        if !self.live_scan || !matches!(target.found.definition, Some((_, Match::Exact))) {
-            return None;
-        }
         let token = format!(
             "ecu-{}-{}",
             target.generation,
@@ -146,7 +149,7 @@ impl FaultClears {
             token: token.clone(),
             issued: Instant::now(),
         });
-        Some(token)
+        token
     }
 
     fn consume(&mut self, expert: bool, current: &Target, token: &str) -> Result<()> {
@@ -160,11 +163,7 @@ impl FaultClears {
         if !expert {
             return Err("Clearing needs Write Mode.".into());
         }
-        if !self.live_scan
-            || !matches!(current.found.definition, Some((_, Match::Exact)))
-            || pending.target != *current
-            || pending.issued.elapsed() >= Duration::from_secs(300)
-        {
+        if pending.target != *current || pending.issued.elapsed() >= Duration::from_secs(300) {
             return Err(stale.into());
         }
         Ok(())
@@ -189,37 +188,25 @@ fn resolve(
     let generation = session(state)?.generation();
     let db = state.db.as_mut().ok_or(NO_DATABASE)?;
     let file = db.ecu_file(href).map_err(text)?;
-    let entry = db.ecus.get(href);
-    Ok(routed_definition(generation, found, entry, file))
+    Ok(routed_definition(generation, found, file))
 }
 
 fn routed_definition(
     generation: u64,
     found: Found,
-    entry: Option<&EcuEntry>,
     mut file: EcuFile,
 ) -> (EcuFile, Option<Target>) {
-    // Identification can match another address. Check both original sources
-    // before the scanned CAN route replaces the file's protocol and address.
-    let matches = |protocol, address: &str| {
-        protocol == found.bus && address.eq_ignore_ascii_case(&found.address)
-    };
-    let verified = entry.is_some_and(|e| matches(e.protocol, &e.address))
-        && matches(file.obd.protocol, &file.obd.address);
     found.apply_can_route(&mut file);
-    let target = if verified {
-        file.fault_clear_request()
-            .ok()
-            .filter(|request| request.first() == Some(&0x14))
-            .map(|request| Target {
-                generation,
-                found,
-                route: file.obd.clone(),
-                request,
-            })
-    } else {
-        None
-    };
+    let target = file
+        .fault_clear_request()
+        .ok()
+        .filter(|request| request.first() == Some(&0x14))
+        .map(|request| Target {
+            generation,
+            found,
+            route: file.obd.clone(),
+            request,
+        });
     (file, target)
 }
 
@@ -237,14 +224,7 @@ pub async fn read_ecu_faults(app: AppHandle, address: String, bus: Protocol) -> 
         let confirmation = if faults.is_empty() {
             None
         } else {
-            target
-                .filter(|target| {
-                    state
-                        .session
-                        .as_ref()
-                        .is_some_and(|s| s.recently_verified(&target.found))
-                })
-                .and_then(|target| state.fault_clears.issue(target))
+            target.map(|target| state.fault_clears.issue(target))
         };
         Ok(EcuReading {
             faults,
@@ -264,7 +244,7 @@ pub async fn clear_ecu_faults(
     work(app, move |state, app| {
         let (file, target) = resolve(state, &address, bus)?;
         let current = target.ok_or("This control unit cannot be cleared.")?;
-        let expert = state.expert && session(state)?.expert;
+        let expert = state.write_mode.is_some() && session(state)?.expert;
         state
             .fault_clears
             .consume(expert, &current, &confirmation)?;
@@ -423,6 +403,7 @@ pub async fn save_diagnostics(app: AppHandle, html: String) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use diag::db::Match;
     fn example(matched: Match) -> Target {
         Target {
             generation: 1,
@@ -439,73 +420,10 @@ mod tests {
     }
 
     #[test]
-    fn cross_address_exact_match_can_read_on_the_scanned_route_but_cannot_clear() {
-        use diag::db::{AutoIdent, Database};
+    fn confirms_the_route_used_for_the_fault_read_even_for_manual_definitions() {
         use diag::session::CanRoute;
-
-        let mut db = Database::empty();
-        let ident = AutoIdent {
-            diagnostic_version: "01".into(),
-            supplier_code: "ABC".into(),
-            soft_version: "0010".into(),
-            version: "0001".into(),
-        };
-        db.ecus.insert(
-            "example".into(),
-            EcuEntry {
-                name: "Example".into(),
-                group: String::new(),
-                projects: vec![],
-                protocol: Protocol::Can,
-                address: "02".into(),
-                autoidents: vec![ident.clone()],
-            },
-        );
-        let (href, matched) = db.identify(Protocol::Can, "01", &ident).unwrap();
-        assert_eq!(matched, Match::Exact);
-        let found = Found {
-            address: "01".into(),
-            bus: Protocol::Can,
-            ident,
-            definition: Some((href.into(), matched)),
-            can_route: Some(CanRoute {
-                tx: "701".into(),
-                rx: "709".into(),
-            }),
-        };
-        let mut entry = db.ecus[href].clone();
-        let mut file = EcuFile::from_json(
-            br#"{"devices":[],"requests":[],"data":{},"obd":{"protocol":"CAN","funcaddr":"02"}}"#,
-        )
-        .unwrap();
-        let resolve = |entry: &EcuEntry, file: &EcuFile| {
-            routed_definition(1, found.clone(), Some(entry), file.clone())
-        };
-        let (read, target) = resolve(&entry, &file);
-        assert_eq!(read.obd.address, "01");
-        assert_eq!(read.obd.send_id, "701");
-        assert_eq!(read.obd.recv_id, "709");
-        assert!(target.is_none());
-
-        // Neither source alone can authorize a clear.
-        file.obd.address = "01".into();
-        assert!(resolve(&entry, &file).1.is_none());
-        entry.address = "01".into();
-        let (_, target) = resolve(&entry, &file);
-        assert_eq!(target.unwrap().route, read.obd);
-        file.obd.address = "02".into();
-        assert!(resolve(&entry, &file).1.is_none());
-        file.obd.address = "01".into();
-        file.obd.protocol = Protocol::Kwp2000;
-        assert!(resolve(&entry, &file).1.is_none());
-    }
-
-    #[test]
-    fn only_live_exact_matches_can_confirm_a_clear() {
         let mut clears = FaultClears::default();
-        assert!(clears.issue(example(Match::Exact)).is_none());
-        clears.live_scan = true;
-        for m in [
+        for matched in [
             Match::Closest,
             Match::Chosen,
             Match::Tested {
@@ -513,18 +431,31 @@ mod tests {
                 reads: 3,
             },
         ] {
-            assert!(clears.issue(example(m)).is_none());
-            let token = clears.issue(example(Match::Exact)).unwrap();
-            assert!(clears.consume(true, &example(m), &token).is_err());
+            let mut found = example(matched).found;
+            found.can_route = Some(CanRoute {
+                tx: "701".into(),
+                rx: "709".into(),
+            });
+            let file=EcuFile::from_json(br#"{"devices":[],"requests":[{"name":"ClearDiagnosticInformation.All","sentbytes":"14FFFFFF"}],"data":{},"obd":{"protocol":"CAN","funcaddr":"02"}}"#).unwrap();
+            let (read, target) = routed_definition(1, found, file);
+            let target = target.unwrap();
+            assert_eq!(read.obd.address, "01");
+            assert_eq!(read.obd.send_id, "701");
+            assert_eq!(target.route, read.obd);
+            let token = clears.issue(target);
+            assert!(
+                clears
+                    .consume(true, &example(Match::Exact), &token)
+                    .is_err()
+            );
+            let token = clears.issue(example(matched));
+            clears.consume(true, &example(matched), &token).unwrap();
         }
     }
 
     #[test]
     fn rejects_stale_changed_non_expert_and_replayed_clears_before_opening_the_ecu() {
-        let mut clears = FaultClears {
-            live_scan: true,
-            ..Default::default()
-        };
+        let mut clears = FaultClears::default();
         let exact = || example(Match::Exact);
         let mut changed = [exact(), exact(), exact(), exact(), exact()];
         changed[0].generation += 1;
@@ -533,19 +464,19 @@ mod tests {
         changed[3].request.push(0);
         changed[4].found.address = "02".into();
         for current in changed {
-            let token = clears.issue(exact()).unwrap();
+            let token = clears.issue(exact());
             assert!(clears.consume(true, &current, &token).is_err());
         }
-        let token = clears.issue(exact()).unwrap();
+        let token = clears.issue(exact());
         assert!(clears.consume(false, &exact(), &token).is_err());
         assert!(clears.consume(true, &exact(), &token).is_err());
-        let token = clears.issue(exact()).unwrap();
+        let token = clears.issue(exact());
         clears.pending[0].issued -= Duration::from_secs(301);
         assert!(clears.consume(true, &exact(), &token).is_err());
-        let token = clears.issue(exact()).unwrap();
+        let token = clears.issue(exact());
         clears.forget("01", Protocol::Can);
         assert!(clears.consume(true, &exact(), &token).is_err());
-        let token = clears.issue(exact()).unwrap();
+        let token = clears.issue(exact());
         clears.consume(true, &exact(), &token).unwrap();
         assert!(clears.consume(true, &exact(), &token).is_err());
     }

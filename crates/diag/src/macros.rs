@@ -508,7 +508,10 @@ impl<A: Adapter + ?Sized, C: Console> Machine<'_, A, C> {
                         Ok(reply) => spaced(&reply),
                         Err(e)
                             if e.requires_reconnect()
-                                || matches!(e, elm::Error::UnverifiedTarget) =>
+                                || matches!(
+                                    e,
+                                    elm::Error::UnverifiedTarget | elm::Error::BackupStopped
+                                ) =>
                         {
                             return Err(Error::Adapter(e).into());
                         }
