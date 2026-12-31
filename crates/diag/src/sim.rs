@@ -755,6 +755,70 @@ mod tests {
     }
 
     #[test]
+    fn backup_uses_the_simulated_ecu_even_when_the_display_is_stale() {
+        use crate::session::backup::{Backup, Choice, Failure, Prompt};
+        use std::sync::{Arc, OnceLock};
+
+        #[derive(Default)]
+        struct Saved(OnceLock<Backup>);
+        impl Prompt for Saved {
+            fn choose(&self) -> Choice {
+                Choice::Save
+            }
+            fn save(&self, backup: &Backup) -> Result<(), Failure> {
+                assert!(self.0.set(backup.clone()).is_ok());
+                Ok(())
+            }
+            fn retry(&self, _: Failure) -> bool {
+                panic!("backup should succeed")
+            }
+        }
+
+        // Two definitions sharing a complete identity reproduce a Demo unit
+        // that displays live data but cannot pass a unique-match check.
+        let mut db = database();
+        db.ecus
+            .insert("Twin.json".into(), db.ecus["UCH.json"].clone());
+        let mut session = Session::new(Simulator::new(database()));
+        let found = session.scan(&db, Some("X84"), |_, _, _| {}).unwrap();
+        assert!(matches!(found[0].definition, Some((_, Match::Exact))));
+        session
+            .open_found(EcuFile::from_json(UCH.as_bytes()).unwrap(), &found[0])
+            .unwrap();
+        let set_speed = |session: &mut Session<Simulator<Cursor<Vec<u8>>>>, value: &str| {
+            session.run_on_adapter(|sim| {
+                sim.file.as_mut().unwrap().1.simulation.extend([
+                    ("2101".into(), format!("6101{value}000001")),
+                    ("3B0164000001".into(), "7B01".into()),
+                ]);
+            });
+        };
+        let screen = Layout::from_json(
+            br#"{"screens": {"Main": {"displays": [{"text": "Speed", "request": "ReadSpeed"}]}}}"#,
+        )
+        .unwrap()
+        .screens
+        .remove("Main")
+        .unwrap();
+        // Load the definition and leave the display showing the old value.
+        session.read_screen(&screen).unwrap();
+        set_speed(&mut session, "32");
+        let displayed = session.read_screen(&screen).unwrap();
+        assert_eq!(
+            displayed["ReadSpeed"].values["Speed"].as_deref(),
+            Some("50")
+        );
+        set_speed(&mut session, "5A");
+        let saved = Arc::new(Saved::default());
+        session.backup = Some(saved.clone());
+        session.expert = true;
+        session.send_command(&[0x3b, 1, 100, 0, 0, 1]).unwrap();
+        let original = &saved.0.get().unwrap().settings[0];
+        assert_eq!(original.values["Speed"].as_deref(), Some("90"));
+        assert_eq!(original.bytes.as_deref(), Some("5A000001"));
+    }
+
+    #[test]
     fn live_values_hold_steady() {
         let mut session = opened();
         let screen = Layout::from_json(

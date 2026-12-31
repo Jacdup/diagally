@@ -63,13 +63,16 @@ pub async fn plugin_open(app: AppHandle, id: String) -> Result<View> {
         if state.adapter != crate::SIMULATOR {
             session
                 .run_on_adapter(|adapter| {
-                    Ecu::new(adapter, &open.file, state.expert).verify_connection()
+                    Ecu::new(adapter, &open.file, state.write_mode.is_some()).verify_connection()
                 })
                 .map_err(crate::text)?;
         }
-        let view = run(session, state.expert, &mut open, |plugin, ecu| {
-            plugin.open(ecu)
-        })?;
+        let view = run(
+            session,
+            state.write_mode.is_some(),
+            &mut open,
+            |plugin, ecu| plugin.open(ecu),
+        )?;
         state.plugins.insert(id, open);
         Ok(view)
     })
@@ -87,7 +90,7 @@ pub async fn plugin_act(
     work(app, move |state, _| {
         let open = state.plugins.get_mut(&id).ok_or("Plugin not open")?;
         let session = state.session.as_mut().ok_or("Not connected")?;
-        run(session, state.expert, open, |plugin, ecu| {
+        run(session, state.write_mode.is_some(), open, |plugin, ecu| {
             plugin.act(&action, &fields, ecu)
         })
     })
@@ -112,7 +115,8 @@ fn run(
     open: &mut Open,
     job: impl FnOnce(&mut dyn Plugin, &mut Ecu) -> std::result::Result<(), Error>,
 ) -> Result<View> {
-    let done = session.run_utility(Some(&open.href), |adapter| {
+    let source = diag::session::UtilitySource::Plugin(&open.href, &open.file);
+    let done = session.run_utility(source, |adapter| {
         job(
             open.plugin.as_mut(),
             &mut Ecu::new(adapter, &open.file, expert),

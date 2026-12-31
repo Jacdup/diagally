@@ -84,6 +84,7 @@ fn error_kind(error: &Error) -> &'static str {
         Error::UnsupportedService => "UnsupportedService",
         Error::NotConnected => "NotConnected",
         Error::UnverifiedTarget => "UnverifiedTarget",
+        Error::BackupStopped => "BackupStopped",
     }
 }
 

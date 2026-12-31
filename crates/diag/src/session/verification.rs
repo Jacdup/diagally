@@ -1,161 +1,145 @@
-//! Live evidence belongs to one connection. It never goes into saved cars.
+//! A successful ordinary read applies to one physical route for this connection.
+//! Scans, session setup and tester-present traffic never grant write access.
 use super::*;
 use crate::{identification, obd};
-use std::time::Instant;
+use sha2::{Digest, Sha256};
 
-pub(super) const WINDOW: Duration = Duration::from_secs(300);
-
-pub(super) struct Verified {
-    pub(super) found: Found,
-    pub(super) vin: String,
-    pub(super) checked: Instant,
+pub(super) struct ReadUnit {
+    target: Found,
+    pub(super) fingerprint: Option<String>,
 }
 
-// Discovery accepts prefixes and empty fields. A change needs every field
-// in full. Ignore only trailing space, zero and FF padding on wire fields.
-fn complete_match(known: &AutoIdent, live: &AutoIdent) -> bool {
-    [
-        (&known.diagnostic_version, &live.diagnostic_version),
-        (&known.supplier_code, &live.supplier_code),
-        (&known.soft_version, &live.soft_version),
-        (&known.version, &live.version),
-    ]
-    .into_iter()
-    .all(|(expected, actual)| {
-        let padding = [' ', '\0', '\u{ff}'];
-        let expected = expected.trim_end_matches(padding);
-        !expected.is_empty() && expected == actual.trim_end_matches(padding)
-    })
+impl Found {
+    fn same_route(&self, other: &Self) -> bool {
+        self.bus == other.bus
+            && self.address.eq_ignore_ascii_case(&other.address)
+            && match (&self.can_route, &other.can_route) {
+                (Some(a), Some(b)) => {
+                    a.tx.eq_ignore_ascii_case(&b.tx) && a.rx.eq_ignore_ascii_case(&b.rx)
+                }
+                (None, None) => true,
+                _ => false,
+            }
+    }
+
+    pub(super) fn from_route(obd: &Obd) -> Self {
+        Self {
+            bus: obd.protocol,
+            address: obd.address.clone(),
+            can_route: (obd.protocol == Protocol::Can).then(|| CanRoute {
+                tx: obd.send_id.clone(),
+                rx: obd.recv_id.clone(),
+            }),
+            ident: AutoIdent::default(),
+            definition: None,
+        }
+    }
+}
+
+impl connection::Connection {
+    pub(super) fn require_read(&self, target: &Found) -> Result<&ReadUnit, elm::Error> {
+        self.reads
+            .iter()
+            .find(|unit| unit.target.same_route(target))
+            .ok_or(elm::Error::UnverifiedTarget)
+    }
+
+    pub(super) fn record_read(&mut self, target: &Found, vin: Option<String>) {
+        let fingerprint = vin.map(|value| hex::lower(&Sha256::digest(value.as_bytes())));
+        if let Some(unit) = self.reads.iter_mut().find(|u| u.target.same_route(target)) {
+            if fingerprint.is_some() {
+                unit.fingerprint = fingerprint;
+            }
+        } else {
+            self.reads.push(ReadUnit {
+                target: target.clone(),
+                fingerprint,
+            });
+        }
+    }
+
+    pub(super) fn record_reply(&mut self, target: &Found, request: &[u8], reply: &[u8]) {
+        let header = match request {
+            [0x21 | 0x1a, _, ..] => 2,
+            [0x22, _, _, ..] => 3,
+            [0x23 | 0x12, _, ..] | [0x17 | 0x18, ..] => 1,
+            [0x19, _, ..] => 2,
+            [0x33, _] if target.bus == Protocol::Iso8 => 2,
+            _ => return,
+        };
+        if reply.len() <= header || reply[0] == 0x7f || !elm::answers(request, reply) {
+            return;
+        }
+        // Use a VIN only when it was already read. Never ask for one here.
+        let vin = if request == [0x22, 0xf1, 0x90] {
+            identification::parse_vin(&reply[3..])
+        } else {
+            None
+        };
+        self.record_read(target, vin);
+    }
+}
+
+pub(super) fn changes_unit(request: &[u8], bus: Protocol) -> bool {
+    request.first().is_some_and(|s| !SAFE_SERVICES.contains(s))
+        && !(matches!(request, [0x33, _]) && bus == Protocol::Iso8)
 }
 
 impl<A: Adapter> Session<A> {
-    pub(super) fn scan_identity<R>(
-        &mut self,
-        db: &Database<R>,
-        found: &Found,
-    ) -> Result<Option<Verified>, Error> {
-        let Some((href, Match::Exact)) = &found.definition else {
-            return Ok(None);
-        };
-        // The database also matches definitions from *other* addresses.
-        let mut matching = db.ecus.iter().filter(|(_, entry)| {
-            entry.protocol == found.bus
-                && entry.address.eq_ignore_ascii_case(&found.address)
-                && entry
-                    .autoidents
-                    .iter()
-                    .any(|known| complete_match(known, &found.ident))
-        });
-        if matching.next().map(|(name, _)| name) != Some(href) || matching.next().is_some() {
-            return Ok(None);
-        }
-        let checked = Instant::now();
-        Ok(
-            identification::uds_vin(&mut self.adapter, checked + identification::READ_BUDGET)?.map(
-                |vin| Verified {
-                    found: found.clone(),
-                    vin,
-                    checked,
-                },
-            ),
-        )
-    }
-
-    pub fn recently_verified(&self, found: &Found) -> bool {
-        self.connection
-            .verified
-            .iter()
-            .any(|v| v.found == *found && v.checked.elapsed() < WINDOW)
-    }
-
-    pub(super) fn requires_verification(&self, request: &[u8]) -> Result<bool, Error> {
-        Ok(!SAFE_SERVICES.contains(&request[0])
-            && !(matches!(request, [0x33, _])
-                && self.open_ecu()?.file.obd.protocol == Protocol::Iso8))
-    }
-
-    // Stay in the caller's diagnostic session. A read, opening a screen or
-    // confirming a prompt must never extend the original scan's lifetime.
-    pub(super) fn verify_change(
-        &mut self,
-        found: &Found,
-        request: &[u8],
-    ) -> Result<(), elm::Error> {
-        let denied = elm::Error::UnverifiedTarget;
-        // Standard clearing is only available through the confirmed OBD set.
-        if request.first() == Some(&obd::CLEAR) || !self.recently_verified(found) {
-            return Err(denied);
-        }
-        let vin = identification::uds_vin(
-            &mut self.adapter,
-            Instant::now() + identification::READ_BUDGET,
-        )?;
-        let ident = match self.read_uds_ident() {
-            Ok(None) => self
-                .probe(&[0x21, 0x80])
-                .map(|r| r.as_deref().and_then(kwp_ident)),
-            other => other,
-        }
-        .map_err(|e| match e {
-            Error::Adapter(e) => e,
-            _ => elm::Error::UnverifiedTarget,
-        })?;
-        if ident.as_ref() != Some(&found.ident)
-            || !self.connection.verified.iter().any(|v| {
-                v.found == *found && Some(&v.vin) == vin.as_ref() && v.checked.elapsed() < WINDOW
-            })
-        {
-            self.connection.verified.clear();
-            self.connection.pending = None;
-            return Err(denied);
-        }
-        Ok(())
-    }
-
-    /// Plugins select a definition. A macro must establish its own physical
-    /// route before it can change anything, even when an editor is open.
+    /// Utilities must establish their route independently of the open editor.
     pub fn run_utility<T>(
         &mut self,
-        definition: Option<&str>,
+        source: UtilitySource<'_>,
         job: impl FnOnce(&mut dyn Adapter) -> T,
     ) -> T {
         self.forget_target();
         job(&mut Utility {
             session: self,
-            definition,
+            source,
             target: None,
             emissions: false,
         })
     }
 }
 
-struct Utility<'a, A> {
-    session: &'a mut Session<A>,
-    definition: Option<&'a str>,
+/// A plugin is bound to its open file. Macros can switch units, so look up
+/// names from the selected target of each change, never from the editor.
+pub enum UtilitySource<'a> {
+    Plugin(&'a str, &'a EcuFile),
+    Macro(&'a mut dyn FnMut(&str) -> Option<EcuFile>),
+}
+
+struct Utility<'session, 'source, A> {
+    session: &'session mut Session<A>,
+    source: UtilitySource<'source>,
     target: Option<Found>,
     emissions: bool,
 }
 
-impl<A: Adapter> Utility<'_, A> {
+impl<A: Adapter> Utility<'_, '_, A> {
     fn select(&mut self, address: &str, bus: Protocol, route: Option<CanRoute>) {
-        self.target = self
+        let route = Found {
+            address: address.into(),
+            bus,
+            can_route: route,
+            definition: None,
+            ident: AutoIdent::default(),
+        };
+        let mut target = self
             .session
             .discovered()
             .iter()
-            .find(|found| {
-                let Some((href, Match::Exact)) = &found.definition else {
-                    return false;
-                };
-                found.bus == bus
-                    && found.address.eq_ignore_ascii_case(address)
-                    && found.can_route == route
-                    && self.definition.is_none_or(|wanted| href == wanted)
-            })
-            .cloned();
+            .find(|f| f.same_route(&route))
+            .cloned()
+            .unwrap_or(route);
+        if let UtilitySource::Plugin(href, _) = &self.source {
+            target.definition = Some(((*href).into(), Match::Chosen));
+        }
+        self.target = Some(target);
     }
 }
 
-impl<A: Adapter> Adapter for Utility<'_, A> {
+impl<A: Adapter> Adapter for Utility<'_, '_, A> {
     fn connect_can(
         &mut self,
         address: &str,
@@ -166,7 +150,8 @@ impl<A: Adapter> Adapter for Utility<'_, A> {
         self.target = None;
         self.emissions = false;
         self.session.adapter.connect_can(address, tx, rx, rate)?;
-        self.emissions = self.definition.is_none() && obd::physical_route(tx, rx);
+        self.emissions =
+            matches!(self.source, UtilitySource::Macro(_)) && obd::physical_route(tx, rx);
         self.select(
             address,
             Protocol::Can,
@@ -211,11 +196,40 @@ impl<A: Adapter> Adapter for Utility<'_, A> {
                 [0x02, _, _] | [0x03 | 0x07 | 0x0a] | [0x06 | 0x09, _] => true,
                 _ => false,
             };
-        if !emissions_read && !SAFE_SERVICES.contains(&request[0]) {
-            let found = self.target.as_ref().ok_or(elm::Error::UnverifiedTarget)?;
-            self.session.verify_change(found, request)?;
+        let found = self.target.as_ref().ok_or(elm::Error::UnverifiedTarget)?;
+        // Standard clearing goes through the confirmed list in clear_obd.
+        if request[0] == obd::CLEAR {
+            return Err(elm::Error::UnverifiedTarget);
         }
-        self.session.adapter.request(request)
+        if !emissions_read && changes_unit(request, found.bus) {
+            self.session.connection.require_read(found)?;
+            if backup::configuration(request) && self.session.backup.is_some() {
+                let loaded;
+                let file = match &mut self.source {
+                    UtilitySource::Plugin(_, file) => Some(*file),
+                    UtilitySource::Macro(load) => {
+                        loaded = found.definition.as_ref().and_then(|(href, _)| load(href));
+                        loaded.as_ref()
+                    }
+                };
+                self.session
+                    .offer_backup(found, &[request], backup::Source::Utility(file))?;
+            }
+        }
+        let reply = self.session.adapter.request(request)?;
+        if emissions_read {
+            if reply.len() > 1
+                && elm::answers(request, &reply)
+                && reply[0] != 0x7f
+                && (matches!(request, [0x03 | 0x07 | 0x0a])
+                    || (reply.len() > 2 && reply[1] == request[1]))
+            {
+                self.session.connection.record_read(found, None);
+            }
+        } else {
+            self.session.connection.record_reply(found, request, &reply);
+        }
+        Ok(reply)
     }
 
     fn command(&mut self, line: &str) -> Result<String, elm::Error> {

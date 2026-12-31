@@ -482,7 +482,7 @@ enum SessionState {
 
 struct OpenEcu {
     file: EcuFile,
-    found: Option<Found>,
+    target: Found,
     sessions: Vec<(String, Vec<u8>)>,
     session: Vec<u8>,
     state: SessionState,
@@ -492,13 +492,16 @@ struct OpenEcu {
     connected: bool,
 }
 
+pub mod backup;
 mod connection;
 mod verification;
+pub use verification::UtilitySource;
 pub struct Session<A> {
     connection: connection::Connection,
     adapter: A,
     /// Allows requests that can change the ECU: writes, routines, resets.
     pub expert: bool,
+    pub backup: Option<std::sync::Arc<dyn backup::Prompt>>,
     ecu: Option<OpenEcu>,
     screen_log: Option<ScreenLog>,
 }
@@ -527,6 +530,7 @@ impl<A: Adapter> Session<A> {
             adapter,
             connection: Default::default(),
             expert: false,
+            backup: None,
             ecu: None,
             screen_log: None,
         }
@@ -550,11 +554,15 @@ impl<A: Adapter> Session<A> {
     /// Drop the port and vehicle-specific state before reopening the adapter.
     pub fn release_adapter(self) -> impl FnOnce(A) -> Result<Self, Error> {
         let Self {
-            expert, screen_log, ..
+            expert,
+            backup,
+            screen_log,
+            ..
         } = self;
         move |adapter| {
             Ok(Self {
                 expert,
+                backup,
                 screen_log,
                 ..Self::new(adapter)
             })
@@ -626,7 +634,6 @@ impl<A: Adapter> Session<A> {
     ) -> Result<Vec<Found>, Error> {
         self.ecu = None;
         self.discovered_mut().clear();
-        let mut verified = Vec::new();
         let targets = scan_targets(db, project);
         let mut found = Vec::new();
         for (done, (bus, address)) in targets.iter().enumerate() {
@@ -651,24 +658,16 @@ impl<A: Adapter> Session<A> {
                     .map(|(href, how)| (href.to_owned(), how)),
                 ident,
             });
-            if let Some(found) = &ecu
-                && let Some(target) = self.scan_identity(db, found)?
-            {
-                verified.push(target);
-            }
             progress(done + 1, targets.len(), ecu.as_ref());
             found.extend(ecu);
         }
         self.adapter.close_protocol();
         self.connection.scanned = found.clone();
-        if verified.windows(2).all(|pair| pair[0].vin == pair[1].vin) {
-            self.connection.verified = verified;
-        }
         Ok(found)
     }
 
-    /// A closest-match search only updates unresolved entries. Preserve
-    /// independent live evidence for exact matches, even on cancellation.
+    /// A closest-match search only updates unresolved entries. Discovery
+    /// traffic does not count as an ordinary read.
     pub fn search_discovered<R: Read + Seek>(
         &mut self,
         db: &mut Database<R>,
@@ -985,12 +984,12 @@ impl<A: Adapter> Session<A> {
 
     /// Opens a discovered ECU using the destination established by its scan.
     pub fn open_found(&mut self, mut file: EcuFile, found: &Found) -> Result<(), Error> {
-        let matches =
-            file.obd.protocol == found.bus && file.obd.address.eq_ignore_ascii_case(&found.address);
         found.apply_can_route(&mut file);
         self.open(file)?;
-        if matches {
-            self.open_ecu_mut()?.found = Some(found.clone());
+        let target = &mut self.open_ecu_mut()?.target;
+        target.definition = found.definition.clone();
+        if target.address.eq_ignore_ascii_case(&found.address) && target.bus == found.bus {
+            target.ident = found.ident.clone();
         }
         Ok(())
     }
@@ -1013,8 +1012,8 @@ impl<A: Adapter> Session<A> {
             .filter(|bytes| bytes.first() == Some(&0x3e))
             .unwrap_or_else(|| vec![0x3E]);
         self.ecu = Some(OpenEcu {
+            target: Found::from_route(&file.obd),
             file,
-            found: None,
             sessions,
             session,
             state: SessionState::Unknown,
@@ -1073,8 +1072,16 @@ impl<A: Adapter> Session<A> {
             }
             _ => {
                 self.enter_session(None)?;
-                self.send(request)
+                let reply = self.send(request)?;
+                self.record_reply(request, &reply);
+                Ok(reply)
             }
+        }
+    }
+
+    fn record_reply(&mut self, request: &[u8], reply: &[u8]) {
+        if let Some(ecu) = &self.ecu {
+            self.connection.record_reply(&ecu.target, request, reply);
         }
     }
 
@@ -1103,7 +1110,7 @@ impl<A: Adapter> Session<A> {
     // A late reply to the previous screen can arrive first. Retry only a single
     // identifier read, never the opening sequence or a mutating request.
     fn screen_request(&mut self, request: &[u8]) -> Result<Vec<u8>, Error> {
-        match self.send(request) {
+        match self.send_prepared(request) {
             Err(Error::Adapter(elm::Error::Mismatch))
                 if matches!(request, [0x21, _] | [0x22, _, _]) =>
             {
@@ -1116,10 +1123,11 @@ impl<A: Adapter> Session<A> {
     /// Sends a screen's opening requests, each after its delay.
     pub fn open_screen(&mut self, screen: &Screen) -> Result<(), Error> {
         self.enter_session(None)?;
-        for send in &screen.presend {
-            let request = self.request_bytes(&send.request, &BTreeMap::new())?;
+        let requests = self.prepare_sequence(&screen.presend, &BTreeMap::new())?;
+        for (send, request) in screen.presend.iter().zip(requests) {
             thread::sleep(delay(&send.delay));
-            self.screen_request(&request)?;
+            let reply = self.screen_request(&request)?;
+            self.record_reply(&request, &reply);
         }
         Ok(())
     }
@@ -1150,10 +1158,22 @@ impl<A: Adapter> Session<A> {
                 continue;
             }
             let bytes = file.build_request(request, &[]);
-            let reply = bytes
-                .map_err(Error::from)
-                .and_then(|bytes| self.screen_request(&bytes));
-            read.insert(name.to_owned(), self.decode(name, reply)?);
+            // A reading earlier in the poll must never cause a later display
+            // request to run a routine or change a setting automatically.
+            if bytes
+                .as_ref()
+                .is_ok_and(|b| verification::changes_unit(b, file.obd.protocol))
+            {
+                continue;
+            }
+            let values = match bytes {
+                Ok(bytes) => {
+                    let reply = self.screen_request(&bytes);
+                    self.decode(name, &bytes, reply)?
+                }
+                Err(error) => self.decode(name, &[], Err(error.into()))?,
+            };
+            read.insert(name.to_owned(), values);
         }
         Ok(read)
     }
@@ -1168,14 +1188,14 @@ impl<A: Adapter> Session<A> {
     ) -> Result<BTreeMap<String, RequestValues>, Error> {
         self.enter_session(None)?;
         let mut replies = BTreeMap::new();
-        for send in &button.send {
-            let request = self.request_bytes(&send.request, inputs)?;
+        let requests = self.prepare_sequence(&button.send, inputs)?;
+        for (send, request) in button.send.iter().zip(requests) {
             thread::sleep(delay(&send.delay));
-            let reply = self.send(&request);
+            let reply = self.send_prepared(&request);
             self.log_written(&send.request, inputs, &reply);
             replies.insert(
                 send.request.clone(),
-                self.decode(&send.request, Ok(reply?))?,
+                self.decode(&send.request, &request, Ok(reply?))?,
             );
         }
         Ok(replies)
@@ -1256,8 +1276,11 @@ impl<A: Adapter> Session<A> {
         }
         let file = &self.open_ecu()?.file;
         let request = file.request(&name).expect("still there");
-        file.decode_faults(request, &reply)
-            .ok_or(Error::Undecodable)
+        let faults = file
+            .decode_faults(request, &reply)
+            .ok_or(Error::Undecodable)?;
+        self.record_reply(&bytes, &reply);
+        Ok(faults)
     }
 
     /// Clears all of the ECU's faults, in its screens' session as ddt4all does.
@@ -1306,26 +1329,45 @@ impl<A: Adapter> Session<A> {
         Ok(())
     }
 
-    fn request_bytes(
-        &self,
-        name: &str,
+    // Build every request first so cancelling the backup also stops earlier
+    // steps in a button or screen's opening sequence.
+    fn prepare_sequence(
+        &mut self,
+        sends: &[crate::db::Send],
         inputs: &BTreeMap<String, String>,
-    ) -> Result<Vec<u8>, Error> {
+    ) -> Result<Vec<Vec<u8>>, Error> {
         let file = &self.open_ecu()?.file;
-        let request = file
-            .request(name)
-            .ok_or_else(|| Error::Missing(format!("request {name:?}")))?;
-        Ok(file.build_request(request, &filled(request, inputs))?)
+        let mut requests = Vec::with_capacity(sends.len());
+        for send in sends {
+            let name = &send.request;
+            let request = file
+                .request(name)
+                .ok_or_else(|| Error::Missing(format!("request {name:?}")))?;
+            requests.push(file.build_request(request, &filled(request, inputs))?);
+        }
+        self.prepare_editor(requests.iter().map(Vec::as_slice))?;
+        Ok(requests)
     }
 
-    fn decode(&self, name: &str, reply: Result<Vec<u8>, Error>) -> Result<RequestValues, Error> {
+    fn decode(
+        &mut self,
+        name: &str,
+        bytes: &[u8],
+        reply: Result<Vec<u8>, Error>,
+    ) -> Result<RequestValues, Error> {
         let file = &self.open_ecu()?.file;
         let request = file.request(name).expect("looked up before sending");
         Ok(match reply {
-            Ok(reply) => RequestValues {
-                values: file.decode_response(request, &reply),
-                problem: None,
-            },
+            Ok(reply) => {
+                let values = file.decode_response(request, &reply);
+                if values.values().flatten().any(|s| !s.trim().is_empty()) {
+                    self.record_reply(bytes, &reply);
+                }
+                RequestValues {
+                    values,
+                    problem: None,
+                }
+            }
             Err(Error::Adapter(e)) if e.requires_reconnect() => {
                 return Err(Error::Adapter(e));
             }
@@ -1352,15 +1394,21 @@ impl<A: Adapter> Session<A> {
     /// and turning a negative reply into an error. An ECU that doesn't answer
     /// may have lost its session with the ignition: the next request starts it again.
     fn send(&mut self, request: &[u8]) -> Result<Vec<u8>, Error> {
+        if backup::configuration(request) {
+            self.prepare_editor([request])?;
+        }
+        self.send_prepared(request)
+    }
+
+    fn send_prepared(&mut self, request: &[u8]) -> Result<Vec<u8>, Error> {
         self.check_request(request)?;
         self.reconnect()?;
-        if self.requires_verification(request)? {
-            let found = self
-                .open_ecu()?
-                .found
-                .clone()
-                .ok_or(elm::Error::UnverifiedTarget)?;
-            self.verify_change(&found, request)?;
+        let target = &self.open_ecu()?.target;
+        if request[0] == crate::obd::CLEAR {
+            return Err(elm::Error::UnverifiedTarget.into());
+        }
+        if verification::changes_unit(request, target.bus) {
+            self.connection.require_read(target)?;
         }
         let reply = self.adapter.request(request);
         if let (Err(error), Some(ecu)) = (&reply, &mut self.ecu)
