@@ -42,6 +42,16 @@ Each reading shows when it was collected. Refreshing readiness leaves the time o
 > [!WARNING]
 > Leave **Settings → Write Mode** off for normal checks. Changing a setting in the car can disable a vehicle function. Save a report before clearing faults. Clearing emissions codes resets self-tests. Permanent codes remain until the car passes its tests.
 
+### Compare scans
+
+Choose **Scan** on **Overview** before the repair, then **Scan again** afterwards. Each pass saves a dated entry on this device when the car reports a consistent VIN. Demo has its own history. Opening a report, reloading a saved car or refreshing one reading leaves the history unchanged.
+
+Open **Scan history** on Overview. After a restart you can also open it below **Connect** and select a vehicle without connecting. Choose the later scan, then the earlier one. **Checks and self-tests** shows what each unit reported on each date.
+
+- **New** means the fault appears only in the later scan. **Recurring** means the unit reported it both times, even if its status changed.
+- **Resolved** means the check succeeded and the code was absent. It does not prove the repair will last.
+- **Indeterminate** means the scans cannot establish whether the fault is still present. Check for a missing unit, a failed read or a changed match. Scan the same units again.
+
 ### Save settings before a change
 
 In **ECU Edit**, open the unit and wait for a live value or read its faults. Once a read succeeds, you can make changes in **Write Mode** on that connection. This also works in Demo and with a manually chosen definition. Check the readings before you proceed. Different versions of a unit can return the same data.
