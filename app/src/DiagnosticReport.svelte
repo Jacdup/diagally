@@ -226,6 +226,7 @@
       {/if}
       {#if row.card.identification_rescan_required}<p>{labels.rescanForIdentification}</p>{/if}
       {#if row.faults}
+        {#if row.complete === false}<p>{s.ecuFaults.incomplete}</p>{/if}
         {#each row.faults as fault, index}
           {#if Object.keys(fault).length}
             {#if title(fault)}<h4>{title(fault)}</h4>{/if}
@@ -240,7 +241,7 @@
             }))}
           {/if}
         {:else}
-          <p>{s.ecuFaults.none}</p>
+          {#if row.complete !== false}<p>{s.ecuFaults.none}</p>{/if}
         {/each}
       {:else}
         <p>{labels.faultsUnavailable}</p>

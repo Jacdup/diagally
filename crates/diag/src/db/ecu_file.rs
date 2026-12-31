@@ -29,7 +29,7 @@ pub enum Protocol {
 }
 
 /// How to reach the ECU.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Obd {
     pub protocol: Protocol,
@@ -73,7 +73,7 @@ pub struct Device {
     pub dtc: u32,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Request {
     pub name: String,
     #[serde(default, rename = "minbytes")]

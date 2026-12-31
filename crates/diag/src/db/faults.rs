@@ -19,6 +19,13 @@ const DEFAULT_CLEAR: [u8; 3] = [0x14, 0xFF, 0x00];
 /// One fault: the display value of each of its fields, by field name.
 pub type Fault = BTreeMap<String, String>;
 
+/// Partial replies can establish presence, never absence.
+#[derive(serde::Serialize)]
+pub struct FaultList {
+    pub faults: Vec<Fault>,
+    pub complete: bool,
+}
+
 impl EcuFile {
     pub fn fault_read_request(&self) -> Option<&Request> {
         self.named(&READ)
@@ -38,6 +45,11 @@ impl EcuFile {
     /// ddt4all shows them with every fault. `None` if the reply can't be split:
     /// it is too short or the request gives no record length.
     pub fn decode_faults(&self, request: &Request, reply: &[u8]) -> Option<Vec<Fault>> {
+        self.decode_fault_list(request, reply)
+            .map(|list| list.faults)
+    }
+
+    pub fn decode_fault_list(&self, request: &Request, reply: &[u8]) -> Option<FaultList> {
         let record_len = request.shift_bytes_count;
         let (header, count) = match *reply {
             _ if record_len == 0 => return None,
@@ -47,7 +59,7 @@ impl EcuFile {
             [_, count, ..] => (2, usize::from(count)),
             _ => return None,
         };
-        let faults = (0..count)
+        let faults: Vec<_> = (0..count)
             .map(|i| {
                 // Each record is read with the first record's positions.
                 let record = reply.get(i * record_len..).unwrap_or_default();
@@ -64,7 +76,9 @@ impl EcuFile {
             // A count larger than the reply leaves empty records.
             .filter(|fault| !fault.is_empty())
             .collect();
-        Some(faults)
+        let complete = reply.len().checked_sub(header) == Some(count.checked_mul(record_len)?)
+            && faults.len() == count;
+        Some(FaultList { faults, complete })
     }
 
     fn named(&self, names: &[&str]) -> Option<&Request> {

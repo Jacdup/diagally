@@ -366,6 +366,28 @@ pub struct CanRoute {
 }
 
 impl Found {
+    /// Include the decoder as well as its name. Updating a database in place
+    /// can change the meaning of an otherwise identical fault record.
+    fn fault_history_key(&self, file: &EcuFile, second_line: bool) -> Option<String> {
+        use sha2::{Digest, Sha256};
+        if !matches!(self.definition, Some((_, Match::Exact)))
+            || self.ident == AutoIdent::default()
+            || (self.bus == Protocol::Can && self.can_route.is_none())
+        {
+            return None;
+        }
+        let request = file.fault_read_request()?;
+        let fields: Vec<_> = request
+            .outputs
+            .keys()
+            .map(|name| file.data.get(name))
+            .collect();
+        let evidence = (self, second_line, &file.obd, file.endian, request, fields);
+        Some(hex::lower(&Sha256::digest(
+            serde_json::to_vec(&evidence).ok()?,
+        )))
+    }
+
     /// Use the scanned CAN destination with the definition's diagnostic data.
     pub fn apply_can_route(&self, file: &mut EcuFile) {
         if let Some(route) = &self.can_route
@@ -663,6 +685,7 @@ impl<A: Adapter> Session<A> {
         }
         self.adapter.close_protocol();
         self.connection.scanned = found.clone();
+        self.connection.live_scan = true;
         Ok(found)
     }
 
@@ -1229,6 +1252,28 @@ impl<A: Adapter> Session<A> {
 
     /// Reads the ECU's faults, in the after-sales session as ddt4all does.
     pub fn read_faults(&mut self) -> Result<Vec<Fault>, Error> {
+        self.read_fault_list().map(|list| list.faults)
+    }
+
+    /// A saved car can supply a route for a read, but its stored identification
+    /// cannot establish that this controller is still installed.
+    pub fn fault_history_key(
+        &self,
+        address: &str,
+        bus: Protocol,
+        file: &EcuFile,
+    ) -> Option<String> {
+        if !self.connection.live_scan {
+            return None;
+        }
+        let found = self
+            .discovered()
+            .iter()
+            .find(|f| f.address == address && f.bus == bus)?;
+        found.fault_history_key(file, bus == Protocol::Can && self.can_line() == Some(true))
+    }
+
+    pub fn read_fault_list(&mut self) -> Result<crate::db::FaultList, Error> {
         let file = &self.open_ecu()?.file;
         let request = file
             .fault_read_request()
@@ -1277,7 +1322,7 @@ impl<A: Adapter> Session<A> {
         let file = &self.open_ecu()?.file;
         let request = file.request(&name).expect("still there");
         let faults = file
-            .decode_faults(request, &reply)
+            .decode_fault_list(request, &reply)
             .ok_or(Error::Undecodable)?;
         self.record_reply(&bytes, &reply);
         Ok(faults)

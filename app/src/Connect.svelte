@@ -5,6 +5,9 @@
   import { report } from "./notice.svelte";
   import { s } from "./strings";
   import Segmented from "./Segmented.svelte";
+  import ScanHistory from "./ScanHistory.svelte";
+
+  let history = $state(false);
 
   let { onconnected }: { onconnected: (adapter: string) => void } = $props();
 
@@ -128,7 +131,8 @@
   }
 </script>
 
-<form class="panel narrow" onsubmit={connect}>
+{#if history}<ScanHistory onback={() => history = false} />{/if}
+<form class="panel narrow" onsubmit={connect} hidden={history}>
   <h1>{s.connect.title}</h1>
   <p class="muted">{s.connect.hint}</p>
 
@@ -249,4 +253,9 @@
   <button class="primary wide" disabled={busy || !target}>
     {busy ? s.connect.connecting : s.connect.connect}
   </button>
+  <button type="button" class="wide" disabled={busy} onclick={() => history = true}>{s.scanHistory.title}</button>
 </form>
+
+<style>
+  .wide + .wide { margin-top: .75rem; }
+</style>

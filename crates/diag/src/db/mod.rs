@@ -14,5 +14,5 @@ pub(crate) use data::python_float;
 pub use data::{DataItem, EcuData, EncodeError, Endian};
 pub use database::{AutoIdent, Database, DbError, Document, EcuEntry, Match, Project};
 pub use ecu_file::{Device, EcuFile, Obd, Protocol, Request};
-pub use faults::Fault;
+pub use faults::{Fault, FaultList};
 pub use layout::{Button, Field, Font, Label, Layout, Rect, Screen, Send};

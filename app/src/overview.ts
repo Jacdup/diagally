@@ -20,7 +20,9 @@ export function summarize({ attempted, obd, readiness = [], ecus }: Snapshot, in
     || [...responders].some(id => !answered.has(id));
   const codes = (obd?.codes.length ?? 0) + (obd?.kwp_codes.length ?? 0);
   const standard = codes > 0 || (answered.size > 0 && !incomplete) ? codes : undefined;
-  const units = ecus.map(({ card, faults, time }) => ({ card, time, faults: faults?.length }));
+  const units = ecus.map(({ card, faults, time, complete }) => ({
+    card, time, complete, faults: complete === false && !faults?.length ? undefined : faults?.length,
+  }));
   // Scanned units and standard responders have different addressing schemes.
   // Never add both totals and count the same control unit twice.
   const named = new Set(info?.obd.filter(row => row.ecu_name || row.calibration_ids.length).map(row => row.ecu));
@@ -33,7 +35,7 @@ export function summarize({ attempted, obd, readiness = [], ecus }: Snapshot, in
   const someResults = answered.size || codes || units.some(row => row.faults != null)
     || readiness.some(row => row.lamp != null || row.monitors.length);
   const partial = incomplete || standard == null || !readiness.length || readiness.some(row => row.lamp == null)
-    || units.some(row => row.faults == null || row.card.matched !== "exact");
+    || units.some(row => row.complete === false || row.faults == null || row.card.matched !== "exact");
   const status = !attempted ? "unscanned" : !someResults ? "failed" : partial ? "partial" : "complete";
   return { status, standard, identified, unidentified: total - identified, total, units,
     monitors: { total: monitors.length, ready: monitors.filter(row => row.ready).length } } as const;

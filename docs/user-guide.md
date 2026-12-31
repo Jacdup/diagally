@@ -35,12 +35,22 @@ Leave **CAN speed** and **Connection settings → Adapter preset** on **Automati
 2. Open **Readiness**. **Not ready** means a self-test is incomplete. Results stay available across screens. Choose **Read again** to refresh.
 3. Choose **Save report** on Overview or **Export** in Diagnostics for a fresh report, then **Save HTML** or **Print / Save as PDF**. Check for the vehicle identification number (VIN) before sharing.
 
-An incomplete check shows only the results that came back. An unavailable count means the app could not verify the number of faults. The adapter can report battery voltage. If it cannot, Overview shows the control unit voltage when available after a scan.
+An incomplete check shows only the results that came back. An unavailable count means the app could not verify the number of faults. If you see **Incomplete fault list**, choose **Read again**. Clearing that unit requires a complete list. The adapter can report battery voltage. If it cannot, Overview shows the control unit voltage when available after a scan.
 
 Each reading shows when it was collected. Refreshing readiness leaves the time of the standard fault scan unchanged. Selecting a different vehicle clears the previous units and results.
 
 > [!WARNING]
 > Leave **Settings → Write Mode** off for normal checks. Changing a setting in the car can disable a vehicle function. Save a report before clearing faults. Clearing emissions codes resets self-tests. Permanent codes remain until the car passes its tests.
+
+### Compare scans
+
+Choose **Scan** on **Overview** before the repair, then **Scan again** afterwards. Each pass saves a dated entry on this device when the car reports a consistent VIN. Demo has its own history. Opening a report, reloading a saved car or refreshing one reading leaves the history unchanged.
+
+Open **Scan history** on Overview. After a restart you can also open it below **Connect** and select a vehicle without connecting. Choose the later scan, then the earlier one. **Checks and self-tests** shows what each unit reported on each date.
+
+- **New** means the fault appears only in the later scan. **Recurring** means the unit reported it both times, even if its status changed.
+- **Resolved** means the check succeeded and the code was absent. It does not prove the repair will last.
+- **Indeterminate** means the scans cannot establish whether the fault is still present. Check for a missing unit, an incomplete reply or a changed match. For individual units, run **Scan individual units** on each connection before scanning on Overview. A saved car alone cannot confirm which unit is installed.
 
 ### Save settings before a change
 

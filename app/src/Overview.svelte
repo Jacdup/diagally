@@ -7,6 +7,9 @@
   import Icon from "./Icon.svelte";
   import { operations, operating } from "./operations";
   import { summarize, type Snapshot } from "./overview";
+  import { historyKey, recordScan } from "./scanHistory";
+  import { saveScan } from "./scanStorage";
+  import ScanHistory from "./ScanHistory.svelte";
   import { s } from "./strings";
   import { identify, type VehicleProfile } from "./vehicleProfiles";
 
@@ -26,19 +29,21 @@
   let voltage = $state<number | null>();
   let supply = $state<number>();
   let exporting = $state(false);
+  let history = $state(false);
+  let saved = $state<"failed" | "saved" | "unidentified">();
   let progress = $state("");
   let revision = 0;
   const result = $derived(summarize(data, info));
   const vin = $derived(info && reportVin(info));
   const demo = $derived(adapter === "Simulator");
+  const vehicle = $derived(historyKey(profile, demo));
 
   onMount(() => {
     void refresh();
     return () => { revision++; };
   });
 
-  async function refresh() {
-    const current = ++revision;
+  async function refresh(current = ++revision) {
     info = undefined;
     voltage = supply = undefined;
     const snapshot = await scans.snapshot(cards);
@@ -62,13 +67,14 @@
 
   async function scan() {
     const current = ++revision;
+    saved = undefined;
     scans.reset();
     data = { ecus: [] };
     info = undefined;
     voltage = supply = undefined;
     progress = s.faults.reading;
     try {
-      await collect({
+      const reading = await collect({
         obdFaults: () => scans.scanObd(api.obdFaults),
         obdReadiness: () => current === revision ? scans.scanReadiness(api.obdReadiness) : Promise.reject(),
         readEcuFaults: (card) => current === revision
@@ -76,15 +82,28 @@
       }, cards, card => progress = s.diagnostics.reading(card.name));
       if (current !== revision) return;
       progress = s.diagnosticReport.readingIdentification;
-      await refresh();
+      await refresh(current);
+      if (current !== revision || !profile) return;
+      if (!vehicle) {
+        saved = "unidentified";
+        return;
+      }
+      try {
+        await saveScan(recordScan(vehicle, reading, result.status, info));
+        saved = "saved";
+      } catch {
+        saved = "failed";
+      }
     } finally {
       progress = "";
     }
   }
 </script>
 
-{#if exporting}
-  <DiagnosticReport {cards} {inventory} onclose={() => { exporting = false; void refresh(); }} />
+{#if history}
+  <ScanHistory {vehicle} connected onback={() => history = false} />
+{:else if exporting}
+  <DiagnosticReport {cards} {inventory} onclose={() => { saved = undefined; exporting = false; void refresh(); }} />
 {:else}
   <section class="panel">
     <div class="toolbar">
@@ -97,6 +116,7 @@
       <button disabled={$operating} onclick={() => ondiagnostics("obd")}><Icon name="faults" />{labels.view}</button>
       <button disabled={$operating} onclick={onlive}><Icon name="live" />{labels.live}</button>
       <button disabled={$operating} onclick={() => { revision++; exporting = true; }}><Icon name="export" />{labels.save}</button>
+      <button disabled={$operating} onclick={() => history = true}>{s.scanHistory.title}</button>
     </div>
     <dl class="identity">
       <div><dt>{labels.vehicle}</dt><dd>{vin?.conflicts.length ? labels.conflicting : vin?.value ?? labels.unknown}</dd></div>
@@ -119,6 +139,7 @@
       {/if}
     </div>
 
+    {#if saved}<p class="small" class:problem={saved === "failed"} role="status">{s.scanHistory[saved]}</p>{/if}
     <div class="results">
       <button disabled={$operating} onclick={() => ondiagnostics("obd")}>
         <Icon name="faults" />{labels.standard}
@@ -148,7 +169,8 @@
           {#if row.card.matched !== "exact"}<span class="tag warn">{labels.unidentified}</span>{/if}
           <span class="grow"></span>
           {#if row.time}<small>{row.time.toLocaleString()}</small>{/if}
-          <strong>{row.faults == null ? labels.unavailable : s.faults.count(row.faults)}</strong>
+          <strong>{row.complete === false ? s.ecuFaults.incomplete
+            : row.faults == null ? labels.unavailable : s.faults.count(row.faults)}</strong>
         </li>
       {/each}
     </ul>

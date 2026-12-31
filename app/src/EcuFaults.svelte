@@ -76,10 +76,14 @@
           {#if "problem" in read}
             <span class="problem small">{read.problem}</span>
           {:else}
-            <span class="tag {read.faults.length ? 'fail' : 'ok'}">
-              {read.faults.length ? s.faults.count(read.faults.length) : s.ecuFaults.none}
-            </span>
-            {#if read.faults.length && read.confirmation}
+            {#if !read.complete}
+              <span class="tag warn">{s.ecuFaults.incomplete}</span>
+            {:else}
+              <span class="tag {read.faults.length ? 'fail' : 'ok'}">
+                {read.faults.length ? s.faults.count(read.faults.length) : s.ecuFaults.none}
+              </span>
+            {/if}
+            {#if read.complete && read.faults.length && read.confirmation}
               <button
                 class="danger"
                 disabled={!expert || busy || $operating}

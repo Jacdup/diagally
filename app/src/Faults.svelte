@@ -1,7 +1,7 @@
 <script lang="ts">
   import { FaultScans } from "./faults";
   import { getContext, onMount } from "svelte";
-  import { api, type Fault } from "./api";
+  import { api, type FaultList } from "./api";
   import { title } from "./faults";
   import { confirm, report } from "./notice.svelte";
   import { s } from "./strings";
@@ -10,16 +10,16 @@
   const scans = getContext<FaultScans>(FaultScans);
 
   /** Null when they couldn't be read, which mustn't pass for no faults. */
-  let faults = $state<Fault[] | null>(null);
+  let list = $state.raw<FaultList | null>(null);
   let busy = $state(true);
 
   async function read() {
     busy = true;
     try {
-      faults = await api.readFaults();
+      list = await api.readFaults();
     } catch (error) {
       report(error);
-      faults = null;
+      list = null;
     } finally {
       busy = false;
     }
@@ -45,18 +45,20 @@
     <h2 aria-live="polite">
       {#if busy}
         {s.faults.reading}
-      {:else if faults === null}
+      {:else if list === null}
         {s.faults.failed}
+      {:else if !list.complete}
+        {s.ecuFaults.incomplete}
       {:else}
-        {faults.length ? s.faults.count(faults.length) : s.faults.none}
+        {list.faults.length ? s.faults.count(list.faults.length) : s.faults.none}
       {/if}
     </h2>
     <span class="grow"></span>
     <button onclick={read} disabled={busy}>{s.faults.refresh}</button>
-    <button class="danger" onclick={clear} disabled={!expert || busy || !faults?.length}
+    <button class="danger" onclick={clear} disabled={!expert || busy || !list?.complete || !list.faults.length}
       title={expert ? undefined : s.obd.expertToClear}>{s.faults.clear}</button>
   </div>
-  {#each faults ?? [] as fault, i (i)}
+  {#each list?.faults ?? [] as fault, i (i)}
     <article class="fault">
       <h3>{title(fault)}</h3>
       <dl>
