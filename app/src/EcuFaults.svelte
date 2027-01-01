@@ -44,6 +44,7 @@
   async function clear(card: Card, confirmation: string | null) {
     if (!expert || busy || !confirmation) return;
     if (!(await confirm(s.ecuFaults.confirmClear(card), s.faults.clear))) return;
+    if (closed) return;
     scans.reset(card);
     try {
       await api.clearEcuFaults(card, confirmation);

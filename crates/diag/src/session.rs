@@ -566,6 +566,11 @@ impl<A: Adapter> Session<A> {
         std::mem::take(&mut self.write_attempted)
     }
 
+    fn mark_write_attempt(&mut self) {
+        self.connection.pending = None;
+        self.write_attempted = true;
+    }
+
     /// Logs what buttons write to `log` from now on.
     pub fn log_screens_to(&mut self, log: ScreenLog) {
         self.screen_log = Some(log);
@@ -1479,7 +1484,7 @@ impl<A: Adapter> Session<A> {
         }
         if verification::changes_unit(request, target.bus) {
             self.connection.require_read(target)?;
-            self.write_attempted = true;
+            self.mark_write_attempt();
         }
         let reply = self.adapter.request(request);
         if let (Err(error), Some(ecu)) = (&reply, &mut self.ecu)

@@ -330,10 +330,10 @@
           ondiagnostics={(tab) => { diagnosticTab = tab; active = "diagnostics"; }} />
       {/key}
     {:else if active === "ecu"}
-      <EcuEdit {profile} bind:tab={ecuTab} bind:database bind:vehicles bind:vehicle bind:cards={() => cards, replaceCards} bind:searched bind:ecu {expert} />
+      <EcuEdit {profile} {inventory} bind:tab={ecuTab} bind:database bind:vehicles bind:vehicle bind:cards={() => cards, replaceCards} bind:searched bind:ecu {expert} />
     {:else if active === "diagnostics"}
       <Diagnostics bind:tab={diagnosticTab} {cards} {expert} {inventory} {demo}>
-        <EcuEdit scanOnly {profile} bind:database bind:vehicles bind:vehicle bind:cards={() => cards, replaceCards} bind:searched bind:ecu {expert} />
+        <EcuEdit scanOnly {profile} {inventory} bind:database bind:vehicles bind:vehicle bind:cards={() => cards, replaceCards} bind:searched bind:ecu {expert} />
       </Diagnostics>
     {:else if active === "dashboards"}
       {#key inventory}

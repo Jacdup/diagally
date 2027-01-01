@@ -48,8 +48,10 @@
     {#key inventory}<ObdFaults {expert} />{/key}
   {:else if tab === "ecu"}
     {@render children()}
-    {#key cards}
-      {#if cards.length}<EcuFaults cards={defined} {expert} />{/if}
+    {#key inventory}
+      {#key cards}
+        {#if cards.length}<EcuFaults cards={defined} {expert} />{/if}
+      {/key}
     {/key}
   {:else if tab === "readiness"}
     {#key inventory}<Readiness />{/key}

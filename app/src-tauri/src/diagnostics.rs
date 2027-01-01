@@ -89,6 +89,9 @@ pub async fn clear_obd_faults(
     confirmation: String,
 ) -> Result<Vec<obd::ClearResult>> {
     work(app, move |state, app| {
+        // The initiating OBD panel resets its own scan and displays the
+        // per-unit outcomes. Its clear also invalidates individual ECU permits.
+        state.fault_clears = Default::default();
         let (results, lost) =
             session(state)?
                 .clear_obd(&confirmation)
@@ -430,6 +433,64 @@ mod tests {
             route: Obd::default(),
             request: vec![0x14, 0xff, 0],
         }
+    }
+
+    #[test]
+    fn a_separate_write_retires_clear_permits_until_another_complete_read() {
+        let mut db = diag::db::Database::empty();
+        db.ecus.insert(
+            "body.json".into(),
+            diag::db::EcuEntry {
+                name: "Body".into(),
+                group: "Body".into(),
+                protocol: Protocol::Can,
+                address: "26".into(),
+                projects: vec![],
+                autoidents: vec![],
+            },
+        );
+        let mut state = crate::State::default();
+        let mut session = state.new_session(Box::new(diag::sim::Simulator::new(db)));
+        session.expert = true;
+        let standard = session.obd_faults().unwrap();
+        let generation = session.generation();
+        let target = || Target {
+            generation,
+            ..example(Match::Exact)
+        };
+        let preview = |clears: &mut FaultClears, complete| {
+            let list = FaultList {
+                faults: vec![[("DTC".into(), "0001".into())].into()],
+                complete,
+            };
+            clears.preview(list, Some(target()), None).confirmation
+        };
+        let old = preview(&mut state.fault_clears, true).unwrap();
+        let file = EcuFile::from_json(
+            br#"{"ecuname":"Body","devices":[],"requests":[],"data":{},
+            "obd":{"protocol":"CAN","funcaddr":"26","send_id":"745","recv_id":"765"}}"#,
+        )
+        .unwrap();
+        session.open(file).unwrap();
+        session.send_command(&[0x22, 0xf1, 0x90]).unwrap();
+        state.session = Some(session);
+        assert!(!state.retire_fault_previews());
+        assert_eq!(state.fault_clears.pending.len(), 1);
+        crate::session(&mut state)
+            .unwrap()
+            .send_command(&[0x14, 0xff, 0xff, 0xff])
+            .unwrap();
+        assert!(state.retire_fault_previews());
+        assert!(
+            crate::session(&mut state)
+                .unwrap()
+                .clear_obd(&standard.confirmation)
+                .is_err()
+        );
+        assert!(state.fault_clears.consume(true, &target(), &old).is_err());
+        assert!(preview(&mut state.fault_clears, false).is_none());
+        let fresh = preview(&mut state.fault_clears, true).unwrap();
+        state.fault_clears.consume(true, &target(), &fresh).unwrap();
     }
 
     #[test]

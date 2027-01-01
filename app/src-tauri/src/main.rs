@@ -254,11 +254,7 @@ async fn work<T: Send + 'static>(
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let result = job(&mut state, &app);
-        if state
-            .session
-            .as_mut()
-            .is_some_and(Session::take_write_attempt)
-        {
+        if state.retire_fault_previews() {
             let _ = app.emit("faults-invalidated", ());
         }
         result
@@ -1447,6 +1443,19 @@ fn invalidate_vehicle(state: &mut State, app: &AppHandle, change: InventoryChang
 }
 
 impl State {
+    /// Retire every ECU preview under the worker lock, before another window
+    /// can use a permit and before notifying the UI.
+    fn retire_fault_previews(&mut self) -> bool {
+        let changed = self
+            .session
+            .as_mut()
+            .is_some_and(Session::take_write_attempt);
+        if changed {
+            self.fault_clears = Default::default();
+        }
+        changed
+    }
+
     fn new_session(&self, link: Box<dyn Adapter + Send>) -> DiagSession {
         let mut session = Session::new(link);
         session.expert = self.write_mode.is_some();
