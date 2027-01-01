@@ -30,7 +30,7 @@
   let supply = $state<number>();
   let exporting = $state(false);
   let history = $state.raw<VehicleProfile>();
-  let saved = $state<{ vehicle: string; status: "failed" | "saved" }>();
+  let saveFailedFor = $state<string>();
   let saving = $state(false);
   let progress = $state("");
   let unit = $state<{ done: number; total: number }>();
@@ -68,7 +68,8 @@
       supply = sample?.values[0x42];
     }
     if (signal) progress = s.diagnosticReport.readingIdentification;
-    const identity = await identifyForReport(api.vehicleInformation);
+    const scan = !signal && scans.recentScan(cards);
+    const identity = scan ? scan.identification : await identifyForReport(api.vehicleInformation);
     signal?.throwIfAborted();
     if (current !== revision) return;
     info = identity;
@@ -80,7 +81,7 @@
     controller = new AbortController();
     const { signal } = controller;
     cancelled = false;
-    saved = undefined;
+    saveFailedFor = undefined;
     scans.reset();
     data = { ecus: [] };
     info = undefined;
@@ -100,14 +101,15 @@
       progress = labels.supplyCheck;
       await refresh(current, signal);
       progress = "";
+      if (current !== revision) return;
+      if (result.status !== "failed") scans.completedScan(reading, info);
       const key = vehicle;
-      if (current !== revision || !$saveOverviewScans || !key) return;
+      if (!$saveOverviewScans || !key) return;
       try {
         saving = true;
         await saveScan(recordScan(key, reading, result.status, info));
-        saved = { vehicle: key, status: "saved" };
       } catch {
-        saved = { vehicle: key, status: "failed" };
+        saveFailedFor = key;
       }
     } catch (error) {
       if (current !== revision) return;
@@ -126,7 +128,7 @@
 {#if vehicle && history === profile}
   <ScanHistory {vehicle} name={carLabel(profile?.choice)} onback={() => history = undefined} />
 {:else if exporting}
-  <DiagnosticReport {cards} {inventory} {demo} onclose={() => { saved = undefined; cancelled = false; exporting = false; void refresh(); }} />
+  <DiagnosticReport {cards} {inventory} {demo} onclose={() => { saveFailedFor = undefined; cancelled = false; exporting = false; void refresh(); }} />
 {:else}
   <section class="panel">
     <div class="toolbar">
@@ -160,8 +162,8 @@
           <span class="small muted">{s.scanHistory.paused}</span>
         {:else if profile?.unconfirmed && $saveOverviewScans}
           <span class="small muted">{s.scanHistory.confirm}</span>
-        {:else if saved && saved.vehicle === vehicle}
-          <span class="small" class:muted={saved.status !== "failed"} class:problem={saved.status === "failed"}>{s.scanHistory[saved.status]}</span>
+        {:else if vehicle && saveFailedFor === vehicle}
+          <span class="small problem">{s.scanHistory.failed}</span>
         {/if}
       </div>
     {/if}

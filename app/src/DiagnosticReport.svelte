@@ -1,7 +1,7 @@
 <script lang="ts">
   import { getContext, onMount } from "svelte";
   import { api, type Card, type InspectionCounters, type System, type VehicleInformation } from "./api";
-  import { collect, documentHtml, identifyForReport, reportUnits, reportVin, reportVins, type Diagnostics } from "./diagnosticReport";
+  import { collect, documentHtml, generalReport, identifyForReport, reportUnits, reportVersion, reportVin, reportVins, type Diagnostics } from "./diagnosticReport";
   import { codeState, faultState, measured } from "./inspection";
   import InspectionSummary from "./InspectionSummary.svelte";
   import { FaultScans, title } from "./faults";
@@ -30,7 +30,9 @@
   let cancelled = $state(false);
   const history = $derived(s.inspection);
   let counters = $state.raw<InspectionCounters>();
-  const stamp = new Date().toLocaleString();
+  let stamp = $state("");
+  const version = reportVersion(import.meta.env.DIAGALLY_BUILD);
+  let scanned = $state("");
   const kinds = ["stored", "pending", "permanent"] as const;
   let article = $state<HTMLElement>();
   let status = $state(s.faults.reading);
@@ -46,41 +48,56 @@
   });
   let info = $state.raw<Record<string, CodeInfo>>({});
 
+  function progress(card: Card, index: number, total: number) {
+    unit = { done: index - 1, total };
+    status = s.overview.checkUnit(card.name, index, total);
+  }
+
+  function identifying() {
+    unit = undefined;
+    status = labels.readingIdentification;
+  }
+
+  // An inspection requests additional measurements that a fault scan cannot supply.
+  async function inspect(system: System) {
+    const participants = cards.some((card) => card.matched !== "unknown")
+      ? await api.systemEcus(system).catch(() => []) : [];
+    if (stale) return;
+    const participant = (card: Card) => participants.find((unit) =>
+      unit.address === card.address && unit.bus === card.bus);
+    const units = cards.map((card, index) => ({
+      ...card, name: participant(card)?.name || labels.unnamedUnit(index + 1),
+    }));
+    const result = await collect({
+      obdFaults: () => scans.scanObd(api.obdFaults),
+      obdReadiness: () => scans.scanReadiness(api.obdReadiness),
+      readEcuFaults: async (card) => {
+        const ecu = participant(card);
+        if (!ecu || stale) throw new Error(labels.unavailable);
+        return api.readSystemEcu(system, ecu, null);
+      },
+    }, units, progress, signal);
+    unit = undefined;
+    if (stale) return;
+    status = history.trip;
+    counters = await api.inspectionCounters().catch(() => undefined);
+    signal.throwIfAborted();
+    if (stale) return;
+    identifying();
+    const identification = await identifyForReport(api.vehicleInformation);
+    return { data: result, identification, time: new Date() };
+  }
+
   onMount(() => {
     operations.run(async () => {
       sourceInventory = inventory;
-      const system = inspection;
-      const participants = system && cards.some((card) => card.matched !== "unknown")
-        ? await api.systemEcus(system).catch(() => []) : [];
-      if (stale) return;
-      const participant = (card: Card) => participants.find((unit) =>
-        unit.address === card.address && unit.bus === card.bus);
-      const units = system ? cards.map((card, index) => ({
-        ...card, name: participant(card)?.name || labels.unnamedUnit(index + 1),
-      })) : cards;
-      const result = await collect({
-        obdFaults: () => scans.scanObd(api.obdFaults),
-        obdReadiness: () => scans.scanReadiness(api.obdReadiness),
-        readEcuFaults: async (card) => {
-          if (!system) return scans.ecu(card, () => api.readEcuFaults(card), true);
-          const ecu = participant(card);
-          if (!ecu || stale) throw new Error(labels.unavailable);
-          return api.readSystemEcu(system, ecu, null);
-        },
-      }, units, (card, index, total) => {
-        unit = { done: index - 1, total };
-        status = s.overview.checkUnit(card.name, index, total);
-      }, signal);
-      unit = undefined;
-      if (stale) return;
-      if (system) {
-        status = history.trip;
-        counters = await api.inspectionCounters().catch(() => undefined);
-        signal.throwIfAborted();
-        if (stale) return;
-      }
-      status = labels.readingIdentification;
-      identification = await identifyForReport(api.vehicleInformation) ?? noIdentification;
+      const scan = inspection ? await inspect(inspection)
+        : await generalReport(scans, api, cards, progress, identifying, signal);
+      if (!scan || stale) return;
+      signal.throwIfAborted();
+      const result = scan.data;
+      identification = scan.identification ?? noIdentification;
+      scanned = scan.time.toLocaleString();
       if (result.obd?.codes.some((code) => code.uds_status === null)) {
         try {
           info = await meanings();
@@ -89,8 +106,10 @@
         }
       }
       signal.throwIfAborted();
+      stamp = new Date().toLocaleString();
       data = result;
     }).catch(() => {
+      if (cancelled && !stale) scans.reset();
       status = signal.aborted ? s.vehicle.cancelled : labels.unavailable;
     });
     return () => controller.abort();
@@ -132,7 +151,7 @@
 {:else}
   {@const obd = data.obd}
   {@const units = reportUnits(identification, data, labels.unnamedUnit)}
-  {@const coverage = faultCoverage(obd)}
+  {@const coverage = faultCoverage(obd, data.readiness)}
   <article class="diagnostic-report" bind:this={article}>
     <header class="report-heading">
       <img src={brand} alt={s.brand} width="175" height="48" />
@@ -141,7 +160,9 @@
     {@render fields([
       [s.utilities.vin, vin.conflicts.length ? labels.vinConflict : vin.value ?? labels.vinUnavailable,
         vin.conflicts.length ? "alert" : vin.value ? "" : "unavailable"],
+      [labels.scanned, scanned],
       [labels.date, stamp],
+      [labels.version, version ? labels.build(version.tag, version.build) : s.overview.unavailable],
     ])}
     {#if inspection}
       <InspectionSummary {data} {counters} unitName={units.name}

@@ -234,12 +234,13 @@
         const linked = current.choice?.name === name ? name : previous;
         updateCarLinks(localStorage, { name, make, model }, linked);
         say(s.vehicle.saved(name));
-      } else if (connected && current.choice && choice !== current.choice && (cards.length || vehicle)) {
-        // Choosing a different car must not leave the previous scan in ECU Edit.
-        await api.forgetVehicle("");
+      } else if (connected && current.choice && choice !== current.choice) {
+        // A standard scan can exist even without an ECU inventory.
+        if (cards.length || vehicle) await api.forgetVehicle("");
         vehicle = "";
         ecu = null;
         replaceCards([]);
+        inventory++;
         searched = false;
       }
       profile = confirmProfile(current, choice, localStorage);

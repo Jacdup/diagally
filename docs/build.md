@@ -36,6 +36,8 @@ For a source build, install the [desktop prerequisites for your system](https://
 
 To build without starting the app, run `npm run build` in the same folder. Both commands install the locked dependencies, build the interface and embed it in the desktop executable.
 
+For versioned reports, build from a full Git checkout with tags. The interface build uses `git describe --tags --long` to include the latest reachable tag and the number of commits since that tag. A tagged commit is build 0. Builds from source ZIPs without Git metadata show **Unavailable** for the version.
+
 **Next time**, open `target/release/diagally.exe` on Windows or run `./target/release/diagally` on Linux or macOS. No development server is needed. If you set `CARGO_TARGET_DIR`, look under its `release` folder.
 
 If a tool is missing, check `node --version`, `npm --version` and `cargo --version` in a new terminal. A Windows error mentioning `link.exe` usually means the C++ tools are missing.
