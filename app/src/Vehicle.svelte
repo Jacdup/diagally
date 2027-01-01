@@ -2,6 +2,7 @@
   import { operations, operating } from "./operations";
   import { api, type Card, type Definition, type EcuView, type Progress } from "./api";
   import Chooser from "./Chooser.svelte";
+  import ScanProgress from "./ScanProgress.svelte";
   import { explain } from "./glossary";
   import { report, say } from "./notice.svelte";
   import { matchText, s } from "./strings";
@@ -55,6 +56,7 @@
 
   let busy = $state<"scan" | "search" | "open" | null>(null);
   let cancelled = $state(false);
+  let stopped = $state("");
   let scanned = $state(false);
   let progress = $state<Omit<Progress, "ecu">>({ done: 0, total: 0, unit: "addresses" });
   const unidentified = $derived(
@@ -67,22 +69,32 @@
   };
 
   /** Runs a command that reports progress like a scan; true if it succeeded. */
-  async function run(task: "scan" | "search", command: (request: number) => Promise<Card[]>) {
+  async function run(task: "scan" | "search", command: (request: number) => Promise<Card[] | null>) {
     busy = task;
+    cancelled = false;
+    stopped = "";
     progress = { done: 0, total: 0, unit: task === "scan" ? "addresses" : "definitions" };
     // ECUs appear as they answer; the final list replaces them.
     try {
-      cards = await operations.withProgress<Progress, Card[]>(
+      const result = await operations.withProgress<Progress, Card[] | null>(
         api.onScanProgress,
         ({ ecu, ...update }) => {
           progress = update;
           if (ecu && !scanOnly) cards = [...cards, ecu];
         },
-        command,
+        request => cancelled ? Promise.resolve(null) : command(request),
       );
+      if (!result) {
+        if (task === "scan") cards = [];
+        stopped = task === "scan" ? s.vehicle.cancelled : s.vehicle.searchCancelled;
+        return false;
+      }
+      cards = result;
+      if (task === "search" && cancelled) stopped = s.vehicle.searchCancelled;
       return true;
-    } catch (error) {
-      report(error);
+    } catch {
+      if (task === "scan") cards = [];
+      stopped = s.overview.retry;
       return false;
     } finally {
       busy = null;
@@ -91,6 +103,7 @@
 
   async function scan() {
     cards = [];
+    scanned = false;
     searched = false;
     if (await run("scan", (request) => api.scan(vehicle, request))) scanned = true;
   }
@@ -101,6 +114,7 @@
       cards = [];
       searched = false;
       scanned = false;
+      stopped = "";
       vehicle = next;
     } catch (error) {
       report(error);
@@ -108,7 +122,6 @@
   }
 
   async function findClosest() {
-    cancelled = false;
     // Cancelled, the ECUs searched in full keep their match and the button
     // stays, to search the rest.
     if (!(await run("search", api.findClosest)) || cancelled) return;
@@ -118,7 +131,10 @@
 
   function cancel() {
     cancelled = true;
-    api.cancelSearch().catch(report);
+    api.cancelSearch().catch(() => {
+      cancelled = false;
+      report(s.vehicle.cancelFailed);
+    });
   }
 </script>
 
@@ -153,26 +169,16 @@
     {/if}
   </div>
 
+  {#if stopped}<p role="status">{stopped}</p>{/if}
   {#if busy === "scan" || busy === "search"}
-    <div class="progress">
-      <progress
-        max={progress.total || 1}
-        value={progress.done}
-        aria-label={busy === "scan" ? s.vehicle.scan : s.vehicle.findClosest}
-      ></progress>
-      <span class="muted">{counting[progress.unit](progress.done, progress.total)}</span>
-      {#if busy === "search"}
-        <button onclick={cancel} disabled={cancelled}>
-          {cancelled ? s.vehicle.cancelling : s.cancel}
-        </button>
-      {/if}
-    </div>
+    <ScanProgress label={counting[progress.unit](progress.done, progress.total)}
+      done={progress.done} total={progress.total} stopping={cancelled} {cancel} />
   {:else if busy}
     <p class="muted" role="status">{s.vehicle.opening}</p>
   {:else if cards.length}
     <p class="muted">{s.vehicle.found(cards.length)}</p>
-  {:else}
-    <p class="muted">{scanned ? s.vehicle.none : s.vehicle.intro}</p>
+  {:else if scanned && !stopped}
+    <p class="muted">{s.vehicle.none}</p>
   {/if}
 
   {#if !scanOnly}

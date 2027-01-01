@@ -1,5 +1,6 @@
 <script lang="ts">
   import { SvelteSet } from "svelte/reactivity";
+  import TripTable from "./TripTable.svelte";
   import { api, type Day, type ObdPid, type Trip } from "./api";
   import { confirm, report, say } from "./notice.svelte";
   import { operating, operations } from "./operations";
@@ -8,7 +9,7 @@
   import Icon from "./Icon.svelte";
   import TripGraph from "./TripGraph.svelte";
   import { readingText, type Sample } from "./dashboards";
-  import { tableIds, recordedIds, byCar, tripCsv, type TripRow } from "./trips";
+  import { hiddenColumns, totals, type TripColumn, recordedIds, byCar, tripCsv, type TripRow } from "./trips";
   import { convert, summary, type Units } from "./units";
 
   let { units, read, connected, trip, starting, onselection, toggleRecording }: {
@@ -23,10 +24,31 @@
 
   let graph = $state<{ id: number; unit: string; dayKey?: string; title: string }>();
   const labels = $derived(s.logs);
-  const columns = $derived([labels.distance, labels.runtime, labels.average]);
+  const columns = $derived(totals.map(key => labels[key]));
   let days = $state.raw<Record<string, Day>>();
   const groups = $derived(byCar(days ?? {}));
   const expanded = new SvelteSet<string>();
+  const hidden = new SvelteSet(hiddenColumns(localStorage.getItem("hiddenTripColumns")));
+  let stopping = $state(false);
+  async function record() {
+    stopping = !!trip;
+    try {
+      await toggleRecording();
+    } finally {
+      stopping = false;
+    }
+  }
+
+  function toggleColumn(column: TripColumn) {
+    if (hidden.has(column)) hidden.delete(column);
+    else hidden.add(column);
+    try {
+      localStorage.setItem("hiddenTripColumns", JSON.stringify([...hidden]));
+    } catch {
+      report(labels.columnError);
+    }
+  }
+
   let failed = $state(false);
   let request = 0;
 
@@ -115,11 +137,11 @@
 
 <section class="panel">
   <div class="toolbar">
-    <h2>{labels.trips}</h2>
+    <h1>{s.screens.logs}</h1>
     <span class="grow"></span>
     <button class:primary={!trip} class:danger={!!trip} disabled={!connected || $operating}
-      onclick={() => operations.run(toggleRecording).catch(report)}>
-      {starting ? labels.starting : trip ? labels.stop : labels.start}
+      onclick={() => operations.run(record).catch(report)}>
+      {stopping ? labels.stopping : starting ? labels.starting : trip ? labels.stop : labels.start}
     </button>
     {#if !connected}
       <span class="muted">{labels.connect}</span>
@@ -127,6 +149,9 @@
       <span>{trip.demo ? labels.demo : trip.vin ?? labels.unknown}</span>
     {/if}
   </div>
+  {#if starting || stopping}
+    <progress aria-label={starting ? labels.starting : labels.stopping}></progress>
+  {/if}
   {#if connected}
     <Dashboards {read} {units} {onselection} logTable={table} />
   {:else}
@@ -135,125 +160,83 @@
 </section>
 
 {#snippet table(selected: ObdPid[], samples: Sample[], current: Record<number, number>, toggle: (id: number) => void)}
-  {@const ids = tableIds(selected, groups, expanded)}
-  {#if failed}<p class="problem">{labels.loadFailed}</p>{/if}
-  {#if connected || groups.size}
-    <div class="table-wrap">
-      <table class="days" aria-label={labels.trips}>
-        {#if connected || expanded.size}
-          <thead>
-            <tr>
-              <th scope="col">{labels.date}</th>
-              {#each ids as id (id)}
-                {@const name = s.dashboards.pids[id]}
-                <th scope="col">
-                  {name}
-                  {#if selected.some((pid) => pid.id === id)}
-                    <button class="icon" disabled={$operating} aria-label={s.dashboards.remove(name)}
-                      title={s.dashboards.remove(name)} onclick={() => toggle(id)}><Icon name="close" /></button>
-                  {/if}
-                </th>
-              {/each}
-              {#each columns as name}<th scope="col">{name}</th>{/each}
-              <th></th>
-            </tr>
-          </thead>
-        {/if}
-        {#if connected}
-          <tbody class="now">
-            <tr>
-              <th scope="row">{labels.now}</th>
-              {#each ids as id (id)}
-                {@const pid = selected.find((p) => p.id === id)}
-                <td>
-                  {#if pid}
-                    <button class="reading" title={labels.graph(s.dashboards.pids[id])}
-                      onclick={() => graph = { id, unit: pid.unit, title: labels.preview }}>
-                      {display(id, current[id], pid.unit)}
-                    </button>
-                  {:else}
-                    {figure(null)}
-                  {/if}
-                </td>
-              {/each}
-              <td colspan={columns.length + 1}>{#if !selected.length}<span class="muted small">{labels.addHint}</span>{/if}</td>
-            </tr>
-          </tbody>
-        {/if}
-        {#each groups as [source, rows] (source)}
-          {@const car = carName(source)}
-          {@const open = expanded.has(source)}
-          <tbody>
-            <tr>
-              <th scope="rowgroup" colspan={columns.length + ids.length + 2}>
-                <div class="car">
-                  <button class="toggle" aria-expanded={open}
-                    onclick={() => open ? expanded.delete(source) : expanded.add(source)}>
-                    <Icon name="back" />{car}
-                  </button>
-                  {#if !open && rows.some((row) => row.day.unsaved)}
-                    <span class="problem small">{labels.unsaved}</span>
-                  {/if}
-                  <button onclick={() => save(source)}>{labels.export}</button>
-                </div>
-              </th>
-            </tr>
-            {#if open}
-              {#each rows as row (row.key)}
-                <tr>
-                  <th scope="row">
-                    {date(row.date)}
-                    {#if row.day.unsaved}<div class="problem small">{labels.unsaved}</div>{/if}
-                  </th>
-                  {#each ids as id (id)}
-                    {@const reading = row.day.readings?.[id]}
-                    <td>
-                      {#if reading}
-                        <button class="reading" title={labels.graph(s.dashboards.pids[id])}
-                          onclick={() => graph = { id, unit: reading.unit, dayKey: row.key, title: car + " \u00b7 " + date(row.date) }}>
-                          {display(id, reading.last, reading.unit)}
-                        </button>
-                      {:else}
-                        {figure(null)}
-                      {/if}
-                    </td>
-                  {/each}
-                  {#each stats(row) as value}<td>{value}</td>{/each}
-                  <td><button class="danger" onclick={() => remove(row, car)}>{labels.remove}</button></td>
-                </tr>
-              {/each}
-            {/if}
-          </tbody>
+  {#if connected && selected.length}
+    <table class="days now" aria-label={labels.now}>
+      <thead>
+        <tr><th scope="col">{labels.reading}</th><th scope="col">{labels.now}</th><th></th></tr>
+      </thead>
+      <tbody>
+        {#each selected as pid (pid.id)}
+          {@const name = s.dashboards.pids[pid.id]}
+          <tr>
+            <th scope="row">{name}</th>
+            <td>
+              <button class="reading" class:missing={current[pid.id] == null} title={labels.graph(name)}
+                onclick={() => graph = { id: pid.id, unit: pid.unit, title: labels.preview }}>
+                {display(pid.id, current[pid.id], pid.unit)}
+              </button>
+            </td>
+            <td>
+              <button class="icon" disabled={$operating} aria-label={s.dashboards.remove(name)}
+                title={s.dashboards.remove(name)} onclick={() => toggle(pid.id)}><Icon name="close" /></button>
+            </td>
+          </tr>
         {/each}
-      </table>
-    </div>
+      </tbody>
+    </table>
+  {:else if connected}
+    <p class="muted">{labels.addHint}</p>
   {/if}
-  {#if days && !groups.size}<p class="muted">{labels.none}</p>{/if}
+  {#if connected || groups.size}<h2>{labels.trips}</h2>{/if}
+  {#if failed}
+    <p class="problem" role="alert">{labels.loadFailed}</p>
+    <button onclick={refresh}>{s.connect.refresh}</button>
+  {:else if !days}
+    <p class="muted" role="status">{labels.waiting}</p>
+  {:else if !groups.size && connected}
+    <p class="muted">{trip ? labels.waitingForTrip : labels.none}</p>
+  {/if}
+  {#each groups as [source, rows] (source)}
+    {@const car = carName(source)}
+    {@const open = expanded.has(source)}
+    <section class="history">
+      <div class="car">
+        <button class="toggle" aria-expanded={open}
+          onclick={() => open ? expanded.delete(source) : expanded.add(source)}>
+          <Icon name="back" />{car}
+        </button>
+        {#if rows.some((row) => row.day.unsaved)}
+          <span class="problem small">{labels.unsaved}</span>
+        {/if}
+        <button onclick={() => save(source)}>{labels.export}</button>
+      </div>
+      {#if open}
+        <TripTable {car} {rows} {hidden} {date} {stats} {display} {remove} toggle={toggleColumn}
+          graph={(row, id, unit) => graph = { id, unit, dayKey: row.key, title: car + " · " + date(row.date) }} />
+      {/if}
+    </section>
+  {/each}
   {#if graph}
     <TripGraph {...graph} {samples} {units} recording={!!trip} onclose={() => (graph = undefined)} />
   {/if}
 {/snippet}
 
 <style>
-  .days .now td:last-child { white-space: normal; text-align: left; }
-  .now { background: var(--selected); }
-  .car { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; }
-  .toggle { font-weight: 600; border-color: transparent; background: transparent; padding-inline: 0.25rem; }
-  .toggle :global(svg) { color: var(--accent); transform: rotate(180deg); }
-  .toggle[aria-expanded="true"] :global(svg) { transform: rotate(-90deg); }
-  .days .icon { vertical-align: middle; }
-  .days th .problem { white-space: normal; max-width: 18rem; }
-  .days .reading {
-    color: var(--accent);
+  h2 { margin-top: 1.75rem; }
+  .days.now :is(th, td) { white-space: normal; overflow-wrap: anywhere; padding: .4rem .6rem; }
+  .now td:last-child { width: 3rem; }
+  .now th[scope="row"] { font-weight: 500; }
+  .history { padding-block: .65rem; border-bottom: 1px solid var(--border); }
+  .car { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; justify-content: space-between; }
+  .toggle {
     font-weight: 600;
-    font-variant-numeric: tabular-nums;
-    background: transparent;
     border-color: transparent;
-    text-decoration: underline;
-    text-decoration-style: dotted;
-    text-underline-offset: 4px;
+    background: transparent;
+    padding-inline: 0.25rem;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: start;
   }
-  .days .reading:hover { background: var(--selected); }
-  .days thead th:not(:first-child) { white-space: normal; min-width: 7rem; }
-  .days thead th:last-child { min-width: 0; }
+  .toggle :global(svg) { color: var(--accent); transform: rotate(180deg); flex: none; }
+  .toggle[aria-expanded="true"] :global(svg) { transform: rotate(-90deg); }
 </style>

@@ -16,7 +16,8 @@
   import SystemChecks from "./SystemChecks.svelte";
 
   let exporting = $state.raw<"general" | System>();
-  let { cards, expert, inventory, children, tab = $bindable() }: {
+  let { cards, expert, inventory, demo, children, tab = $bindable() }: {
+    demo: boolean;
     cards: Card[];
     expert: boolean;
     inventory: number;
@@ -29,7 +30,7 @@
 </script>
 
 {#if exporting}
-  <DiagnosticReport {cards} {inventory} inspection={exporting === "general" ? undefined : exporting}
+  <DiagnosticReport {cards} {inventory} {demo} inspection={exporting === "general" ? undefined : exporting}
     onclose={() => (exporting = undefined)} />
 {:else}
   <nav class="tabs" aria-label={s.screens.diagnostics}>
@@ -47,8 +48,10 @@
     {#key inventory}<ObdFaults {expert} />{/key}
   {:else if tab === "ecu"}
     {@render children()}
-    {#key cards}
-      {#if cards.length}<EcuFaults cards={defined} {expert} />{/if}
+    {#key inventory}
+      {#key cards}
+        {#if cards.length}<EcuFaults cards={defined} {expert} />{/if}
+      {/key}
     {/key}
   {:else if tab === "readiness"}
     {#key inventory}<Readiness />{/key}

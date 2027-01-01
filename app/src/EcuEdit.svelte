@@ -14,6 +14,7 @@
   /** The database, the car's ECUs as a scan found them, then the one opened. */
   let {
     profile,
+    inventory,
     database = $bindable(),
     vehicles = $bindable(),
     vehicle = $bindable(),
@@ -25,6 +26,7 @@
     tab = $bindable("vehicle"),
   }: {
     profile?: VehicleProfile;
+    inventory: number;
     /** The open database's path; empty until one is. */
     database: string;
     vehicles: [string, string][];
@@ -74,7 +76,7 @@
   <Utilities />
 {:else if tab === "vehicle" && ecu && !scanOnly}
   <Back title={ecu.card.name} onback={() => (ecu = null)} />
-  <Ecu {ecu} {expert} />
+  <Ecu {ecu} {expert} {inventory} />
 {:else if tab === "vehicle"}
   <Database bind:path={database} onopened={opened} />
   {#if database}

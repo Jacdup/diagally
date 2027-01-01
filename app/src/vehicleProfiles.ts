@@ -65,14 +65,42 @@ function savedChoice(storage: Preferences, key: string): Vehicle | undefined {
   }
 }
 
-/** Keep VIN preferences in sync when a named car is edited offline. Reusing
- * another car's name detaches that name without transferring its VIN or gauges. */
-export function updateCarLinks(storage: Storage, car: Required<Vehicle>, previous?: string) {
+function* carLinks(storage: Storage) {
   for (let i = 0; i < storage.length; i++) {
     const key = storage.key(i);
     if (!key || !/^vehicle:[A-HJ-NPR-Z0-9]{17}$/.test(key)) continue;
     const saved = savedChoice(storage, key);
-    if (!saved?.name) continue;
+    if (saved?.name) yield { key, saved };
+  }
+}
+
+function sameCar(car: Vehicle, saved?: Vehicle) {
+  return !!car.name && car.name === saved?.name && car.make === saved.make && car.model === saved.model;
+}
+
+/** Without a live VIN, only an unambiguous saved car link can select a history. */
+export function linkedVehicleKey(storage: Storage, car?: Vehicle) {
+  if (!car?.name) return;
+  let match: string | undefined;
+  for (const { key, saved } of carLinks(storage)) {
+    if (!sameCar(car, saved)) continue;
+    if (match) return;
+    match = key;
+  }
+  return match;
+}
+
+/** The old shared Demo key and VINs without a unique named link are readable
+ * in Settings only. Never assign these records to the current selection. */
+export function unlinkedHistories(storage: Storage, keys: string[]) {
+  return keys.filter(key => key === "demo" || (/^vehicle:[A-HJ-NPR-Z0-9]{17}$/.test(key)
+    && linkedVehicleKey(storage, savedChoice(storage, key)) !== key));
+}
+
+/** Keep VIN preferences in sync when a named car is edited offline. Reusing
+ * another car's name detaches that name without transferring its VIN or gauges. */
+export function updateCarLinks(storage: Storage, car: Required<Vehicle>, previous?: string) {
+  for (const { key, saved } of carLinks(storage)) {
     if (saved.name === previous) storage.setItem(key, JSON.stringify(car));
     else if (saved.name === car.name) {
       storage.setItem(key, JSON.stringify({ make: saved.make, model: saved.model }));
@@ -91,8 +119,10 @@ export function identify(
   const pending = previous?.identity === "pending" ? previous.choice : undefined;
   if (!demo && !conflicts.length && value && /^[A-HJ-NPR-Z0-9]{17}$/.test(value) && !/^(.)\1+$/.test(value)) {
     const key = "vehicle:" + value;
-    const confirmed = same?.unconfirmed || pending ? undefined : same?.choice ?? savedChoice(storage, key);
     const manual = pending ?? (previous?.identity === "" || same?.unconfirmed ? previous?.choice : undefined);
+    let confirmed = same?.unconfirmed ? undefined : same?.choice ?? savedChoice(storage, key);
+    // Discovery may finish after the owner opens a different saved car.
+    if (manual && (pending || manual.name) && !sameCar(manual, confirmed)) confirmed = undefined;
     const profile: VehicleProfile = {
       identity, key, hint: hintFor(value), choice: confirmed ?? manual, gauges: confirmed ? undefined : same?.gauges,
     };

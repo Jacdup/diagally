@@ -88,7 +88,19 @@ Pick the first open task whose prerequisites are available on `origin/main`. **E
 
 ### 8. Interface polish · `release/ui-polish`
 
-- [ ] Make the main workflows usable on narrow and desktop windows in both themes.
+- [x] Make the main workflows usable on narrow and desktop windows in both themes.
+
+  Completed · 2027-01-01 · Codex · [PR #27](https://github.com/Jacdup/diagally/pull/27). Per owner feedback, Overview now opens faults from the result card and leaves live readings in Dashboards. The two shortcut buttons from task 4 were removed.
+
+  Round one addressed three P2 findings. Synthetic tests covered write attempts with lost replies, specific missing fault checks in HTML and print, and read-only recovery of unlinked VIN and shared Demo histories from IndexedDB. See `report_invalidation_follows_attempted_writes_even_when_the_reply_is_lost` and the [profile tests](../app/src/vehicleProfiles.test.ts).
+
+  Overview, diagnostics, comparisons and reports omit generic partial-scan notices. Scan history follows the selected car. Headless Chrome verified partial results, switching between two cars of the same model, forgetting the selection and reopening each history offline after a restart.
+
+  The app header uses the compact Diagally wordmark above the navigation rail. HTML and PDF reports keep the full logo and show the Git tag and build number below the title, for example `v1.0.0-58`. Both export buttons reuse scans for five minutes. [Report tests](../app/src/diagnosticReport.test.ts) cover expiry, missing replies, refreshed readings and inventory changes. Headless Chrome verified the exported version and counted vehicle reads across exports, a car switch and a reconnect.
+
+  Round two addressed one P2 finding. Writes retire fault clear permissions and refresh open fault panels. See `a_separate_write_retires_clear_permits_until_another_complete_read`. Headless Chrome verified a write during confirmation, a truncated recheck and the outcome of the initiating clear.
+
+  Formatting, Clippy, 434 Rust tests, Svelte check, 123 UI tests, three notice tests and production build passed. Headless Chrome covered connection errors, scanning, cancellation, faults, live readings, recording, two cars’ history tables, settings, offline HTML, PDF generation, keyboard controls and scaling at 360 × 520 and 1100 × 760 in both themes. Synthetic replies only. See the [guide and screenshots](user-guide.md), [trip tests](../app/src/trips.test.ts), [contrast tests](../app/src/presentation.test.ts) and `cancelling_discovery_discards_partial_results_and_allows_a_fresh_scan`.
 
   Check the shared toolbar spacing, including existing `.grow` elements, and keep navigation and primary actions visible. Make scan progress, cancellation, connection errors and recovery steps clear. Explain when a database is required. Distinguish missing readings from valid zeroes and make Demo visible on simulated reports.
 

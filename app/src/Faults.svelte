@@ -12,6 +12,7 @@
   /** Null when they couldn't be read, which mustn't pass for no faults. */
   let list = $state.raw<FaultList | null>(null);
   let busy = $state(true);
+  let closed = false;
 
   async function read() {
     busy = true;
@@ -27,6 +28,7 @@
 
   async function clear() {
     if (!(await confirm(s.faults.confirmClear, s.faults.clear))) return;
+    if (closed) return;
     busy = true;
     try {
       scans.reset();
@@ -34,10 +36,13 @@
     } catch (error) {
       report(error);
     }
-    await read();
+    if (!closed) await read();
   }
 
-  onMount(read);
+  onMount(() => {
+    void read();
+    return () => { closed = true; };
+  });
 </script>
 
 <section class="faults">

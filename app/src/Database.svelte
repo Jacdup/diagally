@@ -21,8 +21,8 @@
     try {
       const saved = (await api.settings()).database;
       if (saved) await load(saved);
-    } catch (error) {
-      report(error);
+    } catch {
+      report(s.database.failed);
     } finally {
       busy = false;
     }
@@ -34,8 +34,8 @@
       const vehicles = await api.openDatabase(chosen);
       path = chosen;
       onopened(vehicles);
-    } catch (error) {
-      report(error);
+    } catch {
+      report(s.database.failed);
     } finally {
       busy = false;
     }

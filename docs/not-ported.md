@@ -116,6 +116,7 @@ Live uses the supplied layout colours automatically. Settings stores the refresh
 - **ISO8** Short service 33 reads are allowed on ISO8. Other protocols retain the Write Mode requirement for service 33.
 - **J2534** The PassThru adapter backend added in ddt4all v3.1.8 is outside the current adapter set.
 - **Scan results:** a scan also lists ECUs that answer but have no definition in the database. ddt4all only logs them.
+- **Cancellation.** Diagally finishes the current address before stopping discovery and discards the unfinished inventory. Cancelling an Overview scan skips the remaining checks and leaves scan history unchanged.
 - **Closest matches:** ECUs a scan didn't identify exactly can be matched by testing. diagally tries every definition in the database for the ECU's address and bus, sending only its reads (21 and 22). It keeps the definition whose reads the ECU answers the largest share of, and stops at one it answers in full. The search can be cancelled: ECUs searched in full keep their match. ddt4all has no such search.
 - **CAN scan routes** Diagally keeps the CAN IDs that reached each ECU, including vehicle project overrides, when opening its definition or reconnecting to it. Saved scans include the route when known.
 - **CAN speed** Auto starts at 500 kbit/s. Two CAN transmission errors trigger a 250 kbit/s probe. Silence at that point allows another provisional attempt. A matching reply confirms the speed for the connection. Other probe failures discard the provisional speed. Fixed 250 and 500 kbit/s overrides take priority over ECU file metadata, including the 10400 placeholder.
@@ -192,9 +193,9 @@ Live uses the supplied layout colours automatically. Settings stores the refresh
 ## Generic CAN diagnostics and dashboards
 
 Trip recordings are stored locally in `vehicle-trips.json` in the app data folder.
-Older estimates in `history.json` are excluded from Trip Stats and CSV exports.
+Older estimates in `history.json` are excluded from Trip history and CSV exports.
 
-Diagnostics adds a combined HTML and printable report. It reads the car again using the existing fault and readiness commands and records missing replies alongside the results.
+Diagnostics adds a combined HTML and printable report. Overview and Diagnostics reuse the current connection’s completed scan for five minutes, including missing replies. When only individual readings are available, export reads the missing or expired sections. Opening the report never renews the age of a reading. The report uses in-memory results even when saving history is off.
 The used car inspection adds a single-pass system profile with a printable and HTML summary of trip length, airbag history, VIN differences and fault records.
 It reads the odometer (A6), ignition counter (Mode 09, 08 or 0B) and paired distance and trip counters since fault clearing (31 and D6) where supported. The system reader supplements these with explicitly named readings from the user's definitions. Coverage depends on the installed units and the history they retain.
 The inspection compares independent A6 readings, counts warm-ups (30), uses total engine runtime (7F), and reads supply voltage, regeneration intervals, traction battery health, cell voltages and distance since programming (42, 8B, B2/BE, B9, C7). Mode 02 frame zero supplies operating conditions for its recorded code. Scanned units using service 22 can also supply manufacturing and programming dates (F18B and F199). Dates accept year-first ASCII or packed decimal with two-digit years interpreted as 1980–2079. Named readings and fault fields supplement the standard values. The report shows measured differences and leaves cause and severity to the inspector.
@@ -282,10 +283,10 @@ Generic OBD over K-line, J1850 and DoIP is unsupported.
 
 Diagally adds [local vehicle profiles](vehicle-profiles.md) and dashboard choices keyed by a confirmed VIN. The ribbon manages saved cars, their scans and a searchable offline catalogue. The ECU database supplies scan projects. Opening a saved scan restores its project, while a fresh database selection starts with all vehicles and offers a matching project.
 
-Diagally also [compares dated Overview scans](user-guide.md#compare-scans). The webview stores faults, coverage and self-tests in IndexedDB by live VIN, independently of saved cars and profile preferences. Forgetting a profile leaves scan history intact. Demo has a separate history. Historical results never populate the live session.
+Diagally also [compares dated Overview scans](user-guide.md#compare-scans). The webview stores faults, coverage and self-tests in IndexedDB by confirmed live VIN. Offline history requires a selected saved car linked to exactly one VIN. Forgetting a profile hides its history and leaves the scans intact. Demo groups scans by the selected name, make and model. Settings offers a read-only view of unlinked VINs and older shared Demo entries. Historical results never populate the live session.
 
 Individual fault comparisons require matching fingerprints of the live discovery identity, route, line and fault definition. A truncated reply preserves readable records but cannot establish that a previous fault has disappeared.
 
 ## Trip stats
 
-Trip recording in Logs runs across screens until stopped or disconnected. It groups daily totals by VIN and exports one car at a time as CSV. Distance and engine runtime come from vehicle counters. App timing and sampled gauge values play no part in totals. Trip Stats saves timestamped samples for selected values and plots them by day. ECU screen recording remains separate.
+Trip recording in Logs runs across screens until stopped or disconnected. It groups daily totals by VIN and exports one car at a time as CSV. Distance and engine runtime come from vehicle counters. App timing and sampled gauge values play no part in totals. Trip history saves timestamped samples for selected values and plots them by day. Each car has its own table. Date filters, sorting and hidden columns only affect the display. ECU screen recording remains separate.

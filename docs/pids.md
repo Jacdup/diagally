@@ -38,7 +38,7 @@ Discovery checks records with optional fields for presence flags and lengths.
 A failed optional probe leaves the fields available for a later read.
 Transient unavailable flags and sentinel values suppress individual samples.
 Only the selected readings and active trip counters are polled after discovery.
-The connected Trip Stats table shows current readings and keeps up to five
+The live table in Logs shows current readings and keeps up to five
 minutes of preview samples while open. During recording, the app saves selected
 values at each successful read, typically once per second in the background
 and more frequently with gauges open. Recorded days show the latest reading.

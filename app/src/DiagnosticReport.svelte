@@ -1,66 +1,103 @@
 <script lang="ts">
   import { getContext, onMount } from "svelte";
   import { api, type Card, type InspectionCounters, type System, type VehicleInformation } from "./api";
-  import { collect, documentHtml, identifyForReport, reportUnits, reportVin, reportVins, type Diagnostics } from "./diagnosticReport";
+  import { collect, documentHtml, generalReport, identifyForReport, reportUnits, reportVersion, reportVin, reportVins, type Diagnostics } from "./diagnosticReport";
   import { codeState, faultState, measured } from "./inspection";
   import InspectionSummary from "./InspectionSummary.svelte";
   import { FaultScans, title } from "./faults";
   import { report, say } from "./notice.svelte";
   import { meanings, type CodeInfo } from "./obdCodes";
   import { operations, operating } from "./operations";
+  import { faultCoverage } from "./overview";
+  import ScanProgress from "./ScanProgress.svelte";
   import { s } from "./strings";
   import "./report.css";
   import css from "./report.css?inline";
+  import logo from "../public/diagally-logo.svg?raw";
 
-  let { cards, inventory, inspection, onclose }: {
+  // The saved HTML and print preview share the same self-contained header.
+  const brand = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(logo);
+
+  let { cards, inventory, demo, inspection, onclose }: {
+    demo: boolean;
     cards: Card[]; inventory: number; inspection?: System; onclose: () => void;
   } = $props();
   const scans = getContext<FaultScans>(FaultScans);
   const labels = $derived(s.diagnosticReport);
-  const heading = $derived(inspection?.name ?? labels.title);
+  const heading = $derived((demo ? s.connect.modes.demo + " · " : "") + (inspection?.name ?? labels.title));
+  const controller = new AbortController();
+  const { signal } = controller;
+  let cancelled = $state(false);
   const history = $derived(s.inspection);
   let counters = $state.raw<InspectionCounters>();
-  const stamp = new Date().toLocaleString();
+  let stamp = $state("");
+  const version = reportVersion(import.meta.env.DIAGALLY_BUILD);
+  let scanned = $state("");
   const kinds = ["stored", "pending", "permanent"] as const;
   let article = $state<HTMLElement>();
-  let status = $state(s.obd.reading);
+  let status = $state(s.faults.reading);
+  let unit = $state<{ done: number; total: number }>();
   let data = $state.raw<Diagnostics>();
   const noIdentification: VehicleInformation = { obd: [], uds: [], gateway_vin: null };
   let identification = $state.raw<VehicleInformation>(noIdentification);
   const vin = $derived(reportVin(identification, data?.ecus));
   let sourceInventory = $state<number>();
   const stale = $derived(sourceInventory !== undefined && sourceInventory !== inventory);
+  $effect(() => {
+    if (stale) controller.abort();
+  });
   let info = $state.raw<Record<string, CodeInfo>>({});
+
+  function progress(card: Card, index: number, total: number) {
+    unit = { done: index - 1, total };
+    status = s.overview.checkUnit(card.name, index, total);
+  }
+
+  function identifying() {
+    unit = undefined;
+    status = labels.readingIdentification;
+  }
+
+  // An inspection requests additional measurements that a fault scan cannot supply.
+  async function inspect(system: System) {
+    const participants = cards.some((card) => card.matched !== "unknown")
+      ? await api.systemEcus(system).catch(() => []) : [];
+    if (stale) return;
+    const participant = (card: Card) => participants.find((unit) =>
+      unit.address === card.address && unit.bus === card.bus);
+    const units = cards.map((card, index) => ({
+      ...card, name: participant(card)?.name || labels.unnamedUnit(index + 1),
+    }));
+    const result = await collect({
+      obdFaults: () => scans.scanObd(api.obdFaults),
+      obdReadiness: () => scans.scanReadiness(api.obdReadiness),
+      readEcuFaults: async (card) => {
+        const ecu = participant(card);
+        if (!ecu || stale) throw new Error(labels.unavailable);
+        return api.readSystemEcu(system, ecu, null);
+      },
+    }, units, progress, signal);
+    unit = undefined;
+    if (stale) return;
+    status = history.trip;
+    counters = await api.inspectionCounters().catch(() => undefined);
+    signal.throwIfAborted();
+    if (stale) return;
+    identifying();
+    const identification = await identifyForReport(api.vehicleInformation);
+    return { data: result, identification, time: new Date() };
+  }
 
   onMount(() => {
     operations.run(async () => {
       sourceInventory = inventory;
-      const system = inspection;
-      const participants = system && cards.some((card) => card.matched !== "unknown")
-        ? await api.systemEcus(system).catch(() => []) : [];
-      const participant = (card: Card) => participants.find((unit) =>
-        unit.address === card.address && unit.bus === card.bus);
-      const units = system ? cards.map((card, index) => ({
-        ...card, name: participant(card)?.name || labels.unnamedUnit(index + 1),
-      })) : cards;
-      const result = await collect({
-        obdFaults: () => scans.scanObd(api.obdFaults),
-        obdReadiness: () => scans.scanReadiness(api.obdReadiness),
-        readEcuFaults: async (card) => {
-          if (!system) return scans.ecu(card, () => api.readEcuFaults(card), true);
-          const ecu = participant(card);
-          if (!ecu || stale) throw new Error(labels.unavailable);
-          return api.readSystemEcu(system, ecu, null);
-        },
-      }, units, (card) => status = s.diagnostics.reading(card.name));
-      if (stale) return;
-      if (system) {
-        status = history.trip;
-        counters = await api.inspectionCounters().catch(() => undefined);
-        if (stale) return;
-      }
-      status = labels.readingIdentification;
-      identification = await identifyForReport(api.vehicleInformation) ?? noIdentification;
+      const scan = inspection ? await inspect(inspection)
+        : await generalReport(scans, api, cards, progress, identifying, signal);
+      if (!scan || stale) return;
+      signal.throwIfAborted();
+      const result = scan.data;
+      identification = scan.identification ?? noIdentification;
+      scanned = scan.time.toLocaleString();
       if (result.obd?.codes.some((code) => code.uds_status === null)) {
         try {
           info = await meanings();
@@ -68,8 +105,14 @@
           // Fault codes remain useful without descriptions.
         }
       }
+      signal.throwIfAborted();
+      stamp = new Date().toLocaleString();
       data = result;
-    }).catch(() => { status = labels.unavailable; });
+    }).catch(() => {
+      if (cancelled && !stale) scans.reset();
+      status = signal.aborted ? s.vehicle.cancelled : labels.unavailable;
+    });
+    return () => controller.abort();
   });
 
   async function save() {
@@ -79,12 +122,12 @@
   }
 </script>
 
-{#snippet fields(rows: [string, string | null | undefined][])}
+{#snippet fields(rows: [string, string | null | undefined, string?][])}
   <table class="report-table">
     <tbody>
-      {#each rows as [key, value]}
+      {#each rows as [key, value, tone]}
         {#if value != null}
-          <tr><th scope="row">{key}</th><td>{value}</td></tr>
+          <tr><th scope="row">{key}</th><td class={tone}>{value}</td></tr>
         {/if}
       {/each}
     </tbody>
@@ -100,17 +143,27 @@
 
 {#if stale}
   <p role="status">{labels.connectionChanged}</p>
+{:else if !data && $operating}
+  <ScanProgress label={status} done={unit?.done} total={unit?.total}
+    stopping={cancelled} cancel={() => { cancelled = true; controller.abort(); }} />
 {:else if !data}
   <p role="status">{status}</p>
 {:else}
   {@const obd = data.obd}
   {@const units = reportUnits(identification, data, labels.unnamedUnit)}
-  {@const faultChecks = obd?.services.filter((row) => [3, 7, 10, 0x18, 0x19].includes(row.service)) ?? []}
-  {@const available = faultChecks.some((row) => row.status === "Available")}
+  {@const coverage = faultCoverage(obd, data.readiness)}
   <article class="diagnostic-report" bind:this={article}>
-    <h1>{heading}</h1>
+    <header class="report-heading">
+      <img src={brand} alt={s.brand} width="175" height="48" />
+      <div>
+        <h1>{heading}</h1>
+        <small>{version ? labels.build(version) : labels.versionUnavailable}</small>
+      </div>
+    </header>
     {@render fields([
-      [s.utilities.vin, vin.conflicts.length ? labels.vinConflict : vin.value ?? labels.vinUnavailable],
+      [s.utilities.vin, vin.conflicts.length ? labels.vinConflict : vin.value ?? labels.vinUnavailable,
+        vin.conflicts.length ? "alert" : vin.value ? "" : "unavailable"],
+      [labels.scanned, scanned],
       [labels.date, stamp],
     ])}
     {#if inspection}
@@ -158,7 +211,7 @@
               <tr>
                 <td>{units.name(code.ecu)}</td>
                 <td>
-                  <strong>{code.code}</strong>
+                  <strong class={code.stored || code.permanent || code.test_failed ? "alert" : "review"}>{code.code}</strong>
                   {#if code.uds_status === null && info[code.code]?.title}
                     <div>{info[code.code].title}</div>
                   {/if}
@@ -177,13 +230,27 @@
           </tbody>
         </table>
       {:else}
-        <p>{available ? labels.noCodes : labels.unavailable}</p>
+        <p class={coverage.standard === 0 ? "match" : "unavailable"}>{coverage.standard === 0 ? labels.noCodes : labels.unavailable}</p>
       {/if}
-      {#if available && faultChecks.some((row) => row.status === "Failed" || row.status === "Malformed")}
-        <p>{labels.incompleteFaultRead}</p>
+      {#if coverage.missing.length}
+        <h3>{labels.missingChecks}</h3>
+        <table class="report-table">
+          <thead>
+            <tr><th scope="col">{labels.controlUnit}</th><th scope="col">{labels.check}</th><th scope="col">{s.obd.status}</th></tr>
+          </thead>
+          <tbody>
+            {#each coverage.missing as item}
+              <tr>
+                <td>{units.name(item.ecu)}</td>
+                <td>{s.obd.services[item.service]}</td>
+                <td class="review">{s.obd.availability[item.status]}</td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
       {/if}
     {:else}
-      <p>{labels.unavailable}</p>
+      <p class="unavailable">{labels.unavailable}</p>
     {/if}
 
     {#if inspection && counters?.frames.length}
@@ -203,16 +270,17 @@
     {#each data.readiness ?? [] as row}
       <h3>{units.name(row.ecu)}</h3>
       {@render fields([
-        [labels.faultLamp, row.lamp === null ? labels.lampUnavailable : row.lamp ? labels.lampOn : labels.lampOff],
-        ...row.monitors.map(({ name, ready }): [string, string] => [
-          s.obd.monitors[name] ?? name, ready ? s.obd.ready : s.obd.notReady,
+        [labels.faultLamp, row.lamp === null ? labels.lampUnavailable : row.lamp ? labels.lampOn : labels.lampOff,
+          row.lamp === null ? "unavailable" : row.lamp ? "alert" : "match"],
+        ...row.monitors.map(({ name, ready }): [string, string, string] => [
+          s.obd.monitors[name] ?? name, ready ? s.obd.ready : s.obd.notReady, ready ? "match" : "review",
         ]),
       ])}
       {#if !row.monitors.length}
         <p>{row.lamp === null ? labels.unavailable : s.obd.noMonitors}</p>
       {/if}
     {:else}
-      <p>{labels.unavailable}</p>
+      <p class="unavailable">{labels.unavailable}</p>
     {/each}
 
     <h2>{inspection ? history.unitFaults : s.diagnostics.tabs.ecu}</h2>
@@ -226,7 +294,7 @@
       {/if}
       {#if row.card.identification_rescan_required}<p>{labels.rescanForIdentification}</p>{/if}
       {#if row.faults}
-        {#if row.complete === false}<p>{s.ecuFaults.incomplete}</p>{/if}
+        {#if row.complete === false}<p class="review">{s.ecuFaults.incomplete}</p>{/if}
         {#each row.faults as fault, index}
           {#if Object.keys(fault).length}
             {#if title(fault)}<h4>{title(fault)}</h4>{/if}
@@ -241,10 +309,10 @@
             }))}
           {/if}
         {:else}
-          {#if row.complete !== false}<p>{s.ecuFaults.none}</p>{/if}
+          {#if row.complete !== false}<p class="match">{s.ecuFaults.none}</p>{/if}
         {/each}
       {:else}
-        <p>{labels.faultsUnavailable}</p>
+        <p class="unavailable">{labels.faultsUnavailable}</p>
       {/if}
     {:else}
       <p>{s.ecuFaults.scanFirst}</p>

@@ -1,4 +1,9 @@
 import type { api, Card, EcuReading, Fault, ObdFaults, Reading, Readiness, VehicleInformation } from "./api";
+import type { FaultScans } from "./faults";
+
+export function reportVersion(description: string) {
+  return /^(.+-\d+)-g[0-9a-f]+$/.exec(description)?.[1];
+}
 
 export function reportVins(information: VehicleInformation, ecus: EcuResult[] = []) {
   // Standard emissions replies use a CAN request ID, scanned units a diagnostic address.
@@ -87,12 +92,15 @@ export function reportUnits(
 }
 
 /** Read sequentially on the one adapter. A failed section must never look clear. */
-export async function collect(reader: Reader, cards: Card[], progress: (card: Card) => void) {
+export async function collect(reader: Reader, cards: Card[],
+  progress: (card: Card, index: number, total: number) => void, signal?: AbortSignal) {
   const data: Diagnostics = { ecus: [] };
+  signal?.throwIfAborted();
   try {
     data.obd = await reader.obdFaults();
     data.readiness = data.obd.readiness;
   } catch {
+    signal?.throwIfAborted();
     try {
       data.readiness = await reader.obdReadiness();
     } catch {
@@ -100,11 +108,14 @@ export async function collect(reader: Reader, cards: Card[], progress: (card: Ca
     }
   }
 
+  const total = cards.filter(card => card.matched !== "unknown").length;
+  let index = 0;
   for (const card of cards) {
+    signal?.throwIfAborted();
     const row: EcuResult = { card };
     data.ecus.push(row);
     if (card.matched === "unknown") continue;
-    progress(card);
+    progress(card, ++index, total);
     try {
       const reading = await reader.readEcuFaults(card);
       row.faults = reading.faults ?? undefined;
@@ -117,7 +128,39 @@ export async function collect(reader: Reader, cards: Card[], progress: (card: Ca
       // Leave the faults unavailable for this unit and continue with the next.
     }
   }
+  signal?.throwIfAborted();
   return data;
+}
+
+/** Use only this connection's readings. A mixed report expires with its oldest
+ * reused reading, so repeatedly opening the preview cannot prolong its life. */
+export async function generalReport(
+  scans: FaultScans, reader: Pick<typeof api, "obdFaults" | "obdReadiness" | "readEcuFaults" | "vehicleInformation">,
+  cards: Card[], progress: Parameters<typeof collect>[2], identifying: () => void, signal: AbortSignal,
+) {
+  signal.throwIfAborted();
+  const scan = scans.recentScan(cards);
+  if (scan) return scan;
+
+  let oldest: Date | undefined;
+  function reuse<T>(cached: { request: Promise<T>; time: Date } | undefined, read: () => Promise<T>) {
+    if (!cached) return read();
+    if (!oldest || cached.time < oldest) oldest = cached.time;
+    return cached.request;
+  }
+  const standard = scans.recentReading(scans.cachedObd);
+  const readiness = standard && scans.recentReading(scans.cachedReadiness);
+  const data = await collect({
+    obdFaults: () => reuse(standard, () => scans.scanObd(reader.obdFaults)),
+    obdReadiness: () => scans.scanReadiness(reader.obdReadiness),
+    readEcuFaults: card => reuse(scans.recentEcu(card), () => scans.ecu(card, () => reader.readEcuFaults(card), true)),
+  }, cards, progress, signal);
+  // A separate Readiness refresh supersedes the monitors in the original reply.
+  if (standard) data.readiness = await readiness?.request;
+  identifying();
+  const identification = await identifyForReport(reader.vehicleInformation);
+  signal.throwIfAborted();
+  return scans.completedScan(data, identification, oldest);
 }
 
 /** The body is the preview's serialized DOM, with all data escaped by Svelte. */

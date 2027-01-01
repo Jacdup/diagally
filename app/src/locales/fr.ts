@@ -15,7 +15,7 @@ export default {
     lookingForCar: "Recherche du véhicule…", noCar: "Aucun véhicule détecté. Branchez le câble Ethernet et mettez le contact.",
   },
   database: { label: "Base de calculateurs", browse: "Choisir…", opening: "Ouverture…", need: "Choisissez une base pour rechercher les calculateurs." },
-  vehicle: { vehicle: "Véhicule", all: "Tous les véhicules (lent)", intro: "Choisissez un véhicule pour lancer la recherche.",
+  vehicle: { vehicle: "Véhicule", all: "Tous les véhicules (lent)",
     scan: "Rechercher", rescan: "Relancer", choose: "Choisir un calculateur", save: "Enregistrer", openSaved: "Ouvrir un véhicule" },
   editor: { title: "Éditeur de définitions", folder: "Ouvrir un dossier", create: "Nouveau calculateur" },
   chooser: { search: "Rechercher" },

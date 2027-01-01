@@ -1,7 +1,91 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { collect, documentHtml, identifyForReport, reportUnits, reportVin, reportVins } from "./diagnosticReport.ts";
+import { collect, documentHtml, generalReport, identifyForReport, reportUnits, reportVersion, reportVin, reportVins } from "./diagnosticReport.ts";
 import { FaultScans } from "./faults.ts";
+
+test("the report version keeps the Git tag and its build number, including a tagged release", () => {
+  assert.equal(reportVersion("v1.0.0-58-gabc1234"), "v1.0.0-58");
+  assert.equal(reportVersion("v1.0.0-0-gabc1234"), "v1.0.0-0");
+  assert.equal(reportVersion("v2.0-rc-1-42-g123abcd"), "v2.0-rc-1-42");
+  assert.equal(reportVersion(""), undefined);
+});
+
+function reportFixture() {
+  const scans = new FaultScans();
+  const calls: string[] = [];
+  const cards = [{ matched: "exact" }, { matched: "unknown" }];
+  const reader = {
+    obdFaults: async () => { calls.push("standard"); return { codes: [], readiness: [], services: [], kwp_codes: [] }; },
+    readEcuFaults: async () => { calls.push("unit"); return { faults: [], complete: true }; },
+    vehicleInformation: async () => { calls.push("identity"); return { obd: [], uds: [], gateway_vin: null }; },
+  };
+  const preview = (signal = new AbortController().signal) =>
+    generalReport(scans, reader, cards, () => {}, () => {}, signal);
+  return { scans, calls, cards, reader, preview };
+}
+
+test("reports reuse a completed Overview pass including missing replies without extending five minutes", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1000 });
+  const { scans, calls, cards, preview } = reportFixture();
+  const data = { readiness: [{ ecu: "01" }], ecus: cards.map(card => ({ card })) };
+  const identity = { obd: [], uds: [], gateway_vin: "ZZZTEST0000000001" };
+  scans.completedScan(data, identity);
+  t.mock.timers.tick(299999);
+  const first = await preview();
+  assert.equal(first.data, data);
+  assert.equal(first.identification, identity);
+  assert.equal(first.time.getTime(), 1000);
+  assert.deepEqual(calls, []);
+  t.mock.timers.tick(1);
+  await preview();
+  await preview();
+  assert.deepEqual(calls, ["standard", "unit", "identity"]);
+});
+
+test("a recent individual read is reused only for that unit and never for another car", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1000 });
+  const { scans, calls, cards, reader, preview } = reportFixture();
+  await scans.ecu(cards[0], reader.readEcuFaults);
+  t.mock.timers.tick(290000);
+  await preview();
+  assert.deepEqual(calls.splice(0), ["unit", "standard", "identity"]);
+  t.mock.timers.tick(10001);
+  await preview();
+  assert.deepEqual(calls.splice(0), ["unit", "identity"]);
+  scans.reset();
+  await preview();
+  assert.deepEqual(calls.splice(0), ["standard", "unit", "identity"]);
+  cards[0] = { ...cards[0] };
+  await preview();
+  assert.deepEqual(calls, ["unit", "identity"]);
+});
+
+test("a separate readiness refresh updates the report without renewing the earlier fault scan", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1000 });
+  const { scans, calls, reader, preview } = reportFixture();
+  await scans.scanObd(reader.obdFaults);
+  t.mock.timers.tick(1000);
+  const readiness = await scans.scanReadiness(async () => [{ ecu: "01", lamp: true, monitors: [] }]);
+  const report = await preview();
+  assert.equal(report.data.readiness, readiness);
+  assert.equal(report.time.getTime(), 1000);
+  assert.deepEqual(calls, ["standard", "unit", "identity"]);
+});
+
+test("cancelled and failed passes never qualify as completed reports", async () => {
+  const { scans, calls, cards, reader, preview } = reportFixture();
+  const cancel = new AbortController();
+  const read = reader.readEcuFaults;
+  reader.readEcuFaults = async () => { cancel.abort(); return read(); };
+  await assert.rejects(preview(cancel.signal), { name: "AbortError" });
+  assert.equal(scans.recentScan(cards), undefined);
+  reader.readEcuFaults = read;
+  scans.reset();
+  scans.completedScan({ ecus: cards.map(card => ({ card })) });
+  calls.length = 0;
+  await preview();
+  assert.deepEqual(calls, ["standard", "unit", "identity"]);
+});
 
 test("compares live VINs and retains each source when they disagree", () => {
   const gateway_vin = "ZZZTEST0000000003";
@@ -85,6 +169,40 @@ test("the live preview and report retain incomplete lists even when no record de
     assert.deepEqual(result.ecus.map(row => row.complete), [false, false]);
     assert.deepEqual(result.ecus.map(row => row.faults), [[{ DTC: "0001" }], []]);
   }
+});
+
+test("cancelling a scan waits for the current read and skips the remaining units and fallback", async () => {
+  for (const stage of ["standard", "unit"]) {
+    const cancel = new AbortController();
+    const calls = [];
+    await assert.rejects(collect({
+      obdFaults: async () => {
+        calls.push("standard");
+        if (stage === "standard") {
+          cancel.abort();
+          throw Error("No reply");
+        }
+        return { readiness: [] };
+      },
+      obdReadiness: async () => { calls.push("fallback"); return []; },
+      readEcuFaults: async () => {
+        calls.push("unit");
+        cancel.abort();
+        return { faults: [] };
+      },
+    }, [{}, {}], () => {}, cancel.signal), { name: "AbortError" });
+    assert.deepEqual(calls, stage === "standard" ? ["standard"] : ["standard", "unit"]);
+  }
+});
+
+test("progress counts only readable units and advances after a failed read", async () => {
+  const updates = [];
+  await collect({
+    obdFaults: async () => ({ readiness: [] }),
+    readEcuFaults: async () => { throw Error("No reply"); },
+  }, [{ name: "Motor" }, { matched: "unknown" }, { name: "Body" }],
+  (card, index, total) => updates.push([card.name, index, total]));
+  assert.deepEqual(updates, [["Motor", 1, 2], ["Body", 2, 2]]);
 });
 
 test("tries readiness separately if the OBD fault read fails", async () => {

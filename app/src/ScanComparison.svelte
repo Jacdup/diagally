@@ -3,7 +3,7 @@
   import { compare, coverageState, type SavedFault, type SavedScan, type ScanUnit } from "./scanHistory";
   import { s } from "./strings";
 
-  let { scans }: { scans: SavedScan[] } = $props();
+  let { scans, archived = false }: { scans: SavedScan[]; archived?: boolean } = $props();
   const labels = $derived(s.scanHistory);
   let later = $derived(scans.length - 1);
   let earlier = $derived(later - 1);
@@ -11,7 +11,8 @@
 
   function stamp(index: number) {
     const scan = scans[index];
-    return labels.entry(index + 1, new Date(scan.time).toLocaleString()) + " · " + s.overview.statuses[scan.status];
+    const entry = labels.entry(index + 1, new Date(scan.time).toLocaleString());
+    return scan.status === "partial" ? entry : entry + " · " + s.overview.statuses[scan.status];
   }
 
   function status(fault: SavedFault) {
@@ -81,7 +82,7 @@
   <p class="muted">{labels.guide}</p>
 {:else}
   <strong>{stamp(0)}</strong>
-  <p class="muted">{labels.first}</p>
+  {#if !archived}<p class="muted">{labels.first}</p>{/if}
 {/if}
 
 {#each units as unit, index}
@@ -91,14 +92,13 @@
     <div class="toolbar">
       <h2>{unit.name || s.diagnosticReport.unnamedUnit(index + 1)}</h2>
       {#if unit.missing}<span class="tag warn">{labels.missing}</span>{/if}
-      {#if coverage === "partial"}<span class="tag warn">{s.diagnosticReport.incompleteFaultRead}</span>{/if}
     </div>
     <ul class="fault-rows">
       {#each unit.faults as row}
         <li class="row-plain">
           {#if row.change}
             <span class="tag" class:ok={row.change === "resolved"} class:warn={row.change === "indeterminate"}
-              class:fail={row.change === "new"}>{labels[row.change]}</span>
+              class:fail={row.change === "new" || row.change === "recurring"}>{labels[row.change]}</span>
           {/if}
           <strong>{row.code || labels.unknownCode}</strong>
           {#if row.before}<span>{status(row.before)}</span>{/if}

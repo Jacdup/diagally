@@ -26,6 +26,7 @@ test("uses readable scales in either speed unit and thousands for RPM", () => {
   assert.deepEqual(dialScale(13, 220), { max: 220, steps: 11, divisor: 1 });
   assert.deepEqual(dialScale(13, 136.7), { max: 140, steps: 7, divisor: 1 });
   assert.deepEqual(dialScale(12, 7000), { max: 7000, steps: 7, divisor: 1000 });
+  assert.deepEqual(dialScale(12, 16383), { max: 18000, steps: 9, divisor: 1000 });
   assert.equal(savedStyle("digital"), "digital");
   assert.equal(savedStyle("unknown"), "instruments");
 });

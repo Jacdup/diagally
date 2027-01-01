@@ -215,6 +215,7 @@ impl<A: Adapter> Adapter for Utility<'_, '_, A> {
                 self.session
                     .offer_backup(found, &[request], backup::Source::Utility(file))?;
             }
+            self.session.mark_write_attempt();
         }
         let reply = self.session.adapter.request(request)?;
         if emissions_read {

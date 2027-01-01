@@ -19,9 +19,6 @@
     4: "engine", 5: "temperature", 12: "engine", 13: "dashboards", 15: "air",
     16: "air", 47: "fuel", 66: "battery", 70: "temperature", 92: "temperature",
   };
-  const colors: Record<number, string> = {
-    5: "#ff9969", 12: "#ffb452", 15: "#b9a2ff", 47: "#53e4b1", 66: "#ffce65",
-  };
   const scale = $derived(dialScale(id, max));
   const limit = $derived(dial ? scale.max : max);
   const fraction = $derived(value === null ? 0 : Math.min(1, Math.max(0, (value - min) / (limit - min))));
@@ -31,7 +28,7 @@
   const gradient = $props.id();
 </script>
 
-<div class="face" class:large={dial} style:--ink={colors[id] ?? "#58dafa"}>
+<div class="face" class:large={dial} class:absent={value === null}>
   <div class="caption">
     <Icon name={icons[id] ?? "signal"} />
     {label}
@@ -56,7 +53,7 @@
           <line y1="-136" y2={major ? -122 : -130} stroke={major ? "#e8f2ff" : "#798ba3"} stroke-width={major ? 2 : 1} />
           {#if major}
             <text class="number" transform="translate(0 -105) rotate({-rotation})">
-              {i / 5 * scale.max / scale.steps / scale.divisor}
+              {i / 5 * (scale.max / scale.steps) / scale.divisor}
             </text>
           {/if}
         </g>
@@ -68,7 +65,7 @@
       {/if}
       <circle r="81" fill="#0a111c" stroke="#304157" />
       <circle r="77" fill="none" stroke="#1a293b" />
-      <text class="digits" y="4">{figure}</text>
+      <text class="digits" class:compact={figure.length > 4} y="4">{figure}</text>
       <text class="unit" y="34">{unit}</text>
       {#if scale.divisor > 1}
         <text class="number" y="98">{s.dashboards.thousands}</text>
@@ -95,8 +92,9 @@
 
 <style>
   .face {
+    --ink: #68dcff;
     height: 100%;
-    padding: 16px 18px;
+    padding: 16px;
     font-variant-numeric: tabular-nums;
     background: radial-gradient(ellipse at top left, color-mix(in srgb, var(--ink) 8%, transparent), transparent 70%);
   }
@@ -105,16 +103,20 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    padding-right: 20px;
-    font-size: .96rem;
-    font-weight: 550;
-    color: #d3deed;
+    padding-right: 30px;
+    font-size: 1rem;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+    color: #e1ebf8;
   }
 
   .caption :global(svg) {
     flex: none;
     color: var(--ink);
   }
+
+  /* Keep the values aligned when a neighbouring caption wraps. */
+  .face:not(.large) .caption { min-height: 2.9em; align-items: flex-start; }
 
   .large {
     background: radial-gradient(ellipse at 50% 78%, color-mix(in srgb, var(--ink) 13%, #0b1320), transparent 72%);
@@ -138,12 +140,15 @@
   }
 
   .track { stroke: #354559; }
-  .number { fill: #c8d6e8; font-size: 13px; dominant-baseline: central; }
+  .number { fill: #dfebfa; font-size: 14px; font-weight: 500; dominant-baseline: central; }
   .digits { fill: #fff; font-size: 50px; font-weight: 650; letter-spacing: -2px; }
+  .digits.compact { font-size: 42px; }
   .unit { fill: var(--ink); font-size: 17px; font-weight: 600; }
 
   .figure {
     display: flex;
+    flex-wrap: wrap;
+    overflow-wrap: anywhere;
     gap: 8px;
     align-items: baseline;
     margin: 10px 0;
@@ -154,7 +159,9 @@
   }
 
   .long { font-size: 1.25rem; overflow-wrap: anywhere; }
-  .figure span { font-size: 1.1rem; color: var(--ink); letter-spacing: normal; }
+  .figure span { font-size: 1rem; color: var(--ink); letter-spacing: normal; }
+  .absent { --ink: #b1c0d4; }
+  .absent .digits, .absent .figure { color: var(--ink); fill: var(--ink); }
   .trend { display: block; width: 100%; height: 48px; }
   .period { display: block; text-align: right; color: #acbdd1; font-size: .8rem; }
   .level {

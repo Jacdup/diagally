@@ -170,7 +170,7 @@
 <section class="panel">
   {#if !logTable}
     <div class="toolbar">
-      <h2>{s.screens.dashboards}</h2>
+      <h1>{s.screens.dashboards}</h1>
       <span class="grow"></span>
       <Segmented label={s.dashboards.style} options={s.dashboards.styles}
         icons={{ instruments: "dashboards", digital: "digital" }}
@@ -181,7 +181,9 @@
     <p class="problem">{failed}</p>
     <button onclick={() => start()}>{s.connect.refresh}</button>
   {:else if !pids}
-    <p class="muted">{s.dashboards.finding}</p>
+    <div class="progress" role="status">
+      <progress aria-label={s.dashboards.finding}></progress>{s.dashboards.finding}
+    </div>
   {:else if !pids.length}
     {#if manufacturers.length}
       <div class="toolbar">
@@ -198,6 +200,7 @@
       </div>
     {:else}
       <p class="muted">{s.dashboards.none}</p>
+      <button onclick={() => start()}>{s.connect.refresh}</button>
     {/if}
   {:else}
     <div class="toolbar">
@@ -221,7 +224,7 @@
       {#if visible.reading}
         {@const reading = visible.reading}
         {#if reading.missing.length}
-          <span class="problem small">{s.dashboards.missing(reading.missing.map(name).join(", "))}</span>
+          <span class="muted small">{s.dashboards.missing(reading.missing.map(name).join(", "))}</span>
         {/if}
       {/if}
     </div>
@@ -268,7 +271,7 @@
     position: relative;
     flex: 1 1 calc(25% - 9px);
     min-width: min(100%, 184px);
-    border-radius: 16px;
+    border-radius: 12px;
     overflow: hidden;
     background: linear-gradient(150deg, #1c2a3c, #101926 75%);
     box-shadow: inset 0 0 0 1px #ffffff12, 0 3px 8px #08172718;
@@ -296,7 +299,7 @@
     position: absolute;
     top: 6px;
     right: 6px;
-    color: #a4b5ca;
+    color: #c1d0e2;
     display: grid;
     place-items: center;
   }
@@ -305,4 +308,5 @@
     background: #ffffff18;
     color: white;
   }
+  .instrument .icon:focus-visible { outline-color: white; }
 </style>

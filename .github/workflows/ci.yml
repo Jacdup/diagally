@@ -12,6 +12,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
       # The app's webview and dialogs, per Tauri's Linux prerequisites.
       - if: runner.os == 'Linux'
         run: >-

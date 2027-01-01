@@ -1,4 +1,5 @@
-import type { Card, EcuReading, Fault, ObdFaults, Readiness } from "./api";
+import type { Card, EcuReading, Fault, ObdFaults, Readiness, VehicleInformation } from "./api";
+import type { Diagnostics } from "./diagnosticReport";
 import type { Snapshot } from "./overview";
 
 /** What a fault is named by: the field naming the faulty part, which ECU files call differently, else its first. */
@@ -7,8 +8,14 @@ export function title(fault: Fault): string {
   return key ? fault[key] : (Object.values(fault)[0] ?? "");
 }
 
+function recent(time: Date) {
+  const age = Date.now() - time.getTime();
+  return age >= 0 && age < 5 * 60_000;
+}
+
 // Cards are replaced on each scan, even when the new car has the same addresses.
 export class FaultScans {
+  private completed?: { data: Diagnostics; identification?: VehicleInformation; time: Date };
   private report?: Promise<ObdFaults>;
   private readiness?: Promise<Readiness[]>;
   private readings = new WeakMap<Card, Promise<EcuReading>>();
@@ -17,12 +24,37 @@ export class FaultScans {
   private revision = 0;
 
   reset(card?: Card) {
+    this.completed = undefined;
     this.revision++;
     this.attempted = false;
     this.report = undefined;
     this.readiness = undefined;
     if (card) this.readings.delete(card);
     else this.readings = new WeakMap();
+  }
+
+  /** Keep the whole pass, including units that did not answer. Exporting it
+   * must not retry those units or change the scan time. */
+  completedScan(data: Diagnostics, identification?: VehicleInformation, time = new Date()) {
+    const scan = { data, identification, time };
+    if (data.obd || data.readiness?.length || data.ecus.some(row => row.faults)) this.completed = scan;
+    return scan;
+  }
+
+  recentScan(cards: Card[]) {
+    const scan = this.completed;
+    if (scan && recent(scan.time) && cards.length === scan.data.ecus.length
+      && cards.every((card, i) => card === scan.data.ecus[i].card)) return scan;
+  }
+
+  /** A single Diagnostics tab may already have read part of the report. */
+  recentReading<T>(request: Promise<T> | undefined) {
+    const time = request && this.times.get(request);
+    if (time && recent(time)) return { request, time };
+  }
+
+  recentEcu(card: Card) {
+    return this.recentReading(this.readings.get(card));
   }
 
   /** A single view of the current inventory. An old promise can settle after
@@ -49,6 +81,7 @@ export class FaultScans {
   // A timestamp belongs to the reply it accompanies. Refreshing one panel
   // must not update the age of results from other panels.
   private track<T>(request: Promise<T>, failed: () => void) {
+    this.completed = undefined;
     this.revision++;
     this.attempted = true;
     request.then(() => this.times.set(request, new Date()), failed);

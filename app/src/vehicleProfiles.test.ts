@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { reportVin } from "./diagnosticReport.ts";
-import { makes, modelsFor, matches, carLabel, identify, confirmProfile, updateCarLinks, suggestedProject, gaugeKey, chooseGauges, dashboardProfile } from "./vehicleProfiles.ts";
+import { makes, modelsFor, matches, carLabel, identify, confirmProfile, linkedVehicleKey, unlinkedHistories, updateCarLinks, suggestedProject, gaugeKey, chooseGauges, dashboardProfile } from "./vehicleProfiles.ts";
 import { suggestedReadings, savedGauges } from "./dashboards.ts";
 
 const first = "UU1HSTEST00000001";
@@ -172,6 +172,43 @@ test("choosing before connecting survives first discovery without writing prefer
   assert.equal(saved.getItem(gaugeKey(confirmed)), "[17]");
 });
 
+test("offline history needs one confirmed VIN for the selected saved car", () => {
+  const saved = storage();
+  const blue = { name: "Blue", make: "Suzuki", model: "Swift" };
+  const red = { ...blue, name: "Red" };
+  const a = confirmProfile(identify(live(first), false, saved), blue, saved);
+  const b = confirmProfile(identify(live(second), false, saved), red, saved);
+  assert.equal(linkedVehicleKey(saved, undefined), undefined);
+  assert.equal(linkedVehicleKey(saved, { make: blue.make, model: blue.model }), undefined);
+  assert.equal(linkedVehicleKey(saved, { ...blue, model: "Jimny" }), undefined);
+  assert.equal(linkedVehicleKey(saved, blue), a.key);
+  assert.equal(linkedVehicleKey(saved, red), b.key);
+  assert.equal(identify(live(first), false, saved, { identity: "pending", choice: blue }).unconfirmed, undefined);
+  const waiting = identify(live(null), false, saved, { identity: "pending", choice: red });
+  const mismatch = identify(live(first), false, saved, waiting);
+  assert.deepEqual(mismatch.choice, red);
+  assert.equal(mismatch.unconfirmed, true);
+  confirmProfile(b, blue, saved);
+  assert.equal(linkedVehicleKey(saved, blue), undefined);
+  assert.equal(linkedVehicleKey(saved, red), undefined);
+  confirmProfile(a, undefined, saved);
+  assert.equal(linkedVehicleKey(saved, blue), b.key);
+});
+
+test("unlinked history includes old VINs and shared Demo without moving scans to a selected car", () => {
+  const saved = storage();
+  const a = "vehicle:" + first, b = "vehicle:" + second;
+  const keys = ["demo", a, b, 'demo:["Blue","Suzuki","Swift"]'];
+  assert.deepEqual(unlinkedHistories(saved, keys), ["demo", a, b]);
+  saved.setItem(a, JSON.stringify({ make: "Suzuki", model: "Swift" }));
+  const named = JSON.stringify({ name: "Blue", make: "Suzuki", model: "Swift" });
+  saved.setItem(b, named);
+  assert.deepEqual(unlinkedHistories(saved, keys), ["demo", a]);
+  saved.setItem(a, named);
+  assert.deepEqual(unlinkedHistories(saved, keys), ["demo", a, b]);
+  assert.equal(saved.getItem(b), named);
+});
+
 test("an offline rename follows its VIN without transferring another car's preferences", () => {
   const saved = storage();
   const car = { name: "Old", make: "Suzuki", model: "Swift" };
@@ -181,6 +218,8 @@ test("an offline rename follows its VIN without transferring another car's prefe
   chooseGauges(secondCar, [17], saved);
   const renamed = { ...car, name: "Blue" };
   updateCarLinks(saved, renamed, "Old");
+  assert.equal(linkedVehicleKey(saved, car), undefined);
+  assert.equal(linkedVehicleKey(saved, renamed), "vehicle:" + first);
   assert.deepEqual(identify(live(first), false, saved).choice, renamed);
   assert.deepEqual(identify(live(second), false, saved).choice, other);
   assert.equal(saved.getItem(gaugeKey(secondCar)), "[17]");

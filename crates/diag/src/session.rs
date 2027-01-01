@@ -521,6 +521,7 @@ pub use verification::UtilitySource;
 pub struct Session<A> {
     connection: connection::Connection,
     adapter: A,
+    write_attempted: bool,
     /// Allows requests that can change the ECU: writes, routines, resets.
     pub expert: bool,
     pub backup: Option<std::sync::Arc<dyn backup::Prompt>>,
@@ -551,11 +552,23 @@ impl<A: Adapter> Session<A> {
         Self {
             adapter,
             connection: Default::default(),
+            write_attempted: false,
             expert: false,
             backup: None,
             ecu: None,
             screen_log: None,
         }
+    }
+
+    /// A lost reply cannot establish that a write had no effect. The desktop
+    /// worker consumes this once per job, including jobs that failed.
+    pub fn take_write_attempt(&mut self) -> bool {
+        std::mem::take(&mut self.write_attempted)
+    }
+
+    fn mark_write_attempt(&mut self) {
+        self.connection.pending = None;
+        self.write_attempted = true;
     }
 
     /// Logs what buttons write to `log` from now on.
@@ -652,13 +665,29 @@ impl<A: Adapter> Session<A> {
         &mut self,
         db: &Database<R>,
         project: Option<&str>,
+        progress: impl FnMut(usize, usize, Option<&Found>),
+    ) -> Result<Vec<Found>, Error> {
+        self.scan_cancellable(db, project, &AtomicBool::new(false), progress)
+    }
+
+    /// Finish the current address before stopping. Only a finished scan
+    /// installs routes for subsequent reads.
+    pub fn scan_cancellable<R>(
+        &mut self,
+        db: &Database<R>,
+        project: Option<&str>,
+        cancel: &AtomicBool,
         mut progress: impl FnMut(usize, usize, Option<&Found>),
     ) -> Result<Vec<Found>, Error> {
         self.ecu = None;
         self.discovered_mut().clear();
+        self.connection.live_scan = false;
         let targets = scan_targets(db, project);
         let mut found = Vec::new();
         for (done, (bus, address)) in targets.iter().enumerate() {
+            if cancel.load(Ordering::Relaxed) {
+                break;
+            }
             let identified = match bus {
                 Protocol::Can => self
                     .identify_on_can(db, address, project)?
@@ -684,6 +713,7 @@ impl<A: Adapter> Session<A> {
             found.extend(ecu);
         }
         self.adapter.close_protocol();
+        stop_if(cancel)?;
         self.connection.scanned = found.clone();
         self.connection.live_scan = true;
         Ok(found)
@@ -1454,6 +1484,7 @@ impl<A: Adapter> Session<A> {
         }
         if verification::changes_unit(request, target.bus) {
             self.connection.require_read(target)?;
+            self.mark_write_attempt();
         }
         let reply = self.adapter.request(request);
         if let (Err(error), Some(ecu)) = (&reply, &mut self.ecu)

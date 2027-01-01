@@ -7,7 +7,7 @@
   import Info from "./Info.svelte";
   import Live from "./Live.svelte";
 
-  let { ecu, expert }: { ecu: EcuView; expert: boolean } = $props();
+  let { ecu, expert, inventory }: { ecu: EcuView; expert: boolean; inventory: number } = $props();
 
   type Tab = "live" | "faults" | "info" | "command";
   /** Commands typed by hand can change the ECU: Write Mode only. */
@@ -35,7 +35,7 @@
   {#if tab === "live"}
     <Live {ecu} {expert} />
   {:else if tab === "faults"}
-    <Faults {expert} />
+    {#key inventory}<Faults {expert} />{/key}
   {:else if tab === "command"}
     <Command ecu={ecu.card.name} />
   {:else}
