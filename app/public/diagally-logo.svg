@@ -1,6 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="135 640 754 208">
   <title>Diagally — Car Diagnostics &amp; Health</title>
-  <rect x="135" y="640" width="754" height="208" rx="22" fill="white"/>
+  <style>
+    @media (prefers-color-scheme: dark) {
+      #background { fill: #181c22; }
+      #wordmark { fill: #edf3fc; }
+      #car > path:first-child { fill: #7fa0bf; }
+    }
+  </style>
+  <rect id="background" x="135" y="640" width="754" height="208" rx="22" fill="white"/>
   <g id="car">
     <path fill="#12273e" d="M155.5 756H374.5V825Q374.5 835 364 835H344Q334 835 334 825V817
       Q265 823 195.5 817V825Q195.5 835 186 835H166Q155.5 835 155.5 825Z"/>
@@ -28,7 +35,7 @@
       C631 780 653.5 777 653.5 758V754C635 773 605 759 605 731
       C605 702 635 690 653.5 708ZM653.5 731C653.5 708 621.5 708 621.5 731C621.5 754.5 653.5 754.5 653.5 731Z"/>
   </g>
-  <g fill="#12273e" fill-rule="evenodd">
+  <g id="wordmark" fill="#12273e" fill-rule="evenodd">
     <use xlink:href="#a" x="149"/>
     <path d="M757 676.5H773V763.5H757ZM786.5 676.5H802.5V763.5H786.5Z
       M809.5 701H827L842 743L857 701H875L848 771Q841 792 817.5 788V773.5Q830 776 834 762Z"/>

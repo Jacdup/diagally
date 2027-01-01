@@ -313,8 +313,7 @@
     {:else if active === "overview"}
       {#key inventory}
         <Overview {adapter} {cards} {inventory} bind:profile
-          ondiagnostics={(tab) => { diagnosticTab = tab; active = "diagnostics"; }}
-          onlive={() => (active = "dashboards")} />
+          ondiagnostics={(tab) => { diagnosticTab = tab; active = "diagnostics"; }} />
       {/key}
     {:else if active === "ecu"}
       <EcuEdit {profile} bind:tab={ecuTab} bind:database bind:vehicles bind:vehicle bind:cards={() => cards, replaceCards} bind:searched bind:ecu {expert} />
@@ -346,5 +345,5 @@
 {/if}
 
 {#if showSettings}
-  <Settings {connected} bind:expert bind:units onclose={() => (showSettings = false)} />
+  <Settings {connected} {connectionStatus} bind:expert bind:units onclose={() => (showSettings = false)} />
 {/if}

@@ -62,8 +62,30 @@ export function recordedIds(rows: TripRow[]) {
   return [...new Set(rows.flatMap(({ day }) => Object.keys(day.readings ?? {}).map(Number)))].sort((a,b) => a-b);
 }
 
-/** A collapsed car must not leave empty columns in the live table. */
-export function tableIds(selected: { id: number }[], groups: Map<string, TripRow[]>, expanded: ReadonlySet<string>) {
-  const visible = [...groups].flatMap(([source, rows]) => expanded.has(source) ? rows : []);
-  return [...new Set([...selected.map((p) => p.id), ...recordedIds(visible)])];
+export const totals = ["distance", "runtime", "average"] as const;
+export type TripColumn = typeof totals[number] | number;
+
+/** Store column keys only. Date and row actions always remain accessible. */
+export function hiddenColumns(saved: string | null): Set<TripColumn> {
+  try {
+    const keys = JSON.parse(saved ?? "[]");
+    if (Array.isArray(keys)) return new Set(keys.filter(key =>
+      totals.includes(key) || (Number.isInteger(key) && key >= 0 && key <= 0xffff)));
+  } catch {
+    // Ignore unreadable preferences.
+  }
+  return new Set();
+}
+
+/** Filter only the view, and sort by the underlying value before rounding. */
+export function visibleDays(rows: TripRow[], filter: string, format: (date: string) => string,
+  value: (row: TripRow) => number | string | null | undefined, descending: boolean) {
+  const query = filter.trim().toLocaleLowerCase();
+  return rows.filter(({ date }) => date.includes(query) || format(date).toLocaleLowerCase().includes(query))
+    .sort((a, b) => {
+      const left = value(a), right = value(b);
+      if (left == null) return right == null ? 0 : 1;
+      if (right == null) return -1;
+      return (left < right ? -1 : left > right ? 1 : 0) * (descending ? -1 : 1);
+    });
 }

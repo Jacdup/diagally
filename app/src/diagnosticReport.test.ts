@@ -111,6 +111,16 @@ test("cancelling a scan waits for the current read and skips the remaining units
   }
 });
 
+test("progress counts only readable units and advances after a failed read", async () => {
+  const updates = [];
+  await collect({
+    obdFaults: async () => ({ readiness: [] }),
+    readEcuFaults: async () => { throw Error("No reply"); },
+  }, [{ name: "Motor" }, { matched: "unknown" }, { name: "Body" }],
+  (card, index, total) => updates.push([card.name, index, total]));
+  assert.deepEqual(updates, [["Motor", 1, 2], ["Body", 2, 2]]);
+});
+
 test("tries readiness separately if the OBD fault read fails", async () => {
   const data = await collect({
     obdFaults: async () => { throw Error("No OBD"); },

@@ -193,7 +193,7 @@ Live uses the supplied layout colours automatically. Settings stores the refresh
 ## Generic CAN diagnostics and dashboards
 
 Trip recordings are stored locally in `vehicle-trips.json` in the app data folder.
-Older estimates in `history.json` are excluded from Trip Stats and CSV exports.
+Older estimates in `history.json` are excluded from Trip history and CSV exports.
 
 Diagnostics adds a combined HTML and printable report. It reads the car again using the existing fault and readiness commands and records missing replies alongside the results.
 The used car inspection adds a single-pass system profile with a printable and HTML summary of trip length, airbag history, VIN differences and fault records.
@@ -289,4 +289,4 @@ Individual fault comparisons require matching fingerprints of the live discovery
 
 ## Trip stats
 
-Trip recording in Logs runs across screens until stopped or disconnected. It groups daily totals by VIN and exports one car at a time as CSV. Distance and engine runtime come from vehicle counters. App timing and sampled gauge values play no part in totals. Trip Stats saves timestamped samples for selected values and plots them by day. ECU screen recording remains separate.
+Trip recording in Logs runs across screens until stopped or disconnected. It groups daily totals by VIN and exports one car at a time as CSV. Distance and engine runtime come from vehicle counters. App timing and sampled gauge values play no part in totals. Trip history saves timestamped samples for selected values and plots them by day. Each car has its own table. Date filters, sorting and hidden columns only affect the display. ECU screen recording remains separate.

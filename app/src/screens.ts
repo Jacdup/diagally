@@ -8,9 +8,9 @@ export type Needs = "connection" | null;
 export const screens = [
   { id: "overview", icon: "vehicle", needs: null },
   { id: "diagnostics", icon: "diagnostics", needs: "connection" },
-  { id: "ecu", icon: "ecu", needs: "connection" },
   { id: "dashboards", icon: "dashboards", needs: "connection" },
   { id: "logs", icon: "logs", needs: null },
+  { id: "ecu", icon: "ecu", needs: "connection" },
 ] as const satisfies readonly { id: string; icon: IconName; needs: Needs }[];
 
 export type ScreenId = (typeof screens)[number]["id"];

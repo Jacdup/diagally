@@ -2,6 +2,7 @@
   import { delays } from "./presentation";
   import { theme } from "./theme";
   import { screenDelay } from "./screenDelay";
+  import { saveOverviewScans, setScanSaving } from "./scanStorage";
   import { api } from "./api";
   import Dialog from "./Dialog.svelte";
   import LanguageSelector from "./LanguageSelector.svelte";
@@ -12,12 +13,24 @@
 
   let {
     connected,
+    connectionStatus,
     expert = $bindable(),
     units = $bindable(),
     onclose,
-  }: { connected: boolean; expert: boolean; units: Units; onclose: () => void } = $props();
+  }: { connected: boolean; connectionStatus: string; expert: boolean; units: Units; onclose: () => void } = $props();
 
-  const logs = api.logFolder();
+  const logs = api.logFolder().catch(() => null);
+  const labels = $derived(s.settingsPanel);
+
+  function setHistory(event: Event) {
+    const box = event.currentTarget as HTMLInputElement;
+    try {
+      setScanSaving(box.checked);
+    } catch {
+      box.checked = $saveOverviewScans;
+      report(labels.historyFailed);
+    }
+  }
 
   async function toggle(event: Event) {
     const box = event.currentTarget as HTMLInputElement;
@@ -36,44 +49,83 @@
   }
 </script>
 
-<Dialog title={s.settings} {onclose}>
-  <label class="switch">
-    <input type="checkbox" checked={expert} onchange={toggle} />
-    <span>
-      <strong>{s.settingsPanel.expert}</strong>
-      <span class="muted small">{s.settingsPanel.expertHint}</span>
-    </span>
-  </label>
-  <div class="field">
-    <span>{s.settingsPanel.theme}</span>
-    <Segmented
-      label={s.settingsPanel.theme}
-      options={s.settingsPanel.themes}
-      icons={{ system: "monitor", light: "sun", dark: "moon" }}
-      bind:value={$theme}
-    />
+<Dialog wide title={s.settings} {onclose}>
+  <div class="groups">
+    <div>
+      <section>
+        <h3>{s.connect.connection}</h3>
+        <strong>{connectionStatus}</strong>
+        <p class="muted small">{connected ? labels.changeConnection : labels.connectionHint}</p>
+        <label class="field inline">
+          <span>{s.live.refresh}</span>
+          <select bind:value={$screenDelay}>
+            {#each delays as ms}<option value={ms}>{ms} ms</option>{/each}
+          </select>
+        </label>
+      </section>
+      <section>
+        <h3>{labels.appearance}</h3>
+        <div class="field">
+          <span>{labels.theme}</span>
+          <Segmented label={labels.theme} options={labels.themes}
+            icons={{ system: "monitor", light: "sun", dark: "moon" }} bind:value={$theme} />
+        </div>
+        <div class="field">
+          <span>{labels.units}</span>
+          <Segmented label={labels.units} options={{ metric: labels.metric, imperial: labels.imperial }}
+            icons={{ metric: "ruler", imperial: "ruler" }} bind:value={units} />
+        </div>
+        <LanguageSelector />
+      </section>
+    </div>
+    <div>
+      <section>
+        <h3>{labels.privacy}</h3>
+        <label class="switch">
+          <input type="checkbox" checked={$saveOverviewScans} onchange={setHistory} />
+          <span>
+            <strong>{labels.history}</strong>
+            <span class="muted small">{labels.historyHint}</span>
+          </span>
+        </label>
+        {#await logs then folder}
+          {#if folder}
+            <p class="muted small">{labels.logs} <span class="path">{folder}</span></p>
+          {/if}
+        {/await}
+      </section>
+      <section>
+        <h3>{labels.advanced}</h3>
+        <label class="switch">
+          <input type="checkbox" checked={expert} onchange={toggle} />
+          <span>
+            <strong>{labels.expert}</strong>
+            <span class="muted small">{labels.expertHint}</span>
+          </span>
+        </label>
+      </section>
+    </div>
   </div>
-  <div class="field">
-    <span>{s.settingsPanel.units}</span>
-    <Segmented
-      label={s.settingsPanel.units}
-      options={{ metric: s.settingsPanel.metric, imperial: s.settingsPanel.imperial }}
-      icons={{ metric: "ruler", imperial: "ruler" }}
-      bind:value={units}
-    />
-  </div>
-  <label class="field">
-    <span>{s.live.refresh}</span>
-    <select bind:value={$screenDelay}>
-      {#each delays as ms}<option value={ms}>{ms} ms</option>{/each}
-    </select>
-  </label>
-  {#if connected}<LanguageSelector />{/if}
-  {#await logs then folder}
-    {#if folder}
-      <p class="muted small">{s.settingsPanel.logs} <span class="path">{folder}</span></p>
-    {/if}
-  {/await}
-  <p class="muted small">{s.settingsPanel.about}</p>
-  <p class="muted small">{s.vehicleProfile.credits}</p>
+  <footer class="muted small">
+    <p>{labels.about}</p>
+    <p>{s.vehicleProfile.credits}</p>
+  </footer>
 </Dialog>
+
+<style>
+  .groups {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+    gap: 1rem 1.75rem;
+  }
+  section + section { margin-top: 1rem; }
+  section, footer {
+    border-top: 1px solid var(--border);
+    padding-top: 1rem;
+    overflow-wrap: anywhere;
+  }
+  h3 { font-size: 1.05rem; margin-bottom: .65rem; }
+  .inline, .switch + p { margin-top: .65rem; }
+  section :global(.field:last-child) { margin-bottom: 0; }
+  .field.inline { justify-content: space-between; margin-top: .85rem; }
+</style>

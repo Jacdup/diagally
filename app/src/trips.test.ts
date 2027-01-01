@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Day } from "./api";
-import { tableIds, recordedIds, byCar, tripCsv, TripSampler } from "./trips.ts";
+import { visibleDays, hiddenColumns, recordedIds, byCar, tripCsv, TripSampler } from "./trips.ts";
 
 test("exports only the chosen car, latest first, with quoted fields", () => {
   const day = {} as Day;
@@ -61,20 +61,33 @@ test("includes values from every day in a car's export, including older days wit
   assert.deepEqual(recordedIds(rows.get("")!), [20,276]);
 });
 
-test("collapsed cars add no columns to live readings or another car's history", () => {
+test("history columns depend only on the selected car, even when both cars are expanded", () => {
   const sample = { unit: "V", min: 0, max: 1, last: 1 };
   const day = { engine_s: null, distance_tenths_km: null };
   const groups = byCar({
     "2026-01-01|vin:ONE": { ...day, readings: { 20: sample, 276: sample } },
     "2026-01-02|old": { ...day, readings: { 42: sample } },
   });
-  const selected = [{ id: 94 }, { id: 276 }];
-  const expanded = new Set<string>();
-  assert.deepEqual(tableIds(selected, groups, expanded), [94, 276]);
-  expanded.add("vin:ONE");
-  assert.deepEqual(tableIds(selected, groups, expanded), [94, 276, 20]);
-  expanded.add("old");
-  assert.deepEqual(tableIds(selected, groups, expanded), [94, 276, 20, 42]);
-  expanded.delete("vin:ONE");
-  assert.deepEqual(tableIds([], groups, expanded), [42]);
+  assert.deepEqual(recordedIds(groups.get("vin:ONE")!), [20,276]);
+  assert.deepEqual(recordedIds(groups.get("old")!), [42]);
+});
+
+test("filtering and sorting trips keeps zeros, puts missing readings last and leaves exports unchanged", () => {
+  const rows = byCar({
+    "2026-02-01": { engine_s: 0 }, "2026-02-02": { engine_s: null },
+    "2026-02-03": { engine_s: 10 }, "2026-01-01": { engine_s: 2 },
+  }).get("")!;
+  const seconds = row => row.day.engine_s;
+  for (const [desc, expected] of [[true, [10, 2, 0, null]], [false, [0, 2, 10, null]]]) {
+    assert.deepEqual(visibleDays(rows, "", date => date, seconds, desc).map(seconds), expected);
+  }
+  assert.deepEqual(visibleDays(rows, " Feb ", date => date.includes("-02-") ? "February" : "January",
+    row => row.date, true).map(seconds), [10, null, 0]);
+  assert.deepEqual(visibleDays(rows, "2026-01", () => "", seconds, true).map(seconds), [2]);
+  assert.deepEqual(rows.map(seconds), [10, null, 0, 2]);
+});
+
+test("column preferences use stable keys without car identifiers and always keep the date", () => {
+  assert.deepEqual([...hiddenColumns('["date","distance",13,"unknown",null,-1]')], ["distance", 13]);
+  for (const text of [null, "invalid", "{}"]) assert.equal(hiddenColumns(text).size, 0);
 });

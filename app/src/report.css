@@ -1,4 +1,5 @@
 .diagnostic-report {
+  color-scheme: light;
   max-width: 50rem;
   margin: 1rem auto;
   padding: clamp(1rem, 4vw, 3rem);
@@ -7,9 +8,28 @@
   color: #1b263b;
   overflow-wrap: anywhere;
 }
+.diagnostic-report .report-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75em 1em;
+  margin-bottom: 1.25em;
+  padding-bottom: .85em;
+  border-bottom: 2px solid #127fc4;
+  break-inside: avoid;
+  break-after: avoid;
+}
+.diagnostic-report .report-heading img {
+  max-width: 100%;
+  height: auto;
+}
 .diagnostic-report h1 {
   margin: 0;
-  font-size: 1.7em;
+  font-size: 1.45em;
+  font-weight: 650;
+  line-height: 1.25;
+  letter-spacing: -.02em;
 }
 .diagnostic-report h2 {
   margin: 1.5em 0 0.5em;
@@ -33,6 +53,7 @@
   break-after: avoid;
 }
 .diagnostic-report .report-table {
+  font-variant-numeric: tabular-nums;
   width: 100%;
   table-layout: fixed;
   border-collapse: collapse;
@@ -61,16 +82,19 @@
 .diagnostic-report .report-table tr {
   break-inside: avoid;
 }
-.diagnostic-report .report-table .alert {
+.diagnostic-report .alert {
   color: #a11923;
   font-weight: 700;
 }
-.diagnostic-report .report-table .review {
+.diagnostic-report .review {
   color: #854700;
   font-weight: 600;
 }
-.diagnostic-report .report-table .match {
+.diagnostic-report .match {
   color: #146340;
+}
+.diagnostic-report .unavailable {
+  color: #535f70;
 }
 @media print {
   .diagnostic-report {

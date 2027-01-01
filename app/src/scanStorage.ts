@@ -1,4 +1,13 @@
 import type { SavedScan } from "./scanHistory";
+import { writable } from "svelte/store";
+
+const preference = "saveOverviewScans";
+export const saveOverviewScans = writable(localStorage.getItem(preference) !== "false");
+
+export function setScanSaving(enabled: boolean) {
+  localStorage.setItem(preference, String(enabled));
+  saveOverviewScans.set(enabled);
+}
 
 /** One entry per scan. The generated key orders scans even when two dates
  * coincide. Only report success once the transaction has committed. */

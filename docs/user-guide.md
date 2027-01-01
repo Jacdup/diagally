@@ -7,12 +7,12 @@
 ## Try it without a car
 
 1. Start on **Overview** and select **Demo → Connect**. The light at the top right turns green.
-2. Choose **Scan**, then **View faults**. Select a code to read its explanation when available.
+2. Choose **Scan**, then select the **Standard faults** card. Select a code to read its explanation when available.
 3. Open **Dashboards** to see simulated readings. Choose **Disconnect** to switch to a real car.
 
 ![Demo selected on the connection screen, with the Connect button below](images/connect.png)
 
-In **Settings**, choose a theme and metric or imperial units. Change the language in the top bar before connecting or in **Settings** while connected.
+Open **Settings → Appearance** to choose the theme, units and language. **Connection** shows the current adapter and refresh delay. To change adapters, disconnect and choose another on the connection screen.
 
 In a narrow window the five screens move to the bottom. Scroll the page above them. Use **Tab** or **Shift+Tab** to move between controls, the arrow keys to change a selected option and **Enter** to activate a button.
 
@@ -36,10 +36,10 @@ Leave **CAN speed** and **Connection settings → Adapter preset** on **Automati
 ## Read faults and save a report
 
 1. Choose **Scan** on **Overview**. Connecting alone leaves the scan idle. You can check standard faults without a database. Choose **Scan individual units** to open a database and find other units. Overview includes those units in subsequent checks.
-2. Choose **View faults** to expand a code or open **Readiness** to check self-tests. **Not ready** means a self-test is incomplete. Results stay available across screens. Choose **Read again** to refresh.
+2. Select **Standard faults** to expand a code or **Readiness** to check self-tests. **Not ready** means a self-test is incomplete. Results stay available across screens. Choose **Read again** to refresh.
 3. Choose **Save report** on Overview or **Export** in Diagnostics for a fresh report, then **Save HTML** or **Print / Save as PDF**. Check for the vehicle identification number (VIN) before sharing.
 
-**Cancel** lets the current read finish and stops the remaining checks. A cancelled Overview scan stays out of scan history. A cancelled report cannot be saved. Choose **Back** and start it again. Simulated reports show **Demo** in the heading, including in HTML and print.
+**Cancel** lets the current read finish and stops the remaining checks. A cancelled Overview scan stays out of scan history. A cancelled report cannot be saved. Choose **Back** and start it again. HTML and printed reports include the Diagally logo, even offline. Simulated reports show **Demo** in the heading.
 
 ![A scan in progress in a narrow window, with Cancel above the results](images/scan.png)
 
@@ -48,11 +48,13 @@ Leave **CAN speed** and **Connection settings → Adapter preset** on **Automati
 Each reading shows when it was collected. Refreshing readiness leaves the time of the standard fault scan unchanged. Selecting a different vehicle clears the previous units and results.
 
 > [!WARNING]
-> Leave **Settings → Write Mode** off for normal checks. Changing a setting in the car can disable a vehicle function. Save a report before clearing faults. Clearing emissions codes resets self-tests. Permanent codes remain until the car passes its tests.
+> Leave **Settings → Advanced → Write Mode** off for normal checks. Changing a setting in the car can disable a vehicle function. Save a report before clearing faults. Clearing emissions codes resets self-tests. Permanent codes remain until the car passes its tests.
 
 ### Compare scans
 
-Choose **Scan** on **Overview** before the repair, then **Scan again** afterwards. Each pass saves a dated entry on this device when the car reports a consistent VIN. Demo has its own history. Opening a report, reloading a saved car or refreshing one reading leaves the history unchanged.
+Choose **Scan** on **Overview** before the repair, then **Scan again** afterwards. By default each pass saves a dated entry on this device when the car reports a consistent VIN. Demo has its own history. Opening a report, reloading a saved car or refreshing one reading leaves the history unchanged.
+
+To pause saving, turn off **Settings → Privacy → Save Overview scans on this device**. This affects future Overview scans, including Demo. Existing scans remain available. Vehicle profiles, logs and trip recording have separate storage.
 
 Open **Scan history** on Overview. After a restart you can also open it below **Connect** and select a vehicle without connecting. Choose the later scan, then the earlier one. **Checks and self-tests** shows what each unit reported on each date.
 
@@ -90,10 +92,17 @@ Diagally remembers confirmed choices and gauges automatically only with a consis
 ![Example gauges showing speed, engine speed, coolant temperature, fuel, intake air and battery voltage](images/dashboard.png)
 
 - **Dashboards** — Choose **Add value**, search for a reading and select it. Switch between **Instruments** and **Digital**.
-- **Logs** — Choose readings separately here. Select a value in **Now** for a live graph. In a narrow window, scroll the table sideways or focus it and use the arrow keys.
+- **Logs** — Choose readings separately here. Select a value under **Now** for a live graph.
 - A dash means a reading is unavailable. A zero is a measured value.
 - **Start Recording** continues across screens. Choose **Stop Recording** before disconnecting.
-- Expand a VIN or connection to see recorded days. Select a reading for its graph or **Export CSV** for all days for that car. Demo trips disappear when you close the app.
+
+### Browse recorded trips
+
+Expand a car under **Trip history**. Its table contains daily totals and the readings recorded for that car. Select a column heading to sort, then select it again to reverse the order. **Filter dates** accepts part of a displayed date or a year and month such as `2026-11`.
+
+Use **Columns** to hide or show readings and totals. Diagally remembers these choices across cars and restarts. In a narrow window, scroll the table sideways or focus it and use the arrow keys. Select a reading to see its graph. **Export CSV** includes all days and readings for that car, even when filtered or hidden. Demo trips disappear when you close the app.
+
+![Live readings above a separate trip table with date filtering, sortable headings and column choices](images/trips.png)
 
 <details>
 <summary>How trip totals work</summary>

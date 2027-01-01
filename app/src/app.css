@@ -69,11 +69,14 @@ h3 {
 }
 
 h1 {
-  font-size: 1.35rem;
+  font-size: 1.5rem;
+  line-height: 1.25;
+  letter-spacing: -.02em;
+  font-weight: 650;
 }
 
 h2 {
-  font-size: 1.05rem;
+  font-size: 1.15rem;
 }
 
 h3 {
@@ -174,6 +177,20 @@ h3 {
   background: var(--selected);
   color: var(--accent);
   font-weight: 600;
+}
+
+@media (min-width: 701px) {
+  .rail button:last-child {
+    margin-top: 1rem;
+    position: relative;
+  }
+
+  .rail button:last-child::before {
+    content: "";
+    position: absolute;
+    inset: -.65rem .35rem auto;
+    border-top: 1px solid var(--border);
+  }
 }
 
 /* A sub-page's Back and name, a line between them */
@@ -456,9 +473,14 @@ select {
   margin: 0;
 }
 
+input::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+
 .tag {
   display: inline-block;
-  font-size: 0.75rem;
+  font-size: 0.82rem;
   font-weight: 600;
   padding: 0.1rem 0.5rem;
   border-radius: 999px;
@@ -470,17 +492,23 @@ select {
 .tag.tested,
 .tag.ok {
   color: var(--good);
+  background: color-mix(in srgb, var(--good) 9%, var(--surface));
 }
 
 .tag.closest,
 .tag.warn,
 .tag.waiting {
   color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 9%, var(--surface));
 }
 
 .tag.fail {
   color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 8%, var(--surface));
 }
+
+.positive { color: var(--good); }
+.negative { color: var(--danger); }
 
 /* Layout pieces */
 .panel {
@@ -1043,6 +1071,9 @@ dialog form {
 }
 
 .switch input {
+  flex: none;
+  width: 1.15rem;
+  height: 1.15rem;
   margin-top: 0.2rem;
   accent-color: var(--accent);
 }
@@ -1063,7 +1094,7 @@ dialog form {
 }
 
 /* Diagnostics: the engine's fault codes, and its self-tests */
-.toolbar h2 {
+.toolbar :is(h1, h2) {
   margin: 0;
 }
 
@@ -1286,7 +1317,22 @@ dl.about dd {
 .days thead th {
   color: var(--muted);
   font-size: 0.85rem;
+  background: var(--sunken);
 }
+
+.days .reading {
+  color: var(--accent);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  background: transparent;
+  border-color: transparent;
+  padding: .35rem;
+  text-decoration: underline dotted;
+  text-underline-offset: 4px;
+}
+
+.days .reading:hover { background: var(--selected); }
+.days .reading.missing { color: var(--muted); }
 
 /* Utilities */
 .vin {

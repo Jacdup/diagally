@@ -13,6 +13,10 @@
   import { s } from "./strings";
   import "./report.css";
   import css from "./report.css?inline";
+  import logo from "../public/diagally-logo.svg?raw";
+
+  // The saved HTML and print preview share the same self-contained header.
+  const brand = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(logo);
 
   let { cards, inventory, demo, inspection, onclose }: {
     demo: boolean;
@@ -30,6 +34,7 @@
   const kinds = ["stored", "pending", "permanent"] as const;
   let article = $state<HTMLElement>();
   let status = $state(s.faults.reading);
+  let unit = $state<{ done: number; total: number }>();
   let data = $state.raw<Diagnostics>();
   const noIdentification: VehicleInformation = { obd: [], uds: [], gateway_vin: null };
   let identification = $state.raw<VehicleInformation>(noIdentification);
@@ -62,7 +67,11 @@
           if (!ecu || stale) throw new Error(labels.unavailable);
           return api.readSystemEcu(system, ecu, null);
         },
-      }, units, (card) => status = s.diagnostics.reading(card.name), signal);
+      }, units, (card, index, total) => {
+        unit = { done: index - 1, total };
+        status = s.overview.checkUnit(card.name, index, total);
+      }, signal);
+      unit = undefined;
       if (stale) return;
       if (system) {
         status = history.trip;
@@ -94,12 +103,12 @@
   }
 </script>
 
-{#snippet fields(rows: [string, string | null | undefined][])}
+{#snippet fields(rows: [string, string | null | undefined, string?][])}
   <table class="report-table">
     <tbody>
-      {#each rows as [key, value]}
+      {#each rows as [key, value, tone]}
         {#if value != null}
-          <tr><th scope="row">{key}</th><td>{value}</td></tr>
+          <tr><th scope="row">{key}</th><td class={tone}>{value}</td></tr>
         {/if}
       {/each}
     </tbody>
@@ -116,7 +125,8 @@
 {#if stale}
   <p role="status">{labels.connectionChanged}</p>
 {:else if !data && $operating}
-  <ScanProgress label={status} stopping={cancelled} cancel={() => { cancelled = true; controller.abort(); }} />
+  <ScanProgress label={status} done={unit?.done} total={unit?.total}
+    stopping={cancelled} cancel={() => { cancelled = true; controller.abort(); }} />
 {:else if !data}
   <p role="status">{status}</p>
 {:else}
@@ -124,9 +134,13 @@
   {@const units = reportUnits(identification, data, labels.unnamedUnit)}
   {@const coverage = faultCoverage(obd)}
   <article class="diagnostic-report" bind:this={article}>
-    <h1>{heading}</h1>
+    <header class="report-heading">
+      <img src={brand} alt={s.brand} width="175" height="48" />
+      <h1>{heading}</h1>
+    </header>
     {@render fields([
-      [s.utilities.vin, vin.conflicts.length ? labels.vinConflict : vin.value ?? labels.vinUnavailable],
+      [s.utilities.vin, vin.conflicts.length ? labels.vinConflict : vin.value ?? labels.vinUnavailable,
+        vin.conflicts.length ? "alert" : vin.value ? "" : "unavailable"],
       [labels.date, stamp],
     ])}
     {#if inspection}
@@ -174,7 +188,7 @@
               <tr>
                 <td>{units.name(code.ecu)}</td>
                 <td>
-                  <strong>{code.code}</strong>
+                  <strong class={code.stored || code.permanent || code.test_failed ? "alert" : "review"}>{code.code}</strong>
                   {#if code.uds_status === null && info[code.code]?.title}
                     <div>{info[code.code].title}</div>
                   {/if}
@@ -193,13 +207,13 @@
           </tbody>
         </table>
       {:else}
-        <p>{coverage.standard === 0 ? labels.noCodes : labels.unavailable}</p>
+        <p class={coverage.standard === 0 ? "match" : "unavailable"}>{coverage.standard === 0 ? labels.noCodes : labels.unavailable}</p>
       {/if}
       {#if coverage.available && coverage.incomplete}
-        <p>{labels.incompleteFaultRead}</p>
+        <p class="review">{labels.incompleteFaultRead}</p>
       {/if}
     {:else}
-      <p>{labels.unavailable}</p>
+      <p class="unavailable">{labels.unavailable}</p>
     {/if}
 
     {#if inspection && counters?.frames.length}
@@ -219,16 +233,17 @@
     {#each data.readiness ?? [] as row}
       <h3>{units.name(row.ecu)}</h3>
       {@render fields([
-        [labels.faultLamp, row.lamp === null ? labels.lampUnavailable : row.lamp ? labels.lampOn : labels.lampOff],
-        ...row.monitors.map(({ name, ready }): [string, string] => [
-          s.obd.monitors[name] ?? name, ready ? s.obd.ready : s.obd.notReady,
+        [labels.faultLamp, row.lamp === null ? labels.lampUnavailable : row.lamp ? labels.lampOn : labels.lampOff,
+          row.lamp === null ? "unavailable" : row.lamp ? "alert" : "match"],
+        ...row.monitors.map(({ name, ready }): [string, string, string] => [
+          s.obd.monitors[name] ?? name, ready ? s.obd.ready : s.obd.notReady, ready ? "match" : "review",
         ]),
       ])}
       {#if !row.monitors.length}
         <p>{row.lamp === null ? labels.unavailable : s.obd.noMonitors}</p>
       {/if}
     {:else}
-      <p>{labels.unavailable}</p>
+      <p class="unavailable">{labels.unavailable}</p>
     {/each}
 
     <h2>{inspection ? history.unitFaults : s.diagnostics.tabs.ecu}</h2>
@@ -242,7 +257,7 @@
       {/if}
       {#if row.card.identification_rescan_required}<p>{labels.rescanForIdentification}</p>{/if}
       {#if row.faults}
-        {#if row.complete === false}<p>{s.ecuFaults.incomplete}</p>{/if}
+        {#if row.complete === false}<p class="review">{s.ecuFaults.incomplete}</p>{/if}
         {#each row.faults as fault, index}
           {#if Object.keys(fault).length}
             {#if title(fault)}<h4>{title(fault)}</h4>{/if}
@@ -257,10 +272,10 @@
             }))}
           {/if}
         {:else}
-          {#if row.complete !== false}<p>{s.ecuFaults.none}</p>{/if}
+          {#if row.complete !== false}<p class="match">{s.ecuFaults.none}</p>{/if}
         {/each}
       {:else}
-        <p>{labels.faultsUnavailable}</p>
+        <p class="unavailable">{labels.faultsUnavailable}</p>
       {/if}
     {:else}
       <p>{s.ecuFaults.scanFirst}</p>

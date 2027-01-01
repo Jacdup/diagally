@@ -132,7 +132,7 @@
         {#each conventional as code (`${code.ecu} ${code.code}`)}
           {@const info = meaning[code.code]}
           {#snippet row()}
-            <strong class="code">{code.code}</strong>
+            <strong class="code" class:negative={code.stored || code.permanent} class:problem={!code.stored && !code.permanent}>{code.code}</strong>
             <span class="what">{info?.title ?? s.obd.ownCode}</span>
             <span class="muted small">{s.obd.ecu(code.ecu)}</span>
             {#each kinds.filter((kind) => code[kind]) as kind (kind)}
@@ -168,7 +168,7 @@
         {/each}
       </ul>
     {:else if !coverage.incomplete && faults.services.some((item) => [0x03, 0x07, 0x0a].includes(item.service) && item.status === "Available")}
-      <p>{s.obd.none}</p>
+      <p class="positive">{s.obd.none}</p>
     {/if}
     {#if !coverage.available}
       <p class="problem">{s.obd.noReply}</p>
@@ -191,6 +191,8 @@
     {/if}
   {:else if failed}
     <p class="problem" role="alert">{failed}</p>
+  {:else}
+    <p class="muted">{s.overview.start}</p>
   {/if}
 </section>
 

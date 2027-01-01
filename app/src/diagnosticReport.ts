@@ -87,7 +87,8 @@ export function reportUnits(
 }
 
 /** Read sequentially on the one adapter. A failed section must never look clear. */
-export async function collect(reader: Reader, cards: Card[], progress: (card: Card) => void, signal?: AbortSignal) {
+export async function collect(reader: Reader, cards: Card[],
+  progress: (card: Card, index: number, total: number) => void, signal?: AbortSignal) {
   const data: Diagnostics = { ecus: [] };
   signal?.throwIfAborted();
   try {
@@ -102,12 +103,14 @@ export async function collect(reader: Reader, cards: Card[], progress: (card: Ca
     }
   }
 
+  const total = cards.filter(card => card.matched !== "unknown").length;
+  let index = 0;
   for (const card of cards) {
     signal?.throwIfAborted();
     const row: EcuResult = { card };
     data.ecus.push(row);
     if (card.matched === "unknown") continue;
-    progress(card);
+    progress(card, ++index, total);
     try {
       const reading = await reader.readEcuFaults(card);
       row.faults = reading.faults ?? undefined;

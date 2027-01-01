@@ -98,7 +98,7 @@
         <li class="row-plain">
           {#if row.change}
             <span class="tag" class:ok={row.change === "resolved"} class:warn={row.change === "indeterminate"}
-              class:fail={row.change === "new"}>{labels[row.change]}</span>
+              class:fail={row.change === "new" || row.change === "recurring"}>{labels[row.change]}</span>
           {/if}
           <strong>{row.code || labels.unknownCode}</strong>
           {#if row.before}<span>{status(row.before)}</span>{/if}

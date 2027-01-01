@@ -1,7 +1,7 @@
 <script lang="ts">
   import Back from "./Back.svelte";
   import ScanComparison from "./ScanComparison.svelte";
-  import { loadScans, savedVehicles } from "./scanStorage";
+  import { loadScans, savedVehicles, saveOverviewScans } from "./scanStorage";
   import { s } from "./strings";
 
   let { connected = false, vehicle, onback }: {
@@ -21,12 +21,13 @@
 
 <section class="panel">
   <Back title={labels.title} {onback} />
+  {#if !$saveOverviewScans}<p class="muted">{labels.paused}</p>{/if}
   {#await choices}
     <p role="status">{s.chooser.loading}</p>
   {:then vehicles}
     {@const key = connected ? vehicle : selected ?? vehicles[0]}
     {#if !key}
-      <p>{connected ? labels.unidentified : labels.empty}</p>
+      {#if $saveOverviewScans}<p>{connected ? labels.unidentified : labels.empty}</p>{/if}
     {:else}
       {#if vehicles.length > 1}
         <label class="field">{s.overview.vehicle}
@@ -43,7 +44,7 @@
         {:then scans}
           {#if scans.length}
             <ScanComparison {scans} />
-          {:else}
+          {:else if $saveOverviewScans}
             <p>{labels.empty}</p>
           {/if}
         {:catch}

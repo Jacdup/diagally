@@ -34,7 +34,8 @@ export function savedStyle(value: string | null): DisplayStyle {
 
 export function dialScale(id: number, maximum: number) {
   const divisor = id === 0x0c ? 1000 : 1;
-  const interval = id === 0x0c ? 1000 : 20;
+  // Full-range RPM sensors can reach 16,383. Leave room for the scale labels.
+  const interval = id === 0x0c ? (maximum > 10000 ? 2000 : 1000) : 20;
   const steps = Math.ceil(maximum / interval);
   return { max: steps * interval, steps, divisor };
 }
