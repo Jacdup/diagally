@@ -741,6 +741,20 @@ fn an_ordinary_read_allows_changes_even_with_ambiguous_or_partial_identities() {
 }
 
 #[test]
+fn report_invalidation_follows_attempted_writes_even_when_the_reply_is_lost() {
+    let mut session = opened();
+    session.expert = true;
+    session.send_command(&[0x21, 1]).unwrap();
+    assert!(!session.take_write_attempt());
+    session.send_command(&[0x2e, 1, 0, 130]).unwrap();
+    assert!(session.take_write_attempt());
+    assert!(!session.take_write_attempt());
+    assert!(session.send_command(&[0x2e, 1, 0, 131]).is_err());
+    assert_eq!(session.adapter.log.last().unwrap(), "2E010083");
+    assert!(session.take_write_attempt());
+}
+
+#[test]
 fn a_saved_match_or_manual_open_still_needs_a_read() {
     let mut session = opened();
     session.expert = true;

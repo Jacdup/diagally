@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { screens } from "./screens.ts";
 import { FaultScans } from "./faults.ts";
-import { summarize } from "./overview.ts";
+import { faultCoverage, summarize } from "./overview.ts";
 
 const readiness = [{ ecu: "a", lamp: false, protocols: [], monitors: [{ name: "one", ready: true }] }];
 const clean = {
@@ -45,6 +45,18 @@ test("only a complete fault read can show zero", async () => {
   const failed = summarize(await scans.snapshot([]));
   assert.equal(failed.status, "failed");
   assert.equal(failed.standard, undefined);
+});
+
+test("reports keep failed fault checks with their unit even when other checks returned codes", () => {
+  const missing = [
+    { ecu: "a", service: 7, status: "Silent" },
+    { ecu: "b", service: 10, status: "Failed" },
+    { ecu: "b", service: 25, status: "Malformed" },
+  ];
+  const coverage = faultCoverage({ ...clean, codes: [{ ecu: "a", code: "P0001" }],
+    services: [...clean.services, ...missing, { ecu: "a", service: 1, status: "Silent" }] });
+  assert.equal(coverage.standard, 1);
+  assert.deepEqual(coverage.missing, missing);
 });
 
 test("a self-test or vehicle data alone cannot establish zero faults", () => {

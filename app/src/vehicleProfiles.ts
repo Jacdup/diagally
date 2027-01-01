@@ -90,6 +90,13 @@ export function linkedVehicleKey(storage: Storage, car?: Vehicle) {
   return match;
 }
 
+/** The old shared Demo key and VINs without a unique named link are readable
+ * in Settings only. Never assign these records to the current selection. */
+export function unlinkedHistories(storage: Storage, keys: string[]) {
+  return keys.filter(key => key === "demo" || (/^vehicle:[A-HJ-NPR-Z0-9]{17}$/.test(key)
+    && linkedVehicleKey(storage, savedChoice(storage, key)) !== key));
+}
+
 /** Keep VIN preferences in sync when a named car is edited offline. Reusing
  * another car's name detaches that name without transferring its VIN or gauges. */
 export function updateCarLinks(storage: Storage, car: Required<Vehicle>, previous?: string) {

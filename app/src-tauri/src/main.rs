@@ -253,7 +253,15 @@ async fn work<T: Send + 'static>(
         let mut state = state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        job(&mut state, &app)
+        let result = job(&mut state, &app);
+        if state
+            .session
+            .as_mut()
+            .is_some_and(Session::take_write_attempt)
+        {
+            let _ = app.emit("faults-invalidated", ());
+        }
+        result
     })
     .await
     .map_err(text)?

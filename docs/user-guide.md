@@ -39,7 +39,7 @@ Leave **CAN speed** and **Connection settings → Adapter preset** on **Automati
 2. Select **Standard faults** to expand a code or **Readiness** to check self-tests. **Not ready** means a self-test is incomplete. Results stay available across screens. Choose **Read again** to refresh.
 3. Choose **Save report** on Overview or **Export** in Diagnostics, then **Save HTML** or **Print / Save as PDF**. Check for the vehicle identification number (VIN) before sharing.
 
-Both options reuse a scan completed on this connection less than five minutes ago. To check the car again immediately, choose **Scan again** before exporting. The Diagally version and build number appear below the report title. The table shows the scan and report dates. Switching cars or disconnecting clears the readings used for export.
+Both options reuse a scan completed on this connection less than five minutes ago. To check the car again immediately, choose **Scan again** before exporting. The Diagally version and build number appear below the report title. The table shows the scan and report dates. **Unavailable fault checks** lists the affected control units, checks and response statuses. Switching cars, disconnecting or attempting a diagnostic write clears the readings used for export.
 
 **Cancel** lets the current read finish and stops the remaining checks. A cancelled Overview scan stays out of scan history. A cancelled report cannot be saved. Choose **Back** and start it again. HTML and printed reports include the Diagally logo, even offline. Simulated reports show **Demo** in the heading.
 
@@ -61,6 +61,8 @@ Choose **Scan** on **Overview** before the repair, then **Scan again** afterward
 To pause saving, turn off **Settings → Privacy → Save Overview scans on this device**. This affects future Overview scans, including Demo. Existing scans remain available. Vehicle profiles, logs and trip recording have separate storage.
 
 Open **Scan history** on Overview. To compare scans offline, use **Choose car → Open saved car** first. **Scan history** appears below **Connect** when the saved car is linked to exactly one VIN. Choose the later scan, then the earlier one. **Checks and self-tests** shows what each unit reported on each date.
+
+For older scans without a unique saved car, open **Settings → Privacy → View unlinked scans**. Select a VIN or **Legacy Demo**. This read-only view keeps the original records separate from the selected car.
 
 - **New** means the fault appears only in the later scan. **Recurring** means the unit reported it both times, even if its status changed.
 - **Resolved** means the check succeeded and the code was absent. It does not prove the repair will last.

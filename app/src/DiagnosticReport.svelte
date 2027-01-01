@@ -232,6 +232,23 @@
       {:else}
         <p class={coverage.standard === 0 ? "match" : "unavailable"}>{coverage.standard === 0 ? labels.noCodes : labels.unavailable}</p>
       {/if}
+      {#if coverage.missing.length}
+        <h3>{labels.missingChecks}</h3>
+        <table class="report-table">
+          <thead>
+            <tr><th scope="col">{labels.controlUnit}</th><th scope="col">{labels.check}</th><th scope="col">{s.obd.status}</th></tr>
+          </thead>
+          <tbody>
+            {#each coverage.missing as item}
+              <tr>
+                <td>{units.name(item.ecu)}</td>
+                <td>{s.obd.services[item.service]}</td>
+                <td class="review">{s.obd.availability[item.status]}</td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      {/if}
     {:else}
       <p class="unavailable">{labels.unavailable}</p>
     {/if}

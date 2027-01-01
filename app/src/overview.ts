@@ -21,7 +21,8 @@ export function faultCoverage(obd: Diagnostics["obd"], readiness = obd?.readines
     || [...responders].some(id => !answered.has(id));
   const codes = (obd?.codes.length ?? 0) + (obd?.kwp_codes.length ?? 0);
   const standard = codes > 0 || (answered.size > 0 && !incomplete) ? codes : undefined;
-  return { responders, available: !!answered.size || codes > 0, incomplete, standard };
+  const missing = checks.filter(row => row.status !== "Available");
+  return { responders, available: !!answered.size || codes > 0, incomplete, standard, missing };
 }
 
 export function summarize({ attempted, obd, readiness = [], ecus }: Snapshot, info?: VehicleInformation) {

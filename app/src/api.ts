@@ -376,6 +376,7 @@ export const api = {
   scan: (vehicle: string, request: number) => invoke<Card[] | null>("scan", { vehicle, request }),
   onInventoryInvalidated: (handle: (change: InventoryChange) => void) =>
     listen<InventoryChange>("inventory-invalidated", ({ payload }) => handle(payload)),
+  onFaultsInvalidated: (handle: () => void) => listen("faults-invalidated", handle),
   onScanProgress: (handle: (progress: Progress & { request: number }) => void): Promise<UnlistenFn> =>
     listen<Progress & { request: number }>("scan-progress", ({ payload }) => handle(payload)),
   /** Reports progress like a scan. Cancelled, it returns what it found so far. */

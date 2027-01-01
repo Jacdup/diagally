@@ -151,6 +151,11 @@
 
   onMount(() => {
     api.cars().then(result => cars = result, report);
+    // Writes can also originate in a separate plugin or macro window.
+    const writes = api.onFaultsInvalidated(() => {
+      scans.reset();
+      inventory++;
+    }).catch(report);
     const listener = api.onInventoryInvalidated((change) => {
       // The invoking command installs the replacement inventory itself.
       if (change.kind === "CarLoaded") return;
@@ -176,7 +181,10 @@
         searched = false;
       }
     }).catch(report);
-    return () => { listener.then((stop) => stop?.()); };
+    return () => {
+      listener.then((stop) => stop?.());
+      writes.then((stop) => stop?.());
+    };
   });
 
   function onconnected(identity: string) {

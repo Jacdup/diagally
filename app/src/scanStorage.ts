@@ -48,3 +48,18 @@ export function loadScans(vehicle: string) {
     return () => request.result as SavedScan[];
   });
 }
+
+/** Enumerate only index keys until the owner explicitly selects a history. */
+export function historyKeys() {
+  return access("readonly", store => {
+    const keys: string[] = [];
+    const request = store.index("vehicle").openKeyCursor(null, "nextunique");
+    request.onsuccess = () => {
+      const cursor = request.result;
+      if (!cursor) return;
+      keys.push(String(cursor.key));
+      cursor.continue();
+    };
+    return () => keys;
+  });
+}

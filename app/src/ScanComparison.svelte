@@ -3,7 +3,7 @@
   import { compare, coverageState, type SavedFault, type SavedScan, type ScanUnit } from "./scanHistory";
   import { s } from "./strings";
 
-  let { scans }: { scans: SavedScan[] } = $props();
+  let { scans, archived = false }: { scans: SavedScan[]; archived?: boolean } = $props();
   const labels = $derived(s.scanHistory);
   let later = $derived(scans.length - 1);
   let earlier = $derived(later - 1);
@@ -82,7 +82,7 @@
   <p class="muted">{labels.guide}</p>
 {:else}
   <strong>{stamp(0)}</strong>
-  <p class="muted">{labels.first}</p>
+  {#if !archived}<p class="muted">{labels.first}</p>{/if}
 {/if}
 
 {#each units as unit, index}

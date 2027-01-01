@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { reportVin } from "./diagnosticReport.ts";
-import { makes, modelsFor, matches, carLabel, identify, confirmProfile, linkedVehicleKey, updateCarLinks, suggestedProject, gaugeKey, chooseGauges, dashboardProfile } from "./vehicleProfiles.ts";
+import { makes, modelsFor, matches, carLabel, identify, confirmProfile, linkedVehicleKey, unlinkedHistories, updateCarLinks, suggestedProject, gaugeKey, chooseGauges, dashboardProfile } from "./vehicleProfiles.ts";
 import { suggestedReadings, savedGauges } from "./dashboards.ts";
 
 const first = "UU1HSTEST00000001";
@@ -193,6 +193,20 @@ test("offline history needs one confirmed VIN for the selected saved car", () =>
   assert.equal(linkedVehicleKey(saved, red), undefined);
   confirmProfile(a, undefined, saved);
   assert.equal(linkedVehicleKey(saved, blue), b.key);
+});
+
+test("unlinked history includes old VINs and shared Demo without moving scans to a selected car", () => {
+  const saved = storage();
+  const a = "vehicle:" + first, b = "vehicle:" + second;
+  const keys = ["demo", a, b, 'demo:["Blue","Suzuki","Swift"]'];
+  assert.deepEqual(unlinkedHistories(saved, keys), ["demo", a, b]);
+  saved.setItem(a, JSON.stringify({ make: "Suzuki", model: "Swift" }));
+  const named = JSON.stringify({ name: "Blue", make: "Suzuki", model: "Swift" });
+  saved.setItem(b, named);
+  assert.deepEqual(unlinkedHistories(saved, keys), ["demo", a]);
+  saved.setItem(a, named);
+  assert.deepEqual(unlinkedHistories(saved, keys), ["demo", a, b]);
+  assert.equal(saved.getItem(b), named);
 });
 
 test("an offline rename follows its VIN without transferring another car's preferences", () => {

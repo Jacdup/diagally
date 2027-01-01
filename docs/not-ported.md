@@ -283,7 +283,7 @@ Generic OBD over K-line, J1850 and DoIP is unsupported.
 
 Diagally adds [local vehicle profiles](vehicle-profiles.md) and dashboard choices keyed by a confirmed VIN. The ribbon manages saved cars, their scans and a searchable offline catalogue. The ECU database supplies scan projects. Opening a saved scan restores its project, while a fresh database selection starts with all vehicles and offers a matching project.
 
-Diagally also [compares dated Overview scans](user-guide.md#compare-scans). The webview stores faults, coverage and self-tests in IndexedDB by confirmed live VIN. Offline history requires a selected saved car linked to exactly one VIN. Forgetting a profile hides its history and leaves the scans intact. Demo groups scans by the selected name, make and model. Older shared Demo entries stay in storage because they cannot be attributed to a car. Historical results never populate the live session.
+Diagally also [compares dated Overview scans](user-guide.md#compare-scans). The webview stores faults, coverage and self-tests in IndexedDB by confirmed live VIN. Offline history requires a selected saved car linked to exactly one VIN. Forgetting a profile hides its history and leaves the scans intact. Demo groups scans by the selected name, make and model. Settings offers a read-only view of unlinked VINs and older shared Demo entries. Historical results never populate the live session.
 
 Individual fault comparisons require matching fingerprints of the live discovery identity, route, line and fault definition. A truncated reply preserves readable records but cannot establish that a previous fault has disappeared.
 

@@ -5,6 +5,7 @@
   import { saveOverviewScans, setScanSaving } from "./scanStorage";
   import { api } from "./api";
   import Dialog from "./Dialog.svelte";
+  import UnlinkedScans from "./UnlinkedScans.svelte";
   import LanguageSelector from "./LanguageSelector.svelte";
   import { confirm, report } from "./notice.svelte";
   import { s } from "./strings";
@@ -21,6 +22,7 @@
 
   const logs = api.logFolder().catch(() => null);
   const labels = $derived(s.settingsPanel);
+  let recovering = $state(false);
 
   function setHistory(event: Event) {
     const box = event.currentTarget as HTMLInputElement;
@@ -49,7 +51,7 @@
   }
 </script>
 
-<Dialog wide title={s.settings} {onclose}>
+{#snippet preferences()}
   <div class="groups">
     <div>
       <section>
@@ -88,6 +90,7 @@
             <span class="muted small">{labels.historyHint}</span>
           </span>
         </label>
+        <button class="archive" onclick={() => recovering = true}>{s.scanHistory.unlinked}</button>
         {#await logs then folder}
           {#if folder}
             <p class="muted small">{labels.logs} <span class="path">{folder}</span></p>
@@ -110,6 +113,14 @@
     <p>{labels.about}</p>
     <p>{s.vehicleProfile.credits}</p>
   </footer>
+{/snippet}
+
+<Dialog wide title={s.settings} {onclose}>
+  {#if recovering}
+    <UnlinkedScans onback={() => recovering = false} />
+  {:else}
+    {@render preferences()}
+  {/if}
 </Dialog>
 
 <style>
@@ -125,7 +136,7 @@
     overflow-wrap: anywhere;
   }
   h3 { font-size: 1.05rem; margin-bottom: .65rem; }
-  .inline, .switch + p { margin-top: .65rem; }
+  .inline, .archive { margin-top: .65rem; }
   section :global(.field:last-child) { margin-bottom: 0; }
   .field.inline { justify-content: space-between; margin-top: .85rem; }
 </style>

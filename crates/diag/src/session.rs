@@ -521,6 +521,7 @@ pub use verification::UtilitySource;
 pub struct Session<A> {
     connection: connection::Connection,
     adapter: A,
+    write_attempted: bool,
     /// Allows requests that can change the ECU: writes, routines, resets.
     pub expert: bool,
     pub backup: Option<std::sync::Arc<dyn backup::Prompt>>,
@@ -551,11 +552,18 @@ impl<A: Adapter> Session<A> {
         Self {
             adapter,
             connection: Default::default(),
+            write_attempted: false,
             expert: false,
             backup: None,
             ecu: None,
             screen_log: None,
         }
+    }
+
+    /// A lost reply cannot establish that a write had no effect. The desktop
+    /// worker consumes this once per job, including jobs that failed.
+    pub fn take_write_attempt(&mut self) -> bool {
+        std::mem::take(&mut self.write_attempted)
     }
 
     /// Logs what buttons write to `log` from now on.
@@ -1471,6 +1479,7 @@ impl<A: Adapter> Session<A> {
         }
         if verification::changes_unit(request, target.bus) {
             self.connection.require_read(target)?;
+            self.write_attempted = true;
         }
         let reply = self.adapter.request(request);
         if let (Err(error), Some(ecu)) = (&reply, &mut self.ecu)

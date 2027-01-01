@@ -216,6 +216,7 @@ fn macro_backups_use_the_selected_unit_without_identity_probes() {
             adapter.request(WRITE).unwrap();
         },
     );
+    assert!(session.take_write_attempt());
     let saved = dialog.saved.lock().unwrap();
     assert_eq!(saved[0].unit, "Macro target");
     assert_eq!(saved[0].settings[0].values["Limit"].as_deref(), Some("90"));
