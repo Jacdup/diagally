@@ -39,7 +39,7 @@ Leave **CAN speed** and **Connection settings → Adapter preset** on **Automati
 2. Select **Standard faults** to expand a code or **Readiness** to check self-tests. **Not ready** means a self-test is incomplete. Results stay available across screens. Choose **Read again** to refresh.
 3. Choose **Save report** on Overview or **Export** in Diagnostics, then **Save HTML** or **Print / Save as PDF**. Check for the vehicle identification number (VIN) before sharing.
 
-Both options reuse a scan completed on this connection less than five minutes ago. To check the car again immediately, choose **Scan again** before exporting. Reports show the scan date, report date and Diagally version with the build number. Switching cars or disconnecting clears the readings used for export.
+Both options reuse a scan completed on this connection less than five minutes ago. To check the car again immediately, choose **Scan again** before exporting. The Diagally version and build number appear below the report title. The table shows the scan and report dates. Switching cars or disconnecting clears the readings used for export.
 
 **Cancel** lets the current read finish and stops the remaining checks. A cancelled Overview scan stays out of scan history. A cancelled report cannot be saved. Choose **Back** and start it again. HTML and printed reports include the Diagally logo, even offline. Simulated reports show **Demo** in the heading.
 

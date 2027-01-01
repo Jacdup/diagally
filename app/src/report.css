@@ -24,6 +24,12 @@
   max-width: 100%;
   height: auto;
 }
+.diagnostic-report .report-heading small {
+  display: block;
+  margin-top: .25em;
+  font-size: .9em;
+  color: #535f70;
+}
 .diagnostic-report h1 {
   margin: 0;
   font-size: 1.45em;

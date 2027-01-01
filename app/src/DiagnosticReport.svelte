@@ -155,14 +155,16 @@
   <article class="diagnostic-report" bind:this={article}>
     <header class="report-heading">
       <img src={brand} alt={s.brand} width="175" height="48" />
-      <h1>{heading}</h1>
+      <div>
+        <h1>{heading}</h1>
+        <small>{version ? labels.build(version.tag, version.build) : labels.versionUnavailable}</small>
+      </div>
     </header>
     {@render fields([
       [s.utilities.vin, vin.conflicts.length ? labels.vinConflict : vin.value ?? labels.vinUnavailable,
         vin.conflicts.length ? "alert" : vin.value ? "" : "unavailable"],
       [labels.scanned, scanned],
       [labels.date, stamp],
-      [labels.version, version ? labels.build(version.tag, version.build) : s.overview.unavailable],
     ])}
     {#if inspection}
       <InspectionSummary {data} {counters} unitName={units.name}
