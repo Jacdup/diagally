@@ -57,7 +57,5 @@
     {/each}
   {:else if failed}
     <p class="problem">{failed}</p>
-  {:else}
-    <p class="muted">{s.diagnostics.checkReadiness}</p>
   {/if}
 </section>

@@ -120,8 +120,8 @@ Without a reliable VIN, each connection stays separate. Distance uses the odomet
 A control unit (ECU) manages part of the car, such as the engine. You supply the file that describes your car’s units.
 
 1. Open **ECU Edit → Vehicle Config → Choose…**. Select your `ecu.zip`, a DDT2000 ZIP or `ecus/eculist.xml` in a DDT2000 folder.
-2. Choose a **Scan project** and select **Scan**. The counter shows how many addresses have been tried. Cancelling discards the unfinished list. If you cancel **Find closest matches**, completed matches stay available. Open an identified unit for **Live**, **Faults** or **Info**.
-3. In **Diagnostics**, open **ECU faults** to check matched units. For **System checks**, select a system and choose **Start check**. Scan units before exporting to include them in a report.
+2. Select your model under **Vehicle** and choose **Scan**. The counter shows how many addresses have been tried. Cancelling discards the unfinished list. If you cancel **Find closest matches**, completed matches stay available. Open an identified unit for **Live**, **Faults** or **Info**.
+3. In **Diagnostics**, open **ECU faults** to check matched units. For experimental, read-only checks across ECUs, open **System checks**, select a system and choose **Start check**. Scan units before exporting to include them in a report.
 
 ## Troubleshooting
 

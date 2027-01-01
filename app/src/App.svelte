@@ -318,7 +318,7 @@
       <Connect {onconnected} selectedCar={profile?.choice} />
     {:else if active === "overview"}
       {#key inventory}
-        <Overview {adapter} {cards} {inventory} bind:profile
+        <Overview {adapter} {cards} {inventory} hasDatabase={!!database} bind:profile
           ondiagnostics={(tab) => { diagnosticTab = tab; active = "diagnostics"; }} />
       {/key}
     {:else if active === "ecu"}

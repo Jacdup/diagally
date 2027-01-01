@@ -177,8 +177,8 @@
     <p class="muted" role="status">{s.vehicle.opening}</p>
   {:else if cards.length}
     <p class="muted">{s.vehicle.found(cards.length)}</p>
-  {:else if !stopped}
-    <p class="muted">{scanned ? s.vehicle.none : s.vehicle.intro}</p>
+  {:else if scanned && !stopped}
+    <p class="muted">{s.vehicle.none}</p>
   {/if}
 
   {#if !scanOnly}

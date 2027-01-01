@@ -189,8 +189,6 @@
     {/if}
   {:else if failed}
     <p class="problem" role="alert">{failed}</p>
-  {:else}
-    <p class="muted">{s.overview.start}</p>
   {/if}
 </section>
 

@@ -14,11 +14,12 @@
   import { s } from "./strings";
   import { carLabel, identify, type VehicleProfile } from "./vehicleProfiles";
 
-  let { adapter, cards, inventory, profile = $bindable(), ondiagnostics }: {
+  let { adapter, cards, inventory, hasDatabase, profile = $bindable(), ondiagnostics }: {
     profile: VehicleProfile | undefined;
     adapter: string;
     cards: Card[];
     inventory: number;
+    hasDatabase: boolean;
     ondiagnostics: (tab: "obd" | "ecu" | "readiness") => void;
   } = $props();
 
@@ -133,7 +134,6 @@
   <section class="panel">
     <div class="toolbar">
       <h1>{s.screens.overview}</h1>
-      {#if demo}<span class="tag">{s.connect.modes.demo}</span>{/if}
       <span class="grow"></span>
       <button class="primary" disabled={$operating} onclick={() => operations.run(scan)}>
         <Icon name="diagnostics" />{data.attempted ? s.vehicle.rescan : s.vehicle.scan}
@@ -156,8 +156,7 @@
           <span class="tag" class:fail={result.status === "failed"}
             class:ok={result.status === "complete"}>{labels.statuses[result.status]}</span>
         {/if}
-        {#if result.status === "unscanned"}{labels.start}
-        {:else if result.status === "failed"}{labels.retry}{/if}
+        {#if result.status === "failed"}{labels.retry}{/if}
         {#if vehicle && !$saveOverviewScans}
           <span class="small muted">{s.scanHistory.paused}</span>
         {:else if profile?.unconfirmed && $saveOverviewScans}
@@ -212,7 +211,7 @@
       <span class="grow"></span>
       <button disabled={$operating} onclick={() => ondiagnostics("ecu")}>{cards.length ? s.diagnostics.tabs.ecu : labels.more}</button>
     </div>
-    {#if !cards.length}<p class="muted small">{s.database.need}</p>{/if}
+    {#if !hasDatabase && !cards.length}<p class="muted small">{s.database.need}</p>{/if}
     <ul class="fault-rows">
       {#each result.units as row}
         <li>
