@@ -157,7 +157,7 @@
       <img src={brand} alt={s.brand} width="175" height="48" />
       <div>
         <h1>{heading}</h1>
-        <small>{version ? labels.build(version.tag, version.build) : labels.versionUnavailable}</small>
+        <small>{version ? labels.build(version) : labels.versionUnavailable}</small>
       </div>
     </header>
     {@render fields([

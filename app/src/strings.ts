@@ -371,7 +371,7 @@ const en = {
     date: "Report date",
     scanned: "Scan date",
     versionUnavailable: "Diagally version unavailable",
-    build: (tag: string, number: string) => `Diagally ${tag} (build ${number})`,
+    build: (version: string) => `Diagally ${version}`,
     controlUnit: "Control unit",
     faultCode: "Fault code",
     faultLamp: "Fault lamp",

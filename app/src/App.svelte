@@ -266,7 +266,12 @@
 </script>
 
 <header class="bar">
-  <img class="brand" src="/diagally-logo.svg" alt={s.brand} width="175" height="48" />
+  <div class="brand">
+    <svg viewBox="413 649 468 148" fill="currentColor" fill-rule="evenodd" role="img" aria-label={s.brand}>
+      <use href="/diagally-logo.svg#diag" />
+      <use href="/diagally-logo.svg#ally" />
+    </svg>
+  </div>
   <nav class="menus">
     <button disabled={carBusy} onclick={() => showCars = true}>
       <Icon name="vehicle" />{s.vehicleProfile.choose}

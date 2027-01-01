@@ -19,6 +19,7 @@
   --danger: #c42b2b;
   --selected: color-mix(in srgb, var(--accent) 14%, var(--surface));
   --radius: 8px;
+  --rail-width: 6.5rem;
   color-scheme: light;
   font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   color: var(--text);
@@ -112,13 +113,23 @@ h3 {
   align-items: center;
   gap: 0.5rem;
   padding: 0.5rem 0.75rem;
+  padding-inline-start: 0;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
 }
 
 .brand {
-  width: clamp(9rem, 19vw, 12.5rem);
-  height: auto;
+  display: grid;
+  place-items: center;
+  width: var(--rail-width);
+  height: 1.9rem;
+  margin-inline-end: .75rem;
+  border-inline-end: 1px solid var(--border);
+}
+
+.brand svg {
+  width: 5.05rem;
+  display: block;
 }
 
 .menus {
@@ -148,7 +159,7 @@ h3 {
   flex-direction: column;
   gap: 0.25rem;
   flex: none;
-  width: 6.5rem;
+  width: var(--rail-width);
   padding: 0.5rem;
   overflow-y: auto;
   background: var(--surface);
@@ -1495,6 +1506,12 @@ dl.about dd {
     gap: 0.4rem;
   }
 
+  .brand {
+    width: auto;
+    margin-inline-end: 0;
+    border: 0;
+  }
+
   .menus {
     margin-inline-start: auto;
     margin-inline-end: 0;
@@ -1554,10 +1571,6 @@ dl.about dd {
 }
 
 @media (max-width: 520px) {
-  .brand {
-    width: 7rem;
-  }
-
   .menus svg {
     display: none;
   }

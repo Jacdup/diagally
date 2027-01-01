@@ -4,8 +4,9 @@ import { collect, documentHtml, generalReport, identifyForReport, reportUnits, r
 import { FaultScans } from "./faults.ts";
 
 test("the report version keeps the Git tag and its build number, including a tagged release", () => {
-  assert.deepEqual(reportVersion("v1.0.0-0-gabc1234"), { tag: "v1.0.0", build: "0" });
-  assert.deepEqual(reportVersion("v2.0-rc-1-42-g123abcd"), { tag: "v2.0-rc-1", build: "42" });
+  assert.equal(reportVersion("v1.0.0-58-gabc1234"), "v1.0.0-58");
+  assert.equal(reportVersion("v1.0.0-0-gabc1234"), "v1.0.0-0");
+  assert.equal(reportVersion("v2.0-rc-1-42-g123abcd"), "v2.0-rc-1-42");
   assert.equal(reportVersion(""), undefined);
 });
 

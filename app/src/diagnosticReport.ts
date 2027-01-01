@@ -2,8 +2,7 @@ import type { api, Card, EcuReading, Fault, ObdFaults, Reading, Readiness, Vehic
 import type { FaultScans } from "./faults";
 
 export function reportVersion(description: string) {
-  const match = /^(.+)-(\d+)-g[0-9a-f]+$/.exec(description);
-  if (match) return { tag: match[1], build: match[2] };
+  return /^(.+-\d+)-g[0-9a-f]+$/.exec(description)?.[1];
 }
 
 export function reportVins(information: VehicleInformation, ecus: EcuResult[] = []) {
