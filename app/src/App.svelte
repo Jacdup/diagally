@@ -309,7 +309,7 @@
     {#if disconnecting}
       <p role="status">{s.disconnect}</p>
     {:else if !connected && (screen.needs || active === "overview")}
-      <Connect {onconnected} />
+      <Connect {onconnected} selectedCar={profile?.choice} />
     {:else if active === "overview"}
       {#key inventory}
         <Overview {adapter} {cards} {inventory} bind:profile

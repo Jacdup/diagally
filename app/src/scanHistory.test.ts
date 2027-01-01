@@ -7,7 +7,8 @@ import { compare, recordScan, historyKey, coverageState } from "./scanHistory.ts
 const vin = "ZZZTEST0000000001";
 const profile = (value = vin, demo = false, conflicts = []) =>
   identify({ value, conflicts }, demo, { getItem: () => null });
-const key = historyKey(profile());
+const choice = { name: "Blue", make: "Suzuki", model: "Swift" };
+const key = historyKey({ ...profile(), choice });
 const service = (service = 3, status = "Available", ecu = "a") => ({ service, status, ecu });
 const code = (code, ecu = "a") => ({ ecu, code, stored: true, pending: false, permanent: false,
   uds_status: null, test_failed: null });
@@ -120,15 +121,26 @@ test("one empty list cannot hide an incomplete check on a single scan", () => {
   assert.equal(coverageState(scan([], [service(3, "Silent")]).units[0]), "unavailable");
 });
 
+test("history requires a selected car and a confirmed live VIN outside Demo", () => {
+  assert.equal(historyKey(undefined), undefined);
+  assert.equal(historyKey(profile()), undefined);
+  assert.equal(historyKey({ ...profile(), hint: choice }), undefined);
+  assert.equal(historyKey({ ...profile(), choice, unconfirmed: true }), undefined);
+  assert.equal(key, "vehicle:" + vin);
+  assert.equal(historyKey(profile(vin, true), true), undefined);
+});
+
 test("two cars on one adapter and Demo never share comparisons or write permissions", () => {
-  const other = historyKey(profile("ZZZTEST0000000002"));
-  const demo = historyKey(profile(vin, true), true);
+  const other = historyKey({ ...profile("ZZZTEST0000000002"), choice });
+  const simulated = profile(vin, true);
+  const demo = historyKey({ ...simulated, choice }, true);
+  assert.notEqual(demo, historyKey({ ...simulated, choice: { ...choice, name: "Red" } }, true));
   const saved = recordScan(key, { obd: { confirmation: "private", targets: ["a"], services: [service()],
     codes: [], kwp_codes: [] }, ecus: [{ card: { ...card, ident: "private" }, faults: [] }] }, "complete");
   assert.doesNotMatch(JSON.stringify(saved), /private|confirmation|targets/);
   assert.equal(new Set([key, other, demo]).size, 3);
   for (const vehicle of [other, demo]) assert.throws(() => compare(saved, { ...saved, vehicle }));
   for (const uncertain of [profile(null), profile("short"), profile("demo"), profile(vin, false, [{ vin }, { vin: "other" }])]) {
-    assert.equal(historyKey(uncertain), undefined);
+    assert.equal(historyKey({ ...uncertain, choice }), undefined);
   }
 });

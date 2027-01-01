@@ -4,7 +4,9 @@ import type { summarize } from "./overview";
 import type { VehicleProfile } from "./vehicleProfiles";
 
 export function historyKey(profile: VehicleProfile | undefined, demo = false) {
-  return demo ? "demo" : profile?.key;
+  if (!profile?.choice || profile.unconfirmed) return;
+  const { name, make, model } = profile.choice;
+  return demo ? "demo:" + JSON.stringify([name, make, model]) : profile.key;
 }
 
 const conventional = ["stored", "pending", "permanent"] as const;

@@ -43,7 +43,7 @@ Leave **CAN speed** and **Connection settings → Adapter preset** on **Automati
 
 ![A scan in progress in a narrow window, with Cancel above the results](images/scan.png)
 
-**0 faults** means the checks returned a complete, empty list. **Unavailable** means the count could not be verified. An incomplete check shows only the results that came back. If you see **Incomplete fault list**, choose **Read again**. Clearing that unit requires a complete list. The adapter can report battery voltage. If it cannot, Overview shows the control unit voltage when available after a scan.
+**0 faults** means the checks returned a complete, empty list. **Unavailable** means the count could not be verified. If a unit returns only part of its fault list, choose **Read again**. Clearing that unit requires a complete list. The adapter can report battery voltage. If it cannot, Overview shows the control unit voltage when available after a scan.
 
 Each reading shows when it was collected. Refreshing readiness leaves the time of the standard fault scan unchanged. Selecting a different vehicle clears the previous units and results.
 
@@ -52,11 +52,13 @@ Each reading shows when it was collected. Refreshing readiness leaves the time o
 
 ### Compare scans
 
-Choose **Scan** on **Overview** before the repair, then **Scan again** afterwards. By default each pass saves a dated entry on this device when the car reports a consistent VIN. Demo has its own history. Opening a report, reloading a saved car or refreshing one reading leaves the history unchanged.
+**Scan history** appears only for the selected car. Once the car reports a consistent VIN, confirm the selection with **Choose car → Use car**. Diagally remembers the choice for that VIN. In Demo, select a car to keep its simulated scans separate.
+
+Choose **Scan** on **Overview** before the repair, then **Scan again** afterwards. By default each pass saves a dated entry on this device. Opening a report, reloading a saved car or refreshing one reading leaves the history unchanged.
 
 To pause saving, turn off **Settings → Privacy → Save Overview scans on this device**. This affects future Overview scans, including Demo. Existing scans remain available. Vehicle profiles, logs and trip recording have separate storage.
 
-Open **Scan history** on Overview. After a restart you can also open it below **Connect** and select a vehicle without connecting. Choose the later scan, then the earlier one. **Checks and self-tests** shows what each unit reported on each date.
+Open **Scan history** on Overview. To compare scans offline, use **Choose car → Open saved car** first. **Scan history** appears below **Connect** when the saved car is linked to exactly one VIN. Choose the later scan, then the earlier one. **Checks and self-tests** shows what each unit reported on each date.
 
 - **New** means the fault appears only in the later scan. **Recurring** means the unit reported it both times, even if its status changed.
 - **Resolved** means the check succeeded and the code was absent. It does not prove the repair will last.

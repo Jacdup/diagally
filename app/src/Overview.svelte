@@ -12,7 +12,7 @@
   import ScanHistory from "./ScanHistory.svelte";
   import ScanProgress from "./ScanProgress.svelte";
   import { s } from "./strings";
-  import { identify, type VehicleProfile } from "./vehicleProfiles";
+  import { carLabel, identify, type VehicleProfile } from "./vehicleProfiles";
 
   let { adapter, cards, inventory, profile = $bindable(), ondiagnostics }: {
     profile: VehicleProfile | undefined;
@@ -29,8 +29,8 @@
   let voltage = $state<number | null>();
   let supply = $state<number>();
   let exporting = $state(false);
-  let history = $state(false);
-  let saved = $state<"failed" | "saved" | "unidentified">();
+  let history = $state.raw<VehicleProfile>();
+  let saved = $state<{ vehicle: string; status: "failed" | "saved" }>();
   let saving = $state(false);
   let progress = $state("");
   let unit = $state<{ done: number; total: number }>();
@@ -100,18 +100,14 @@
       progress = labels.supplyCheck;
       await refresh(current, signal);
       progress = "";
-      if (current !== revision || !profile) return;
-      if (!$saveOverviewScans) return;
-      if (!vehicle) {
-        saved = "unidentified";
-        return;
-      }
+      const key = vehicle;
+      if (current !== revision || !$saveOverviewScans || !key) return;
       try {
         saving = true;
-        await saveScan(recordScan(vehicle, reading, result.status, info));
-        saved = "saved";
+        await saveScan(recordScan(key, reading, result.status, info));
+        saved = { vehicle: key, status: "saved" };
       } catch {
-        saved = "failed";
+        saved = { vehicle: key, status: "failed" };
       }
     } catch (error) {
       if (current !== revision) return;
@@ -127,8 +123,8 @@
   }
 </script>
 
-{#if history}
-  <ScanHistory {vehicle} connected onback={() => history = false} />
+{#if vehicle && history === profile}
+  <ScanHistory {vehicle} name={carLabel(profile?.choice)} onback={() => history = undefined} />
 {:else if exporting}
   <DiagnosticReport {cards} {inventory} {demo} onclose={() => { saved = undefined; cancelled = false; exporting = false; void refresh(); }} />
 {:else}
@@ -141,7 +137,9 @@
         <Icon name="diagnostics" />{data.attempted ? s.vehicle.rescan : s.vehicle.scan}
       </button>
       <button disabled={$operating} onclick={() => { revision++; exporting = true; }}><Icon name="export" />{labels.save}</button>
-      <button disabled={$operating} onclick={() => history = true}>{s.scanHistory.title}</button>
+      {#if vehicle}
+        <button disabled={$operating} onclick={() => history = profile}>{s.scanHistory.title}</button>
+      {/if}
     </div>
     {#if progress}
       <ScanProgress label={progress} done={unit?.done} total={unit?.total}
@@ -152,15 +150,18 @@
       <p role="status">{s.vehicle.cancelled}</p>
     {:else}
       <div class="status" role="status">
-        <span class="tag" class:fail={result.status === "failed"} class:warn={result.status === "partial"}
-          class:ok={result.status === "complete"}>{labels.statuses[result.status]}</span>
+        {#if result.status !== "partial"}
+          <span class="tag" class:fail={result.status === "failed"}
+            class:ok={result.status === "complete"}>{labels.statuses[result.status]}</span>
+        {/if}
         {#if result.status === "unscanned"}{labels.start}
-        {:else if result.status === "failed"}{labels.retry}
-        {:else if result.status === "partial"}{labels.partial}{/if}
-        {#if !$saveOverviewScans}
+        {:else if result.status === "failed"}{labels.retry}{/if}
+        {#if vehicle && !$saveOverviewScans}
           <span class="small muted">{s.scanHistory.paused}</span>
-        {:else if saved}
-          <span class="small" class:muted={saved !== "failed"} class:problem={saved === "failed"}>{s.scanHistory[saved]}</span>
+        {:else if profile?.unconfirmed && $saveOverviewScans}
+          <span class="small muted">{s.scanHistory.confirm}</span>
+        {:else if saved && saved.vehicle === vehicle}
+          <span class="small" class:muted={saved.status !== "failed"} class:problem={saved.status === "failed"}>{s.scanHistory[saved.status]}</span>
         {/if}
       </div>
     {/if}
@@ -269,5 +270,6 @@
   }
   small { grid-column: 2; color: var(--muted); }
   .status, li { display: flex; align-items: center; flex-wrap: wrap; gap: .75rem; }
+  .status:empty { display: none; }
   li { padding: .75rem 0; }
 </style>

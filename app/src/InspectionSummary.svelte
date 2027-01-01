@@ -32,7 +32,7 @@
   {#if summary[key]}
     {@render row(label, key === "deployed" ? t.deployed : t.recorded, "alert")}
   {:else}
-    {@render row(label, negatives.length ? t.partial : t.unavailable)}
+    {@render row(label, t.unavailable)}
   {/if}
   {#each negatives as field}
     {@render row(field, t.noEvent)}
@@ -69,7 +69,6 @@
     {/if}
   </tbody>
 </table>
-{#if summary.incomplete}<p>{t.incomplete}</p>{/if}
 
 <h2>{t.heading}</h2>
 <table class="report-table">

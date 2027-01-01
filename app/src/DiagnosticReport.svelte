@@ -209,9 +209,6 @@
       {:else}
         <p class={coverage.standard === 0 ? "match" : "unavailable"}>{coverage.standard === 0 ? labels.noCodes : labels.unavailable}</p>
       {/if}
-      {#if coverage.available && coverage.incomplete}
-        <p class="review">{labels.incompleteFaultRead}</p>
-      {/if}
     {:else}
       <p class="unavailable">{labels.unavailable}</p>
     {/if}

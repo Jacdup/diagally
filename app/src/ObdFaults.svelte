@@ -172,8 +172,6 @@
     {/if}
     {#if !coverage.available}
       <p class="problem">{s.obd.noReply}</p>
-    {:else if coverage.incomplete}
-      <p class="problem">{s.diagnosticReport.incompleteFaultRead}</p>
     {/if}
     {#if faults.services.length}
       <details class="coverage">

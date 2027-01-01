@@ -6,10 +6,15 @@
   import { s } from "./strings";
   import Segmented from "./Segmented.svelte";
   import ScanHistory from "./ScanHistory.svelte";
+  import { carLabel, linkedVehicleKey, type Vehicle } from "./vehicleProfiles";
 
-  let history = $state(false);
-
-  let { onconnected }: { onconnected: (adapter: string) => void } = $props();
+  let { onconnected, selectedCar }: {
+    onconnected: (adapter: string) => void;
+    selectedCar?: Vehicle;
+  } = $props();
+  const vehicle = $derived(linkedVehicleKey(localStorage, selectedCar));
+  let history = $state.raw<Vehicle>();
+  const viewingHistory = $derived(!!vehicle && history === selectedCar);
 
   /** The port of cars' diagnostic gateways. */
   const DOIP_PORT = ":13400";
@@ -138,8 +143,10 @@
   }
 </script>
 
-{#if history}<ScanHistory onback={() => history = false} />{/if}
-<form class="panel narrow" onsubmit={connect} hidden={history}>
+{#if viewingHistory && vehicle}
+  <ScanHistory {vehicle} name={carLabel(selectedCar)} onback={() => history = undefined} />
+{/if}
+<form class="panel narrow" onsubmit={connect} hidden={viewingHistory}>
   <h1>{s.connect.title}</h1>
   {#if mode !== "demo"}<p class="muted">{s.connect.hint}</p>{/if}
 
@@ -263,7 +270,9 @@
       {busy ? s.connect.connecting : s.connect.connect}
     </button>
   </div>
-  <button type="button" class="wide" disabled={busy} onclick={() => history = true}>{s.scanHistory.title}</button>
+  {#if vehicle}
+    <button type="button" class="wide" disabled={busy} onclick={() => history = selectedCar}>{s.scanHistory.title}</button>
+  {/if}
 </form>
 
 <style>

@@ -11,7 +11,8 @@
 
   function stamp(index: number) {
     const scan = scans[index];
-    return labels.entry(index + 1, new Date(scan.time).toLocaleString()) + " · " + s.overview.statuses[scan.status];
+    const entry = labels.entry(index + 1, new Date(scan.time).toLocaleString());
+    return scan.status === "partial" ? entry : entry + " · " + s.overview.statuses[scan.status];
   }
 
   function status(fault: SavedFault) {
@@ -91,7 +92,6 @@
     <div class="toolbar">
       <h2>{unit.name || s.diagnosticReport.unnamedUnit(index + 1)}</h2>
       {#if unit.missing}<span class="tag warn">{labels.missing}</span>{/if}
-      {#if coverage === "partial"}<span class="tag warn">{s.diagnosticReport.incompleteFaultRead}</span>{/if}
     </div>
     <ul class="fault-rows">
       {#each unit.faults as row}
