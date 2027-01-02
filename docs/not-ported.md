@@ -60,6 +60,46 @@ the cable, and can't reach an ECU through it:
 - Ethernet accepts a gateway address and optional port in addition to discovery. The timeout covers connection, activation and ordinary replies. The gateway check asks for entity status and diagnostic power over UDP.
 - The Command tab shows the last 100 adapter exchanges and error counters. CAN scan markers and named ECU opens are recorded in the session log. Write Mode allows individual adapter status queries. Free-form changes to framing and raw bus traffic remain excluded from this input.
 
+### Development logs
+
+Diagally adds `scan-events.jsonl` beside the unchanged ddt4all traces on real
+connections. Each line is a local JSON object. Schema 1 records the UTC finish
+time, connection ID and operation. Connection events include the package version
+and the Git revision when built with `GITHUB_SHA`. Group reads by connection and
+generation. A reconnect can mean a different vehicle. The ID never identifies
+a vehicle across connections.
+
+Measured reads include elapsed milliseconds, outcome and selected results.
+An `ok` outcome means the worker returned a result. Check individual service
+statuses, fault list completeness, identification counts, inspection coverage
+and requested versus returned signal IDs for gaps. Discovery records progress,
+short alphanumeric project codes, match quality and CAN routes. Cancelled scans
+discard their inventory. These records describe worker outcomes, independently
+of the screen and saved report history.
+
+Identification includes the time to the first usable result (`first_result_ms`,
+null if none) and the time to finish (`total_ms`). Both include the wait for
+the worker. A keep-alive that ends the connection records `communication_lost`
+against the generation that lost contact.
+
+ELM counters include diagnostic requests, service 01 and UDS F4 attempts,
+negative responses, pending timeouts and adapter errors. The `no_data_ms`
+counter includes time spent waiting on silent discovery probes. These counts
+can include intermediate failures that were recovered. Ethernet has no ELM
+counters. To compare recent sample timings on Windows, run this in the log folder.
+
+```powershell
+Get-Content -LiteralPath scan-events.jsonl -Tail 500 |
+    ConvertFrom-Json |
+    Where-Object operation -eq sample |
+    Select-Object utc, connection, generation, elapsed_ms, outcome -ExpandProperty adapter
+```
+
+The new file omits VIN values, part numbers, fault text, sensor values and raw
+traffic. The original traces can contain identifying data. At the next connection
+after 20 MiB, the event log rolls over to `scan-events.previous.jsonl`, keeping
+one previous file. A log failure does not interrupt diagnostics.
+
 ## Adapter omissions
 
 - The custom USB-CAN device and J2534 backends. The Derlek preset configures a serial connection only.
@@ -116,11 +156,14 @@ Live uses the supplied layout colours automatically. Settings stores the refresh
 - **ISO8** Short service 33 reads are allowed on ISO8. Other protocols retain the Write Mode requirement for service 33.
 - **J2534** The PassThru adapter backend added in ddt4all v3.1.8 is outside the current adapter set.
 - **Scan results:** a scan also lists ECUs that answer but have no definition in the database. ddt4all only logs them.
+- **Shared CAN addresses** On a physical CAN connection, discovery reuses identification for addresses with the same transmit and receive IDs. General reports use the best match once. System checks consider all addresses and definition names for each role, then read one compatible definition per route. The editor and saved scans keep all addresses. Simulated and Ethernet targets remain distinct.
+- **Repeat scans** When both session requests got no data at normal timing, a plain ELM with default timing can try that route with a 128 ms wait on the next scan. This requires a known bus speed and a unit already identified on this scan. A slow unit that wakes up may be missed on that pass. The next scan uses normal timing again. Cancellation, changing projects and reconnecting discard the timing hints.
 - **Cancellation.** Diagally finishes the current address before stopping discovery and discards the unfinished inventory. Cancelling an Overview scan skips the remaining checks and leaves scan history unchanged.
 - **Closest matches:** ECUs a scan didn't identify exactly can be matched by testing. diagally tries every definition in the database for the ECU's address and bus, sending only its reads (21 and 22). It keeps the definition whose reads the ECU answers the largest share of, and stops at one it answers in full. The search can be cancelled: ECUs searched in full keep their match. ddt4all has no such search.
 - **CAN scan routes** Diagally keeps the CAN IDs that reached each ECU, including vehicle project overrides, when opening its definition or reconnecting to it. Saved scans include the route when known.
 - **CAN speed** Auto starts at 500 kbit/s. Two CAN transmission errors trigger a 250 kbit/s probe. Silence at that point allows another provisional attempt. A matching reply confirms the speed for the connection. Other probe failures discard the provisional speed. Fixed 250 and 500 kbit/s overrides take priority over ECU file metadata, including the 10400 placeholder.
 - **Tester present:** if an ECU refuses its definition's tester present as an unsupported sub-function (3E 01 to a UDS ECU), diagally sends the standard 3E 00 from then on. ddt4all keeps sending the refused one, and the ECU's session can lapse.
+- **Lost contact** Three consecutive keep-alive failures clear the live inventory and stop further keep-alives. CAN and bus errors count immediately. Silence counts only if the unit previously answered a keep-alive, since some units suppress replies.
 - **Changing screens** Live waits for the last read before opening another screen. A mismatched single-identifier read (21 or 22) is retried once, with full reply validation. A failed opening sequence requires an explicit retry. Demo checks sample replies against the requested identifier.
 - **Opening screens:** a screen's opening requests ("presend") go out once, when the screen opens. ddt4all sends them on every manual refresh and never in continuous refresh.
 - **Buttons:** a button's requests stop at the first one the ECU refuses. ddt4all carries on.
@@ -201,8 +244,12 @@ It reads the odometer (A6), ignition counter (Mode 09, 08 or 0B) and paired dist
 The inspection compares independent A6 readings, counts warm-ups (30), uses total engine runtime (7F), and reads supply voltage, regeneration intervals, traction battery health, cell voltages and distance since programming (42, 8B, B2/BE, B9, C7). Mode 02 frame zero supplies operating conditions for its recorded code. Scanned units using service 22 can also supply manufacturing and programming dates (F18B and F199). Dates accept year-first ASCII or packed decimal with two-digit years interpreted as 1980–2079. Named readings and fault fields supplement the standard values. The report shows measured differences and leaves cause and severity to the inspector.
 Identification reads use ISO 15031-5 Mode 09 over CAN for VIN and calibration information,
 then ISO 14229 identifiers for ECU versions and other identification. The report compares
-live VINs from the ECUs and the connected Ethernet gateway. Identification has a limited
-read budget. The UDS protocol version uses DID FF00. OEM-specific
+live VINs from the ECUs and the connected Ethernet gateway. Identification starts
+reads for up to three seconds. If a reply is still pending after four seconds,
+the report uses the fields already received. A VIN from this partial result
+is shown as unconfirmed and cannot select a saved vehicle or key scan history.
+A retry discards earlier results
+in case the vehicle changed. The UDS protocol version uses DID FF00. OEM-specific
 diagnostic versions from the DDT scan are outside this section.
 
 These screens extend the database-driven workflow. The diagnostic session owns
@@ -231,7 +278,10 @@ Functional requests with multiple source IDs are still unsupported. The [standar
 values unique to other responders. A source with engine speed is preferred
 for shared PIDs. Faults can come from other addresses. Service 01 and
 UDS F4 identifiers are checked separately. Conventional services 03, 07 and 0A
-are reported individually. The read-only 19 02 0C fallback has no verified SAE
+are reported individually. When both current-data methods advertise a PID,
+a successful UDS fallback becomes the first choice for that PID on that ECU
+for this connection. If UDS stops answering, the same sample tries service 01
+again. No sensor value is carried over. The read-only 19 02 0C fallback has no verified SAE
 format, emissions filter or permanent status. It cannot authorize a clear.
 Only conventional service 04 is enabled for confirmed targets in Write Mode.
 

@@ -176,7 +176,7 @@
   {:else if busy}
     <p class="muted" role="status">{s.vehicle.opening}</p>
   {:else if cards.length}
-    <p class="muted">{s.vehicle.found(cards.length)}</p>
+    <p class="muted">{s.vehicle.found(cards.filter(card => !card.alias).length)}</p>
   {:else if scanned && !stopped}
     <p class="muted">{s.vehicle.none}</p>
   {/if}

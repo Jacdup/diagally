@@ -2,12 +2,12 @@
 //! borrow covers discovery and the operation together, including on retries.
 use super::{Adapter, Error, Found, Session, allowed};
 use crate::{
-    db::Protocol,
+    db::{Match, Protocol},
     elm,
     identification::{self, VehicleInformation},
     obd,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -22,6 +22,7 @@ pub(super) struct Connection {
     generation: u64,
     pub(super) scanned: Vec<Found>,
     pub(super) live_scan: bool,
+    pub(super) silent_routes: BTreeSet<(String, String)>,
     pub(super) reads: Vec<super::verification::ReadUnit>,
     link: Option<obd::Link>,
     pub(super) pending: Option<Preview>,
@@ -33,6 +34,7 @@ impl Default for Connection {
             generation: NEXT.fetch_add(1, Ordering::Relaxed),
             scanned: vec![],
             live_scan: false,
+            silent_routes: BTreeSet::new(),
             reads: vec![],
             link: None,
             pending: None,
@@ -47,6 +49,53 @@ impl<A: Adapter> Session<A> {
     }
     pub fn discovered(&self) -> &[Found] {
         &self.connection.scanned
+    }
+
+    /// Discovery indices grouped by physical route. The first member is the
+    /// general report's representative. A system can need a different member.
+    pub fn coverage_groups(&self) -> Vec<Vec<usize>> {
+        let mut groups: Vec<Vec<usize>> = Vec::new();
+        let mut routes = BTreeMap::new();
+        for (index, found) in self.discovered().iter().enumerate() {
+            let mut group = groups.len();
+            if self.adapter.physical_can()
+                && let (Protocol::Can, Some(route)) = (found.bus, &found.can_route)
+                && !route.tx.is_empty()
+                && !route.rx.is_empty()
+            {
+                group = *routes.entry(route.key()).or_insert(group);
+            }
+            if group == groups.len() {
+                groups.push(vec![index]);
+            } else {
+                groups[group].push(index);
+            }
+        }
+        for group in &mut groups {
+            group.sort_by_key(|&i| match self.discovered()[i].definition {
+                Some((_, Match::Exact)) => 0,
+                Some((_, Match::Chosen)) => 1,
+                Some((_, Match::Tested { answered, reads })) if answered == reads => 2,
+                Some(_) => 3,
+                None => 4,
+            });
+        }
+        groups.sort_by_key(|group| group[0]);
+        groups
+    }
+
+    /// The editor and saved inventory keep every address and definition.
+    pub fn coverage_aliases(&self) -> BTreeSet<usize> {
+        self.coverage_groups()
+            .into_iter()
+            .flat_map(|group| group.into_iter().skip(1))
+            .collect()
+    }
+
+    pub fn coverage(&self) -> impl Iterator<Item = &Found> {
+        self.coverage_groups()
+            .into_iter()
+            .map(|group| &self.discovered()[group[0]])
     }
 
     /// Saved cars and operator-selected definitions update the same inventory
@@ -128,11 +177,21 @@ impl<A: Adapter> Session<A> {
     /// Read standard identifiers directly, using only addresses from discovery
     /// or the scan. No ECU definition or diagnostic session change is needed.
     pub fn vehicle_information(&mut self, deadline: Instant) -> Result<VehicleInformation, Error> {
+        self.vehicle_information_with_progress(deadline, |_| {})
+    }
+
+    /// Publish complete VIN replies before optional reads can hold up the report.
+    /// Each snapshot includes prior responders so disagreements remain visible.
+    pub fn vehicle_information_with_progress(
+        &mut self,
+        deadline: Instant,
+        mut progress: impl FnMut(&VehicleInformation),
+    ) -> Result<VehicleInformation, Error> {
         self.forget_target();
         // Use the link already discovered by the fault or readiness read.
         // Optional identification must never start a new emissions scan.
         let (mut information, responders) = if let Some(link) = &self.connection.link {
-            obd::vehicle_information(&mut self.adapter, link, deadline)?
+            obd::vehicle_information(&mut self.adapter, link, deadline, &mut progress)?
         } else {
             Default::default()
         };
@@ -145,8 +204,15 @@ impl<A: Adapter> Session<A> {
         {
             self.adapter.connect_doip(address)?;
             information.gateway_vin = identification::uds_vin(&mut self.adapter, deadline)?;
+            if information.gateway_vin.is_some() {
+                progress(&information);
+            }
         }
-        for found in &self.connection.scanned {
+        let aliases = self.coverage_aliases();
+        for (index, found) in self.connection.scanned.iter().enumerate() {
+            if aliases.contains(&index) {
+                continue;
+            }
             if Instant::now() >= deadline {
                 break;
             }
@@ -177,15 +243,20 @@ impl<A: Adapter> Session<A> {
             } else {
                 identification::uds_vin(&mut self.adapter, deadline)?
             };
-            if let Some(row) = identification::uds(
-                &mut self.adapter,
-                found.address.clone(),
-                found.bus,
+            let row = identification::UdsInformation {
+                ecu: found.address.clone(),
+                bus: found.bus,
                 vin,
-                deadline,
-            )? {
-                information.uds.push(row);
+                ..Default::default()
+            };
+            if row.vin.is_some() {
+                information.update_uds(&row);
+                progress(&information);
             }
+            identification::uds(&mut self.adapter, row, deadline, |row| {
+                information.update_uds(row);
+                progress(&information);
+            })?;
         }
         Ok(information)
     }

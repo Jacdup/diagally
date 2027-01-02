@@ -5,6 +5,19 @@ use std::collections::VecDeque;
 
 #[derive(Default, Serialize)]
 pub struct Activity {
+    // Cumulative counters for the scan log. No payloads or timing history.
+    #[serde(skip)]
+    pub requests: u64,
+    #[serde(skip)]
+    pub mode_01: u64,
+    #[serde(skip)]
+    pub uds_f4: u64,
+    #[serde(skip)]
+    pub negative: u64,
+    #[serde(skip)]
+    pub pending_timeouts: u64,
+    #[serde(skip)]
+    pub no_data_time: Duration,
     pub exchanges: VecDeque<(String, String)>,
     pub frames: u64,
     pub buffer_full: u64,

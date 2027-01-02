@@ -927,6 +927,17 @@ impl<T: Transport> Elm<T> {
                 .and_then(|reply| self.await_pending(&payload, reply)),
         };
         let outcome = outcome.and_then(|reply| validate(&payload, reply));
+        self.activity.requests += 1;
+        match payload.as_slice() {
+            [0x01, ..] => self.activity.mode_01 += 1,
+            [0x22, 0xf4, ..] => self.activity.uds_f4 += 1,
+            _ => {}
+        }
+        match &outcome {
+            Ok(reply) if NegativeResponse::parse(reply).is_some() => self.activity.negative += 1,
+            Err(Error::PendingTimeout) => self.activity.pending_timeouts += 1,
+            _ => {}
+        }
         if matches!(outcome, Err(Error::Frames(ref e)) if !matches!(e, isotp::Error::NoReply)) {
             self.activity.frames += 1;
         }
@@ -955,12 +966,27 @@ impl<T: Transport> Elm<T> {
     /// A plain ELM waits up to a second per silent address. Allow 128 ms for
     /// discovery, then restore normal timing before any other operation.
     pub(crate) fn probe_can(&mut self, request: &[u8]) -> Result<Vec<u8>, Error> {
+        self.with_probe_timing(true, |elm| elm.request(request))
+    }
+
+    pub(crate) fn quick_scan_session(&mut self, request: &[u8]) -> Result<Vec<u8>, Error> {
+        let eligible = self.known_rate().is_some()
+            && self.can_timeout == command::NORMAL_REPLY_TIMEOUT
+            && matches!(self.bus, Bus::Can { .. });
+        self.with_probe_timing(eligible, |elm| elm.start_session(request))
+    }
+
+    fn with_probe_timing(
+        &mut self,
+        eligible: bool,
+        send: impl FnOnce(&mut Self) -> Result<Vec<u8>, Error>,
+    ) -> Result<Vec<u8>, Error> {
         self.ensure_sync()?;
-        let quick = !self.answered && self.uses_short_probe();
+        let quick = eligible && !self.answered && self.uses_short_probe();
         if quick {
             self.configure(command::PROBE_REPLY_TIMEOUT)?;
         }
-        let reply = self.request(request);
+        let reply = send(self);
         self.ensure_sync()?;
         if quick && self.bus != Bus::None {
             self.configure(&self.can_timeout.clone())?;
@@ -1521,6 +1547,40 @@ mod tests {
     }
 
     #[test]
+    fn short_scan_sessions_restore_normal_timing_even_after_silence() {
+        let mut adapter = elm(
+            vec![
+                ok("AT ST 20"),
+                says("021003", &["NO DATA"]),
+                ok("AT ST FF"),
+                ok("AT ST 20"),
+                says("0210C0", &["0250C0"]),
+                ok("AT ST FF"),
+                says("022180", &["03618001"]),
+            ],
+            at_the_cars_speed(),
+        );
+        adapter.confirm_rate(CanBitRate::Kbps500);
+        assert!(adapter.quick_scan_session(&[0x10, 3]).is_err());
+        assert_eq!(
+            adapter.quick_scan_session(&[0x10, 0xc0]).unwrap(),
+            [0x50, 0xc0]
+        );
+        assert_eq!(adapter.request(&[0x21, 0x80]).unwrap(), [0x61, 0x80, 1]);
+        adapter.transport.assert_finished();
+    }
+
+    #[test]
+    fn session_probes_respect_explicit_timing_and_unconfirmed_bus_speed() {
+        let mut adapter = elm(vec![says("021003", &["NO DATA"]); 2], at_the_cars_speed());
+        assert!(adapter.quick_scan_session(&[0x10, 3]).is_err());
+        adapter.confirm_rate(CanBitRate::Kbps500);
+        adapter.set_can_options(400, false).unwrap();
+        assert!(adapter.quick_scan_session(&[0x10, 3]).is_err());
+        adapter.transport.assert_finished();
+    }
+
+    #[test]
     fn explicit_speed_does_not_probe() {
         let mut script = can_setup("AT SP 8");
         script.push(says("021003", &["CAN ERROR"]));
@@ -2001,6 +2061,7 @@ mod tests {
             adapter.request(&[0x21, 1]),
             Err(Error::PendingTimeout)
         ));
+        assert_eq!(adapter.activity.pending_timeouts, 1);
         adapter.transport.assert_finished();
     }
 
@@ -2323,6 +2384,24 @@ mod tests {
     }
 
     #[test]
+    fn counts_current_data_attempts_separately_from_identification() {
+        let mut elm = elm(
+            vec![
+                says("02010D", &["NO DATA"]),
+                says("0322F40D", &["0462F40D20"]),
+                says("0322F194", &["037F2231"]),
+            ],
+            can(),
+        );
+        elm.request(&[1, 13]).unwrap_err();
+        elm.request(&[0x22, 0xf4, 13]).unwrap();
+        elm.request(&[0x22, 0xf1, 0x94]).unwrap();
+        assert_eq!(elm.activity.mode_01, 1);
+        assert_eq!(elm.activity.uds_f4, 1);
+        elm.transport.assert_finished();
+    }
+
+    #[test]
     fn logs_the_session_like_ddt4all() {
         let script = vec![
             says("03222001", &["037F2231"]),
@@ -2336,6 +2415,9 @@ mod tests {
         elm.log = Some(SessionLog::new(exchanges.clone(), requests.clone()));
         elm.request(&[0x22, 0x20, 0x01]).unwrap();
         elm.request(&[0x21, 0xA0]).unwrap_err();
+        assert_eq!(elm.activity.requests, 2);
+        assert_eq!(elm.activity.negative, 1);
+        assert_eq!(elm.activity.no_data, 1);
 
         let exchanges = exchanges.text();
         assert!(

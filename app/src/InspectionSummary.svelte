@@ -7,7 +7,7 @@
   let { data, counters, vinCount, conflict, unitName }: {
     data: Diagnostics;
     counters?: InspectionCounters;
-    vinCount: number;
+    vinCount: number | undefined;
     conflict: boolean;
     unitName: (id: string) => string;
   } = $props();
@@ -51,6 +51,8 @@
     {/if}
     {#if conflict}
       {@render row(t.vinCheck, s.diagnosticReport.vinConflict, "alert")}
+    {:else if vinCount === undefined}
+      {@render row(t.vinCheck, s.diagnosticReport.incompleteVinCheck, "review")}
     {:else}
       {@render row(t.vinCheck, vinCount > 1 ? t.vinMatch : t.vinSingle, vinCount > 1 ? "match" : "")}
     {/if}

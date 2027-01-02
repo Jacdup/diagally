@@ -24,16 +24,21 @@ export function reportVin(information: VehicleInformation, ecus: EcuResult[] = [
   const readings = reportVins(information, ecus);
   const vin = readings[0]?.vin ?? null;
   const conflicts = readings.some((row) => row.vin !== vin);
+  // Only value can identify a returning car or key its saved history.
+  if (information.provisional && !conflicts && vin) return { value: null, provisional: vin, conflicts: [] };
   return { value: conflicts ? null : vin, conflicts: conflicts ? readings : [] };
 }
 
 /** The worker starts reads for up to three seconds. Give its last reply a
  * short grace period so an unresponsive adapter can't hold the preview open. */
-export async function identifyForReport(read: () => Promise<VehicleInformation>, waitMs = 4000) {
+export async function identifyForReport(read: typeof api.vehicleInformation, waitMs = 4000) {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let latest: VehicleInformation | undefined;
   try {
-    const cutoff = new Promise<undefined>((resolve) => { timer = setTimeout(resolve, waitMs); });
-    return await Promise.race([read(), cutoff]);
+    const cutoff = new Promise<VehicleInformation | undefined>((resolve) => {
+      timer = setTimeout(() => resolve(latest && { ...latest, provisional: true }), waitMs);
+    });
+    return await Promise.race([read(info => { latest = info ?? undefined; }), cutoff]);
   } catch {
     return undefined;
   } finally {

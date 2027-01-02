@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use crate::{db::Protocol, elm, hex, session::Adapter};
 
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct VehicleInformation {
     pub obd: Vec<ObdInformation>,
     pub uds: Vec<UdsInformation>,
@@ -17,7 +17,7 @@ pub struct VehicleInformation {
 /// wire must finish normally to leave the adapter ready for its next request.
 pub const READ_BUDGET: Duration = Duration::from_secs(3);
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct ObdInformation {
     pub ecu: &'static str,
     pub vin: Option<String>,
@@ -26,7 +26,7 @@ pub struct ObdInformation {
     pub calibration_verification_numbers: Vec<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct UdsInformation {
     pub ecu: String,
     pub bus: Protocol,
@@ -37,6 +37,28 @@ pub struct UdsInformation {
     pub supplier: Option<String>,
     pub hardware_number: Option<String>,
     pub uds_version: Option<String>,
+}
+
+impl VehicleInformation {
+    /// Keep each source's VIN when optional fields arrive, without duplicating
+    /// that source or losing the other responders in a partial snapshot.
+    pub(crate) fn update_obd(&mut self, row: &ObdInformation) {
+        match self.obd.iter_mut().find(|r| r.ecu == row.ecu) {
+            Some(old) => old.clone_from(row),
+            None => self.obd.push(row.clone()),
+        }
+    }
+
+    pub(crate) fn update_uds(&mut self, row: &UdsInformation) {
+        match self
+            .uds
+            .iter_mut()
+            .find(|r| r.ecu == row.ecu && r.bus == row.bus)
+        {
+            Some(old) => old.clone_from(row),
+            None => self.uds.push(row.clone()),
+        }
+    }
 }
 
 /// Positive replies must echo the requested InfoType or DID.
@@ -58,10 +80,10 @@ fn read(
 
 pub(crate) fn obd(
     adapter: &mut impl Adapter,
-    ecu: &'static str,
-    vin: Option<String>,
+    mut row: ObdInformation,
     deadline: Instant,
-) -> Result<Option<ObdInformation>, elm::Error> {
+    mut update: impl FnMut(&ObdInformation),
+) -> Result<(), elm::Error> {
     let mut ask = |kind| read(adapter, &[0x09, kind], &[0x49, kind], deadline);
     let supported = ask(0x00)?
         .and_then(|data| <[u8; 4]>::try_from(data).ok())
@@ -73,67 +95,56 @@ pub(crate) fn obd(
             Ok(None)
         }
     };
-    let ecu_name = info(0x0a)?.as_deref().and_then(|data| match data {
+    row.ecu_name = info(0x0a)?.as_deref().and_then(|data| match data {
         [1, a, b, c, d, b'-', name @ ..] if name.len() == 15 => ascii(&[*a, *b, *c, *d])
             .zip(ascii(name))
             .map(|(acronym, name)| format!("{acronym} - {name}")),
         _ => None,
     });
-    let calibration_ids = records(info(0x04)?.as_deref(), 16)
+    if row.ecu_name.is_some() {
+        update(&row);
+    }
+    row.calibration_ids = records(info(0x04)?.as_deref(), 16)
         .filter_map(ascii)
-        .collect::<Vec<_>>();
-    let calibration_verification_numbers = records(info(0x06)?.as_deref(), 4)
-        .map(hex::upper)
-        .collect::<Vec<_>>();
-    Ok((vin.is_some()
-        || ecu_name.is_some()
-        || !calibration_ids.is_empty()
-        || !calibration_verification_numbers.is_empty())
-    .then_some(ObdInformation {
-        ecu,
-        vin,
-        ecu_name,
-        calibration_ids,
-        calibration_verification_numbers,
-    }))
+        .collect();
+    if !row.calibration_ids.is_empty() {
+        update(&row);
+    }
+    row.calibration_verification_numbers =
+        records(info(0x06)?.as_deref(), 4).map(hex::upper).collect();
+    if !row.calibration_verification_numbers.is_empty() {
+        update(&row);
+    }
+    Ok(())
 }
 
 pub(crate) fn uds(
     adapter: &mut impl Adapter,
-    ecu: String,
-    bus: Protocol,
-    vin: Option<String>,
+    mut row: UdsInformation,
     deadline: Instant,
-) -> Result<Option<UdsInformation>, elm::Error> {
+    mut update: impl FnMut(&UdsInformation),
+) -> Result<(), elm::Error> {
     let mut ask = |did: u16| {
         let [hi, lo] = did.to_be_bytes();
         read(adapter, &[0x22, hi, lo], &[0x62, hi, lo], deadline)
     };
-    let uds_version = ask(0xff00)?.as_deref().and_then(uds_version);
-    let mut identifier = |did| Ok::<_, elm::Error>(ask(did)?.as_deref().and_then(identifier));
-    let software_version = identifier(0xf189)?;
-    let supplier_software_number = identifier(0xf194)?;
-    let supplier_software_version = identifier(0xf195)?;
-    let supplier = identifier(0xf18a)?;
-    let hardware_number = identifier(0xf191)?;
-    Ok((vin.is_some()
-        || software_version.is_some()
-        || supplier_software_number.is_some()
-        || supplier_software_version.is_some()
-        || supplier.is_some()
-        || hardware_number.is_some()
-        || uds_version.is_some())
-    .then_some(UdsInformation {
-        ecu,
-        bus,
-        vin,
-        software_version,
-        supplier_software_number,
-        supplier_software_version,
-        supplier,
-        hardware_number,
-        uds_version,
-    }))
+    row.uds_version = ask(0xff00)?.as_deref().and_then(uds_version);
+    if row.uds_version.is_some() {
+        update(&row);
+    }
+    let mut field = |did, select: fn(&mut UdsInformation) -> &mut Option<String>| {
+        if let Some(value) = ask(did)?.as_deref().and_then(identifier) {
+            *select(&mut row) = Some(value);
+            update(&row);
+        }
+        Ok::<_, elm::Error>(())
+    };
+    field(0xf189, |r| &mut r.software_version)?;
+    field(0xf194, |r| &mut r.supplier_software_number)?;
+    field(0xf195, |r| &mut r.supplier_software_version)?;
+    field(0xf18a, |r| &mut r.supplier)?;
+    field(0xf191, |r| &mut r.hardware_number)?;
+    Ok(())
 }
 
 pub(crate) fn obd_vin(

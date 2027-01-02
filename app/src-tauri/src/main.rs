@@ -12,6 +12,7 @@ mod diagnostics;
 mod history;
 mod plugin_windows;
 mod recording;
+mod scan_log;
 mod sniffer;
 mod utilities;
 
@@ -31,6 +32,7 @@ use diag::session::{self, Adapter, Error, Found, RequestValues, ScreenLog, Sessi
 use diag::sim::Simulator;
 use diag::transport::{self, SerialPortType};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use tauri::{AppHandle, Emitter, Manager};
 
 /// The adapter choice that works without hardware: a simulated vehicle.
@@ -153,6 +155,7 @@ struct State {
     can_rate: Option<elm::CanBitRate>,
     profile: Profile,
     session: Option<DiagSession>,
+    scan_log: scan_log::Log,
     fault_clears: diagnostics::FaultClears,
     db: Option<Database>,
     /// Project chosen for this connection and database. Empty for all.
@@ -174,6 +177,7 @@ struct Cancel(AtomicBool);
 /// An ECU found by a scan, as the UI shows it.
 #[derive(Debug, Clone, Serialize)]
 struct Card {
+    alias: bool,
     address: String,
     /// `Can`, or `Kwp2000` for K-line: some addresses answer on both.
     bus: Protocol,
@@ -405,6 +409,7 @@ fn recover(state: &mut State, app: &AppHandle, error: Error) -> String {
                 .map_err(text)
         },
     );
+    state.scan_log.connection("reconnect", reopened.is_ok());
     let (change, message) = finish_recovery(state, reopened);
     invalidate_vehicle(state, app, change);
     message
@@ -417,6 +422,7 @@ enum InventoryChange {
     CarLoaded,
     ProjectChanged,
     VehicleChanged,
+    CommunicationLost,
     Reconnected { identity: String },
     Disconnected,
 }
@@ -459,16 +465,46 @@ fn on_session<T>(
     kind: Job,
     job: impl Fn(&mut DiagSession) -> std::result::Result<T, Error>,
 ) -> Result<T> {
+    session_job(state, app, kind, |session, _| job(session))
+}
+
+fn logged_session<T>(
+    state: &mut State,
+    app: &AppHandle,
+    kind: Job,
+    operation: &'static str,
+    job: impl Fn(&mut DiagSession) -> std::result::Result<T, Error>,
+    details: impl Fn(Option<&T>) -> Value,
+) -> Result<T> {
+    session_job(state, app, kind, |session, log| {
+        log.measure(session, operation, &job, &details)
+    })
+}
+
+fn session_job<T>(
+    state: &mut State,
+    app: &AppHandle,
+    kind: Job,
+    job: impl Fn(&mut DiagSession, &mut scan_log::Log) -> std::result::Result<T, Error>,
+) -> Result<T> {
     session(state)?;
     run_job(
         state,
         kind,
         state.write_mode.is_some(),
         |state| {
-            job(state
-                .session
-                .as_mut()
-                .ok_or(Error::Adapter(elm::Error::NotConnected))?)
+            let result = job(
+                state
+                    .session
+                    .as_mut()
+                    .ok_or(Error::Adapter(elm::Error::NotConnected))?,
+                &mut state.scan_log,
+            );
+            if matches!(result, Err(Error::CommunicationLost)) {
+                state.vehicle.clear();
+                invalidate_vehicle(state, app, InventoryChange::CommunicationLost);
+            }
+            result
         },
         |state, error| {
             let message = recover(state, app, error);
@@ -508,6 +544,19 @@ fn session(state: &mut State) -> Result<&mut DiagSession> {
         .ok_or_else(|| "Not connected".to_owned())
 }
 
+fn inventory_cards(db: &Database, session: &DiagSession) -> Vec<Card> {
+    let aliases = session.coverage_aliases();
+    session
+        .discovered()
+        .iter()
+        .enumerate()
+        .map(|(i, ecu)| Card {
+            alias: aliases.contains(&i),
+            ..card(db, ecu)
+        })
+        .collect()
+}
+
 fn card(db: &Database, ecu: &Found) -> Card {
     let names = Addressing::builtin().names.get(&ecu.address);
     let entry = ecu
@@ -520,7 +569,22 @@ fn card(db: &Database, ecu: &Found) -> Card {
     let group = names
         .map(|n| n.0.clone())
         .or_else(|| entry.map(|e| e.group.clone()));
-    let (matched, reads) = match ecu.definition {
+    let (matched, reads) = match_details(ecu);
+    Card {
+        alias: false,
+        address: ecu.address.clone(),
+        bus: ecu.bus,
+        name: name.unwrap_or_else(|| format!("ECU {}", ecu.address)),
+        group: group.unwrap_or_default(),
+        matched,
+        reads,
+        ident: ecu.ident.clone(),
+        identification_rescan_required: ecu.bus == Protocol::Can && ecu.can_route.is_none(),
+    }
+}
+
+fn match_details(ecu: &Found) -> (&'static str, Option<(usize, usize)>) {
+    match ecu.definition {
         Some((_, Match::Exact)) => ("exact", None),
         Some((_, Match::Chosen)) => ("chosen", None),
         Some((_, Match::Closest)) => ("closest", None),
@@ -533,16 +597,6 @@ fn card(db: &Database, ecu: &Found) -> Card {
             Some((answered, reads)),
         ),
         None => ("unknown", None),
-    };
-    Card {
-        address: ecu.address.clone(),
-        bus: ecu.bus,
-        name: name.unwrap_or_else(|| format!("ECU {}", ecu.address)),
-        group: group.unwrap_or_default(),
-        matched,
-        reads,
-        ident: ecu.ident.clone(),
-        identification_rescan_required: ecu.bus == Protocol::Can && ecu.can_route.is_none(),
     }
 }
 
@@ -635,7 +689,14 @@ async fn connect(
             _ => return Err("Invalid CAN speed".into()),
         };
         state.profile = profile.unwrap_or_default();
-        let (link, identity) = open_adapter(&state.profile, state.can_rate, &adapter, app)?;
+        if adapter != SIMULATOR
+            && let Some(dir) = log_dir(app)
+        {
+            state.scan_log = scan_log::Log::start(&dir);
+        }
+        let opened = open_adapter(&state.profile, state.can_rate, &adapter, app);
+        state.scan_log.connection("connect", opened.is_ok());
+        let (link, identity) = opened?;
         state.adapter = adapter.clone();
         let mut settings = load_settings(app);
         settings
@@ -708,6 +769,7 @@ async fn disconnect(app: AppHandle) -> Result<()> {
 fn reset(state: &mut State) {
     if let Some(session) = state.session.take() {
         session.close();
+        state.scan_log.connection("disconnect", false);
     }
     *state = State {
         write_mode: state.write_mode.take(),
@@ -729,20 +791,35 @@ async fn scan(app: AppHandle, vehicle: String, request: u32) -> Result<Option<Ve
         let project = (!vehicle.is_empty()).then_some(vehicle.as_str());
         state.fault_clears = Default::default();
         let cancel = &app.state::<Cancel>().0;
-        let scanned = session.scan_cancellable(db, project, cancel, |done, total, ecu| {
-            let ecu = ecu.map(|ecu| card(db, ecu));
-            let unit = "addresses";
-            let progress = Progress {
-                request,
-                done,
-                total,
-                unit,
-                ecu,
-            };
-            let _ = app.emit("scan-progress", progress);
-        });
+        let progress_counts = std::cell::Cell::new((0, 0));
+        let scanned = state.scan_log.measure(
+            session,
+            "discovery",
+            |session| {
+                session.scan_cancellable(db, project, cancel, |done, total, ecu| {
+                    progress_counts.set((done, total));
+                    let ecu = ecu.map(|ecu| card(db, ecu));
+                    let unit = "addresses";
+                    let progress = Progress {
+                        request,
+                        done,
+                        total,
+                        unit,
+                        ecu,
+                    };
+                    let _ = app.emit("scan-progress", progress);
+                })
+            },
+            |found| {
+                scan_log::discovery(
+                    project,
+                    found.map_or(&[], Vec::as_slice),
+                    progress_counts.get(),
+                )
+            },
+        );
         match scanned {
-            Ok(scanned) => Ok(Some(scanned.iter().map(|ecu| card(db, ecu)).collect())),
+            Ok(_) => Ok(Some(inventory_cards(db, session))),
             Err(Error::Cancelled) => Ok(None),
             Err(e) => Err(recover(state, app, e)),
         }
@@ -779,11 +856,7 @@ async fn find_closest(app: AppHandle, request: u32) -> Result<Vec<Card>> {
             let _ = app.emit("scan-progress", progress);
         });
         match searched {
-            Ok(()) | Err(Error::Cancelled) => Ok(session
-                .discovered()
-                .iter()
-                .map(|ecu| card(db, ecu))
-                .collect()),
+            Ok(()) | Err(Error::Cancelled) => Ok(inventory_cards(db, session)),
             Err(e) => Err(recover(state, app, e)),
         }
     })
@@ -866,15 +939,17 @@ async fn load_car(app: AppHandle, name: String) -> Result<Loaded> {
             .into_iter()
             .find(|car| car.details.name == name)
             .ok_or("That car is no longer saved")?;
-        let cards = if car.ecus.is_empty() {
-            Vec::new()
-        } else {
-            let db = state.db.as_ref().ok_or(NO_DATABASE)?;
-            car.ecus.iter().map(|ecu| card(db, ecu)).collect()
-        };
-        let session = session(state)?;
+        if !car.ecus.is_empty() && state.db.is_none() {
+            return Err(NO_DATABASE.into());
+        }
+        let session = state.session.as_mut().ok_or("Not connected")?;
         session.forget_vehicle();
         *session.discovered_mut() = car.ecus;
+        let cards = state
+            .db
+            .as_ref()
+            .map(|db| inventory_cards(db, session))
+            .unwrap_or_default();
         invalidate_vehicle(state, app, InventoryChange::CarLoaded);
         // A closest-match search goes by the car's vehicle, as after its scan.
         state.vehicle.clone_from(&car.vehicle);
@@ -1018,7 +1093,7 @@ async fn choose_definition(app: AppHandle, href: String) -> Result<Chosen> {
         let found = select_definition(session(state)?, href, address, bus);
         let ecu = open_found(state, app, &found)?;
         let db = state.db.as_ref().ok_or(NO_DATABASE)?;
-        let cards = state.found().iter().map(|ecu| card(db, ecu)).collect();
+        let cards = inventory_cards(db, state.session.as_ref().ok_or("Not connected")?);
         Ok(Chosen { ecu, cards })
     })
     .await
@@ -1207,7 +1282,14 @@ async fn press_button(
 #[tauri::command]
 async fn read_faults(app: AppHandle) -> Result<FaultList> {
     work(app, |state, app| {
-        on_session(state, app, Job::Definition, Session::read_fault_list)
+        logged_session(
+            state,
+            app,
+            Job::Definition,
+            "open_ecu_faults",
+            Session::read_fault_list,
+            |list| json!(list.map(|l| json!({"codes": l.faults.len(), "complete": l.complete}))),
+        )
     })
     .await
 }
@@ -1311,7 +1393,14 @@ async fn send_command(app: AppHandle, command: String) -> Result<String> {
 #[tauri::command]
 async fn tester_present(app: AppHandle) -> Result<()> {
     work(app, |state, app| {
-        on_session(state, app, Job::Definition, Session::tester_present)
+        logged_session(
+            state,
+            app,
+            Job::Definition,
+            "keep_alive",
+            Session::tester_present,
+            |_| Value::Null,
+        )
     })
     .await
 }

@@ -17,10 +17,14 @@ use diag::identification::{READ_BUDGET, VehicleInformation};
 use diag::obd;
 use diag::session::{Error, Found, Session};
 use serde::Serialize;
+use serde_json::json;
 use systems::{Part, Reading, Report, System};
 use tauri::{AppHandle, Manager};
 
-use crate::{Job, NO_DATABASE, Result, card, on_session, recover, session, text, work};
+use crate::{
+    Job, NO_DATABASE, Result, card, logged_session, on_session, recover, scan_log, session, text,
+    work,
+};
 
 /// The systems to choose from, and where more can be added.
 #[derive(Debug, Serialize)]
@@ -37,6 +41,7 @@ pub struct Systems {
 pub struct Taking {
     generation: u64,
     address: String,
+    coverage_address: String,
     bus: Protocol,
     name: String,
     /// The name of its role, e.g. "Climate unit"; without one, it is read only
@@ -49,12 +54,48 @@ fn folder(app: &AppHandle) -> Option<PathBuf> {
 }
 
 #[tauri::command]
-pub async fn vehicle_information(app: AppHandle) -> Result<VehicleInformation> {
-    let deadline = Instant::now() + READ_BUDGET;
+pub async fn vehicle_information(
+    app: AppHandle,
+    webview: tauri::Webview,
+    progress: Option<tauri::ipc::JavaScriptChannelId>,
+) -> Result<VehicleInformation> {
+    let progress = progress.map(|id| id.channel_on(webview));
+    let started = Instant::now();
+    let deadline = started + READ_BUDGET;
     work(app, move |state, app| {
-        on_session(state, app, Job::ReadOnly, |session| {
-            session.vehicle_information(deadline)
-        })
+        let first = std::cell::Cell::new(None);
+        logged_session(
+            state,
+            app,
+            Job::ReadOnly,
+            "identification",
+            |session| {
+                first.set(None);
+                let result = session.vehicle_information_with_progress(deadline, |info| {
+                    if first.get().is_none() {
+                        first.set(Some(started.elapsed().as_millis()));
+                    }
+                    if let Some(channel) = &progress {
+                        let _ = channel.send(Some(info.clone()));
+                    }
+                });
+                if result.is_err()
+                    && let Some(channel) = &progress
+                {
+                    // Recovery may open a different car before this command retries.
+                    let _ = channel.send(None);
+                }
+                result
+            },
+            |info| {
+                json!({
+                    "result": info.map(scan_log::identification),
+                    "first_result_ms": first.get(),
+                    "total_ms": started.elapsed().as_millis(),
+                    "budget_elapsed": Instant::now() >= deadline,
+                })
+            },
+        )
     })
     .await
 }
@@ -62,7 +103,14 @@ pub async fn vehicle_information(app: AppHandle) -> Result<VehicleInformation> {
 #[tauri::command]
 pub async fn inspection_counters(app: AppHandle) -> Result<obd::InspectionCounters> {
     work(app, |state, app| {
-        on_session(state, app, Job::ReadOnly, Session::inspection_counters)
+        logged_session(
+            state,
+            app,
+            Job::ReadOnly,
+            "inspection",
+            Session::inspection_counters,
+            |result| json!(result.map(scan_log::inspection)),
+        )
     })
     .await
 }
@@ -70,7 +118,14 @@ pub async fn inspection_counters(app: AppHandle) -> Result<obd::InspectionCounte
 #[tauri::command]
 pub async fn obd_faults(app: AppHandle) -> Result<obd::Faults> {
     work(app, |state, app| {
-        on_session(state, app, Job::ReadOnly, Session::obd_faults)
+        logged_session(
+            state,
+            app,
+            Job::ReadOnly,
+            "obd_faults",
+            Session::obd_faults,
+            |report| json!(report.map(scan_log::faults)),
+        )
     })
     .await
 }
@@ -78,7 +133,19 @@ pub async fn obd_faults(app: AppHandle) -> Result<obd::Faults> {
 #[tauri::command]
 pub async fn obd_readiness(app: AppHandle) -> Result<Vec<obd::Readiness>> {
     work(app, |state, app| {
-        on_session(state, app, Job::ReadOnly, Session::readiness)
+        logged_session(
+            state,
+            app,
+            Job::ReadOnly,
+            "readiness",
+            Session::readiness,
+            |rows| {
+                json!(rows.map(|rows| json!({
+                    "units": rows.len(),
+                    "with_lamp": rows.iter().filter(|r| r.lamp.is_some()).count(),
+                })))
+            },
+        )
     })
     .await
 }
@@ -238,13 +305,26 @@ pub async fn read_ecu_faults(app: AppHandle, address: String, bus: Protocol) -> 
     work(app, move |state, app| {
         state.fault_clears.forget(&address, bus);
         let (file, target) = resolve(state, &address, bus)?;
-        let (list, history_key) = on_session(state, app, Job::Definition, |session| {
-            session.aside(|session| {
-                session.open(file.clone())?;
-                let list = session.read_fault_list()?;
-                Ok((list, session.fault_history_key(&address, bus, &file)))
-            })
-        })?;
+        let (list, history_key) = logged_session(
+            state,
+            app,
+            Job::Definition,
+            "ecu_faults",
+            |session| {
+                session.aside(|session| {
+                    session.open(file.clone())?;
+                    let list = session.read_fault_list()?;
+                    Ok((list, session.fault_history_key(&address, bus, &file)))
+                })
+            },
+            |result| {
+                json!({
+                    "address": address, "bus": bus,
+                    "codes": result.map(|(list, _)| list.faults.len()),
+                    "complete": result.map(|(list, _)| list.complete),
+                })
+            },
+        )?;
         Ok(state.fault_clears.preview(list, target, history_key))
     })
     .await
@@ -316,12 +396,14 @@ pub fn list_systems(app: AppHandle) -> Systems {
 pub async fn system_ecus(app: AppHandle, system: System) -> Result<Vec<Taking>> {
     work(app, move |state, _| {
         let db = state.db.as_ref().ok_or(NO_DATABASE)?;
-        let generation = state.session.as_ref().ok_or("Not connected")?.generation();
-        Ok(systems::participants(&system, &db.ecus, state.found())
+        let session = state.session.as_ref().ok_or("Not connected")?;
+        let generation = session.generation();
+        Ok(systems::session_participants(&system, &db.ecus, session)
             .into_iter()
             .map(|participant| Taking {
                 generation,
                 address: participant.found.address.clone(),
+                coverage_address: participant.representative.address.clone(),
                 bus: participant.found.bus,
                 name: if system.inspection {
                     Addressing::builtin()
@@ -351,11 +433,12 @@ pub async fn read_system_ecu(
     previous: Option<Reading>,
 ) -> Result<Reading> {
     work(app, move |state, app| {
-        if session(state)?.generation() != generation {
+        let session = state.session.as_ref().ok_or("Not connected")?;
+        if session.generation() != generation {
             return Err("Connection changed. Scan again.".into());
         }
         let db = state.db.as_ref().ok_or(NO_DATABASE)?;
-        let participant = systems::participants(&system, &db.ecus, state.found())
+        let participant = systems::session_participants(&system, &db.ecus, session)
             .into_iter()
             .find(|p| p.found.address == address && p.found.bus == bus)
             .ok_or("Scan again: that ECU is gone")?;

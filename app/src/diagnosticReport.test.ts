@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { collect, documentHtml, generalReport, identifyForReport, reportUnits, reportVersion, reportVin, reportVins } from "./diagnosticReport.ts";
 import { FaultScans } from "./faults.ts";
+import { identify, dashboardProfile } from "./vehicleProfiles.ts";
+import { historyKey } from "./scanHistory.ts";
 
 test("the report version keeps the Git tag and its build number, including a tagged release", () => {
   assert.equal(reportVersion("v1.0.0-58-gabc1234"), "v1.0.0-58");
@@ -123,6 +125,59 @@ test("a stalled identification read does not prevent a report", async () => {
   assert.equal(await identifyForReport(() => new Promise(() => {}), 1), undefined);
   const info = { obd: [], uds: [], gateway_vin: "ZZZTEST0000000001" };
   assert.equal(await identifyForReport(async () => info), info);
+});
+
+test("a slow optional read keeps the latest VIN snapshot for this report only", async () => {
+  const first = { obd: [], uds: [], gateway_vin: "ZZZTEST0000000001" };
+  const conflict = { ...first, obd: [{ ecu: "701", vin: "ZZZTEST0000000002" }] };
+  const fallback = await identifyForReport(progress => {
+    progress(first);
+    progress(conflict);
+    return new Promise(() => {});
+  }, 5);
+  assert.equal(reportVin(fallback).conflicts.length, 2);
+  assert.equal(await identifyForReport(async progress => {
+    progress(first);
+    return conflict;
+  }), conflict);
+  assert.equal(await identifyForReport(progress => {
+    progress(first);
+    progress(null);
+    return new Promise(() => {});
+  }, 5), undefined);
+});
+
+test("a conflict or reconnect after the preview deadline cannot link partial results to a car", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const first = { obd: [], uds: [], gateway_vin: "ZZZTEST0000000001" };
+  const conflict = { ...first, obd: [{ ecu: "701", vin: "ZZZTEST0000000002" }] };
+  const saved = { getItem: () => JSON.stringify({ make: "Dacia", model: "Duster" }) };
+  const previous = identify(reportVin(first), false, saved);
+  assert.equal(historyKey(previous), "vehicle:" + first.gateway_vin);
+  for (const late of [conflict, null]) {
+    const { scans, cards, preview } = reportFixture();
+    let update;
+    const worker = Promise.withResolvers();
+    const pending = identifyForReport(progress => {
+      update = progress;
+      progress(first);
+      return worker.promise;
+    });
+    t.mock.timers.tick(4000);
+    const snapshot = await pending;
+    const vin = reportVin(snapshot);
+    assert.equal(vin.provisional, first.gateway_vin);
+    assert.equal(vin.value, null);
+    assert.equal(historyKey(identify(vin, false, saved, previous)), undefined);
+    assert.equal((await dashboardProfile(previous, 1, 2, false, saved, async () => vin)).key, undefined);
+    scans.completedScan({ obd: {}, ecus: cards.map(card => ({ card })) }, snapshot);
+    update(late);
+    worker.resolve(late ?? first);
+    const cached = await preview();
+    assert.equal(cached.identification.provisional, true);
+    assert.equal(reportVin(cached.identification).value, null);
+    assert.equal(first.provisional, undefined);
+  }
 });
 
 test("groups identification by control unit and supplies names without addresses", () => {

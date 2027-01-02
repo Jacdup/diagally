@@ -6,7 +6,7 @@
 //! Some engines answer service 01 for PID 00 alone and serve the rest through
 //! UDS (ISO 14229), as SAE J1979-2 and ISO 27145 map it: those are read that way.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::iter;
 use std::time::Instant;
 
@@ -103,6 +103,8 @@ fn is_dashboard_pid(id: u8) -> bool {
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Capabilities {
     pids: [Vec<u8>; 2],
+    /// Overlapping PIDs for which only the UDS read succeeded.
+    prefer_uds: BTreeSet<u8>,
     single_only: [bool; 2],
     lengths: [BTreeMap<u8, usize>; 2],
     services: BTreeMap<u8, Availability>,
@@ -463,6 +465,7 @@ pub(crate) fn vehicle_information<A: Adapter>(
     adapter: &mut A,
     link: &Link,
     deadline: Instant,
+    progress: &mut impl FnMut(&VehicleInformation),
 ) -> Result<(VehicleInformation, Vec<Ecu>), elm::Error> {
     let mut information = VehicleInformation::default();
     let mut responders = Vec::new();
@@ -495,26 +498,41 @@ pub(crate) fn vehicle_information<A: Adapter>(
         } else {
             None
         };
-        vins.push((ecu, conventional, obd_vin, uds_vin));
+        let obd = identification::ObdInformation {
+            ecu: ecu.request_id,
+            vin: obd_vin,
+            ..Default::default()
+        };
+        let uds = identification::UdsInformation {
+            ecu: ecu.request_id.into(),
+            bus: crate::db::Protocol::Can,
+            vin: uds_vin,
+            ..Default::default()
+        };
+        if obd.vin.is_some() {
+            information.update_obd(&obd);
+            progress(&information);
+        } else if uds.vin.is_some() {
+            information.update_uds(&uds);
+            progress(&information);
+        }
+        vins.push((ecu, conventional, obd, uds));
     }
-    for (ecu, conventional, obd_vin, uds_vin) in vins {
-        if Instant::now() < deadline {
-            reach(adapter, link.rate, ecu)?;
+    for (ecu, conventional, obd, uds) in vins {
+        if Instant::now() >= deadline {
+            break;
         }
-        if conventional
-            && let Some(row) = identification::obd(adapter, ecu.request_id, obd_vin, deadline)?
-        {
-            information.obd.push(row);
+        reach(adapter, link.rate, ecu)?;
+        if conventional {
+            identification::obd(adapter, obd, deadline, |row| {
+                information.update_obd(row);
+                progress(&information);
+            })?;
         }
-        if let Some(row) = identification::uds(
-            adapter,
-            ecu.request_id.into(),
-            crate::db::Protocol::Can,
-            uds_vin,
-            deadline,
-        )? {
-            information.uds.push(row);
-        }
+        identification::uds(adapter, uds, deadline, |row| {
+            information.update_uds(row);
+            progress(&information);
+        })?;
     }
     Ok((information, responders))
 }
@@ -836,9 +854,16 @@ fn records<A: Adapter + ?Sized>(
             .profiles
             .get_mut(ecu.request_id)
             .expect("discovered source");
-        for uds in [false, true] {
+        // Some ECUs advertise service 01 but answer only the bitmap. Batch all
+        // UDS reads together, then retry 01 only for previously learned PIDs
+        // that UDS missed this time. Never carry readings between samples.
+        let (deferred, first): (Vec<_>, Vec<_>) = wanted
+            .iter()
+            .copied()
+            .partition(|id| profile.prefer_uds.contains(id));
+        for (uds, candidates) in [(false, &first), (true, &wanted), (false, &deferred)] {
             let i = usize::from(uds);
-            let mut route: Vec<_> = wanted
+            let mut route: Vec<_> = candidates
                 .iter()
                 .copied()
                 .filter(|id| profile.pids[i].contains(id) && !values.contains_key(id))
@@ -878,6 +903,15 @@ fn records<A: Adapter + ?Sized>(
                         }
                         Err(e) if e.requires_reconnect() => return Err(e),
                         Err(_) => {}
+                    }
+                }
+            }
+            for id in route {
+                if values.contains_key(&id) {
+                    if uds && profile.pids[0].contains(&id) {
+                        profile.prefer_uds.insert(id);
+                    } else if !uds {
+                        profile.prefer_uds.remove(&id);
                     }
                 }
             }
@@ -1823,18 +1857,46 @@ mod tests {
                 ("0100", "410080000000"),
                 // This ECU answers VIN directly without a Mode 09 bitmap.
                 ("0902", "4902015A5A5A5445535430303030303030303031"),
+                ("0900", "490014400000"),
+                ("090A", "490A01414243442D546573742020202020202020202020"),
+                ("0904", "4904014142434445464748494A4B4C4D4E4F50"),
+                ("0906", "49060101020304"),
                 // A response echoing a different DID must not populate the software version.
                 ("22F189", "62F188313233"),
             ],
         );
         let link = connect(&mut car, None).unwrap();
         car.log.clear();
+        let mut updates = Vec::new();
         let (information, _) = vehicle_information(
             &mut car,
             &link,
             Instant::now() + identification::READ_BUDGET,
+            &mut |info| updates.push(info.clone()),
         )
         .unwrap();
+        assert_eq!(updates[0].uds[0].vin.as_deref(), Some("ZZZTEST0000000002"));
+        assert!(updates[0].obd.is_empty());
+        assert_eq!(updates[1].obd[0].vin.as_deref(), Some("ZZZTEST0000000001"));
+        assert_eq!(updates[1].uds[0].vin, updates[0].uds[0].vin);
+        let before_verification = updates
+            .iter()
+            .find(|update| {
+                update.obd.first().is_some_and(|row| {
+                    !row.calibration_ids.is_empty()
+                        && row.calibration_verification_numbers.is_empty()
+                })
+            })
+            .unwrap();
+        assert_eq!(
+            before_verification.obd[0].ecu_name.as_deref(),
+            Some("ABCD - Test")
+        );
+        assert_eq!(before_verification.uds[0].vin, updates[0].uds[0].vin);
+        assert_eq!(
+            information.obd[0].calibration_verification_numbers,
+            ["01020304"]
+        );
         assert_eq!(
             &car.log[..5],
             [
@@ -1860,7 +1922,9 @@ mod tests {
         assert!(!car.log.iter().any(|request| request == "22F1A0"));
 
         car.log.clear();
-        let (expired, _) = vehicle_information(&mut car, &link, Instant::now()).unwrap();
+        let (expired, _) =
+            vehicle_information(&mut car, &link, Instant::now(), &mut |_| panic!("expired"))
+                .unwrap();
         assert!(car.log.is_empty());
         assert!(expired.obd.is_empty() && expired.uds.is_empty());
     }
@@ -2950,6 +3014,66 @@ mod tests {
             assert_eq!(car.log.iter().filter(|q| *q == "010C0D").count(), 1);
         }
     }
+    #[test]
+    fn learns_a_working_route_per_pid_and_falls_back_again_when_it_stops_answering() {
+        let mut car = Car::on(
+            ENGINE,
+            &[
+                ("0100", "410000180000"),
+                ("22F400", "62F40000180000"),
+                ("010C", "410C0FA0"),
+                ("22F40D", "62F40D20"),
+            ],
+        );
+        let mut link = connect(&mut car, None).unwrap();
+        let first = read(&mut car, &mut link, &[12, 13]).unwrap();
+        assert_eq!((first[&12], first[&13]), (1000.0, 32.0));
+        assert!(car.log.iter().any(|q| q == "010D"));
+
+        car.log.clear();
+        car.ecus
+            .get_mut("7E0")
+            .unwrap()
+            .insert("22F40D", "62F40D21");
+        let next = read(&mut car, &mut link, &[12, 13]).unwrap();
+        assert_eq!(next[&13], 33.0);
+        assert_eq!(&car.log[1..], ["010C", "22F40D"]);
+
+        car.log.clear();
+        let replies = car.ecus.get_mut("7E0").unwrap();
+        replies.remove("22F40D");
+        replies.insert("010D", "410D22");
+        for _ in 0..2 {
+            assert_eq!(read(&mut car, &mut link, &[13]).unwrap()[&13], 34.0);
+        }
+        assert_eq!(car.log.iter().filter(|q| *q == "22F40D").count(), 1);
+    }
+
+    #[test]
+    fn batches_learned_uds_reads_and_starts_fresh_on_a_new_link() {
+        let mut car = Car::on(
+            ENGINE,
+            &[
+                ("0100", "410000180000"),
+                ("22F400", "62F40000180000"),
+                ("22F40CF40D", "62F40C0FA0F40D20"),
+            ],
+        );
+        let mut link = connect(&mut car, None).unwrap();
+        for _ in 0..2 {
+            car.log.clear();
+            assert_eq!(read(&mut car, &mut link, &[12, 13]).unwrap().len(), 2);
+        }
+        assert_eq!(&car.log[1..], ["22F40CF40D"]);
+
+        car.ecus
+            .get_mut("7E0")
+            .unwrap()
+            .insert("010C0D", "410C0FA00D23");
+        let mut fresh = connect(&mut car, None).unwrap();
+        assert_eq!(read(&mut car, &mut fresh, &[12, 13]).unwrap()[&13], 35.0);
+    }
+
     #[test]
     fn chooses_actual_services_per_ecu_and_keeps_raw_uds_identity() {
         let mut car = Car::on(

@@ -1,6 +1,6 @@
 import { operations } from "./operations";
 // The commands of src-tauri/src/main.rs, and the shapes they return.
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 export type Profile = {
@@ -33,6 +33,8 @@ export type Definition = {
   ident: Ident | null;
 };
 export type Card = {
+  /** Alternate logical address of a physical unit already counted. */
+  alias: boolean;
   address: string;
   /** Some addresses answer on both CAN and K-line. "DoIP": on the car's Ethernet. */
   bus: "CAN" | "KWP2000" | "ISO8" | "DoIP";
@@ -116,6 +118,7 @@ export type Systems = {
 /** One of the car's ECUs taking part in a system. */
 export type Taking = { generation: number;
   address: string;
+  coverage_address: string;
   bus: Card["bus"];
   name: string;
   /** Its role's name; without one, it is read only for its VIN and faults. */
@@ -295,6 +298,8 @@ export type Readiness = {
 };
 
 export type VehicleInformation = {
+  /** The preview deadline expired before the worker finished checking the vehicle. */
+  provisional?: true;
   gateway_vin: string | null;
   obd: {
     ecu: string;
@@ -322,6 +327,7 @@ const today = () => new Date().toLocaleDateString("sv");
 type InventoryChange =
   | { kind: "DatabaseOpened" | "ProjectChanged" | "CarLoaded" }
   | { kind: "VehicleChanged" }
+  | { kind: "CommunicationLost" }
   | { kind: "Reconnected"; identity: string }
   | { kind: "Disconnected" };
 
@@ -446,7 +452,8 @@ export const api = {
   /** Local date and car, separated by a pipe. */
   history: () => invoke<Record<string, Day>>("history"),
   saveDiagnostics: (html: string) => invoke<boolean>("save_diagnostics", { html }),
-  vehicleInformation: () => invoke<VehicleInformation>("vehicle_information"),
+  vehicleInformation: (update?: (info: VehicleInformation | null) => void) =>
+    invoke<VehicleInformation>("vehicle_information", { progress: update && new Channel<VehicleInformation | null>(update) }),
   inspectionCounters: () => invoke<InspectionCounters>("inspection_counters"),
   obdReadiness: () => invoke<Readiness[]>("obd_readiness"),
   obdFaults: () => invoke<ObdFaults>("obd_faults"),

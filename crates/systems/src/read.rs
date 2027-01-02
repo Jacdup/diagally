@@ -43,6 +43,8 @@ pub struct Reading {
 /// One of the car's ECUs taking part in a system.
 #[derive(Debug, Clone, Copy)]
 pub struct Participant<'a> {
+    /// The address used to join this route to the general report inventory.
+    pub representative: &'a Found,
     pub found: &'a Found,
     /// Its definition's href.
     pub href: &'a str,
@@ -80,61 +82,109 @@ pub fn participants<'a>(
     index: &BTreeMap<String, EcuEntry>,
     found: &'a [Found],
 ) -> Vec<Participant<'a>> {
-    let defined: Vec<(&Found, &str, String)> = found
-        .iter()
-        .filter_map(|ecu| {
-            let href = ecu.definition.as_ref()?.0.as_str();
-            let entry = index.get(href)?;
-            Some((ecu, href, format!("{} {}", entry.group, entry.name)))
+    grouped_participants(system, index, found, (0..found.len()).map(|i| vec![i]))
+}
+
+/// Resolve roles on all logical addresses, but read each physical route once.
+pub fn session_participants<'a, A: Adapter>(
+    system: &'a System,
+    index: &BTreeMap<String, EcuEntry>,
+    session: &'a Session<A>,
+) -> Vec<Participant<'a>> {
+    grouped_participants(
+        system,
+        index,
+        session.discovered(),
+        session.coverage_groups(),
+    )
+}
+
+fn grouped_participants<'a>(
+    system: &'a System,
+    index: &BTreeMap<String, EcuEntry>,
+    found: &'a [Found],
+    groups: impl IntoIterator<Item = Vec<usize>>,
+) -> Vec<Participant<'a>> {
+    let defined: Vec<_> = groups
+        .into_iter()
+        .flat_map(|group| {
+            let representative = group[0];
+            group.into_iter().filter_map(move |i| {
+                let ecu = &found[i];
+                let href = ecu.definition.as_ref()?.0.as_str();
+                let entry = index.get(href)?;
+                Some((
+                    representative,
+                    ecu,
+                    href,
+                    format!("{} {}", entry.group, entry.name),
+                ))
+            })
         })
         .collect();
-    let named: Vec<(&str, &str)> = defined
+    let named: Vec<_> = defined
         .iter()
-        .map(|(ecu, _, name)| (ecu.address.as_str(), name.as_str()))
+        .map(|(group, ecu, _, name)| (*group, ecu.address.as_str(), name.as_str()))
         .collect();
-    let mut taking: Vec<Participant> = defined
+    let mut taking: Vec<_> = defined
         .iter()
         .zip(roles(system, &named))
-        .map(|(&(found, href, _), role)| Participant {
-            found,
-            href,
-            role,
-            approximate: match found.definition {
-                Some((_, Match::Closest)) => true,
-                Some((_, Match::Tested { answered, reads })) => answered < reads,
-                _ => false,
-            },
+        .map(|(&(group, ecu, href, _), role)| {
+            (
+                group,
+                Participant {
+                    representative: &found[group],
+                    found: ecu,
+                    href,
+                    role,
+                    approximate: match ecu.definition {
+                        Some((_, Match::Closest)) => true,
+                        Some((_, Match::Tested { answered, reads })) => answered < reads,
+                        _ => false,
+                    },
+                },
+            )
         })
         .collect();
-    taking.sort_by_key(|p| {
+    taking.sort_by_key(|(_, p)| {
         p.role
             .and_then(|role| system.ecus.iter().position(|r| r == role))
             .unwrap_or(usize::MAX)
     });
+    // Role matches sort ahead of the general representative. With no role
+    // the stable ordering keeps the best usable definition for this route.
+    let mut seen = BTreeSet::new();
     taking
+        .into_iter()
+        .filter_map(|(group, p)| seen.insert(group).then_some(p))
+        .collect()
 }
 
 /// The role each of the car's ECUs takes, one ECU per role: the ECU at one of
 /// the role's addresses, else the first whose definition's group and name
 /// (`ecus` gives each ECU's address and them) contain one of the role's names.
-fn roles<'a>(system: &'a System, ecus: &[(&str, &str)]) -> Vec<Option<&'a Role>> {
+fn roles<'a>(system: &'a System, ecus: &[(usize, &str, &str)]) -> Vec<Option<&'a Role>> {
     let mut taken = vec![None; ecus.len()];
+    let mut assigned = BTreeSet::new();
     for role in &system.ecus {
         let at = ecus
             .iter()
-            .position(|(address, _)| {
-                role.addresses
-                    .iter()
-                    .any(|a| a.eq_ignore_ascii_case(address))
+            .position(|(group, address, _)| {
+                !assigned.contains(group)
+                    && role
+                        .addresses
+                        .iter()
+                        .any(|a| a.eq_ignore_ascii_case(address))
             })
             .or_else(|| {
                 (0..ecus.len()).find(|&at| {
-                    let named = ecus[at].1.to_lowercase();
-                    taken[at].is_none()
+                    let named = ecus[at].2.to_lowercase();
+                    !assigned.contains(&ecus[at].0)
                         && role.names.iter().any(|n| named.contains(&n.to_lowercase()))
                 })
             });
         if let Some(at) = at {
+            assigned.insert(ecus[at].0);
             taken[at] = Some(role);
         }
     }
@@ -301,6 +351,9 @@ mod tests {
     }
 
     impl Adapter for Fake {
+        fn physical_can(&self) -> bool {
+            true
+        }
         fn connect_can(
             &mut self,
             _: &str,
@@ -557,6 +610,75 @@ mod tests {
     }
 
     #[test]
+    fn a_system_reads_the_matching_alias_once_and_keeps_the_report_address() {
+        let mut system = System::parse(SYSTEM).unwrap();
+        let (mut session, log) = car();
+        let mut index = BTreeMap::new();
+        for (address, name, matched) in [
+            ("26", "Body", Match::Exact),
+            ("29", "Climate", Match::Chosen),
+        ] {
+            index.insert(
+                name.to_owned(),
+                EcuEntry {
+                    name: name.into(),
+                    group: String::new(),
+                    protocol: Protocol::Can,
+                    address: address.into(),
+                    projects: vec![],
+                    autoidents: vec![],
+                },
+            );
+            session.discovered_mut().push(Found {
+                address: address.into(),
+                bus: Protocol::Can,
+                ident: Default::default(),
+                can_route: Some(diag::session::CanRoute {
+                    tx: "745".into(),
+                    rx: "765".into(),
+                }),
+                definition: Some((name.into(), matched)),
+            });
+        }
+        assert_eq!(session.coverage().next().unwrap().address, "26");
+        let list = session_participants(&system, &index, &session);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].representative.address, "26");
+        assert_eq!(list[0].found.address, "29");
+        let address = list[0].found.address.clone();
+        let selected = session_participants(&system, &index, &session)
+            .into_iter()
+            .find(|p| p.found.address == address)
+            .unwrap();
+        assert_eq!(selected.href, "Climate");
+        let role = selected.role.cloned().unwrap();
+        let file = EcuFile::from_json(ECU.as_bytes()).unwrap();
+        let part = Part {
+            ecu: role.name.clone(),
+            role: Some(&role),
+            approximate: selected.approximate,
+        };
+        let reading = read(&mut session, file, &system, part, None).unwrap();
+        assert_eq!(
+            crate::evaluate(&system, &[reading]).checks[0].state,
+            crate::State::Ok
+        );
+        assert_eq!(log.borrow().iter().filter(|q| *q == "2101").count(), 1);
+
+        system.ecus[0].addresses.clear();
+        system.ecus[0].names.push("clim".into());
+        assert_eq!(
+            session_participants(&system, &index, &session)[0].href,
+            "Climate"
+        );
+        system.ecus[0].names.clear();
+        assert_eq!(
+            session_participants(&system, &index, &session)[0].href,
+            "Body"
+        );
+    }
+
+    #[test]
     fn assigns_roles_by_address_then_name() {
         let system = System::parse(
             r#"{"name": "T", "checks": [], "ecus": [
@@ -566,10 +688,10 @@ mod tests {
         )
         .unwrap();
         let ecus = [
-            ("04", "EPS"),
-            ("7a", "Injection X84"),
-            ("13", "Injection backup"),
-            ("51", "UCH Body"),
+            (0, "04", "EPS"),
+            (1, "7a", "Injection X84"),
+            (2, "13", "Injection backup"),
+            (3, "51", "UCH Body"),
         ];
         let roles: Vec<_> = roles(&system, &ecus)
             .into_iter()

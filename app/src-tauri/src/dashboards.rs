@@ -5,9 +5,10 @@ use std::collections::BTreeMap;
 
 use diag::obd;
 use serde::Serialize;
+use serde_json::json;
 use tauri::AppHandle;
 
-use crate::{Job, Result, SIMULATOR, history, on_session, session, work};
+use crate::{Job, Result, SIMULATOR, history, logged_session, on_session, session, work};
 
 fn supply_voltage(reply: &str) -> Option<f64> {
     let value: f64 = reply.trim().strip_suffix('V')?.trim().parse().ok()?;
@@ -81,15 +82,22 @@ pub async fn obd_pids(
     selection: Option<ManufacturerSelection>,
 ) -> Result<Supported> {
     work(app, move |state, app| {
-        let pids = on_session(state, app, Job::ReadOnly, |s| {
-            let supported = match &selection {
-                Some(choice) => {
-                    s.select_dashboard_manufacturer(choice.generation, choice.manufacturer)
-                }
-                None => s.obd_pids(),
-            }?;
-            s.obd_signals(&supported)
-        })?
+        let pids = logged_session(
+            state,
+            app,
+            Job::ReadOnly,
+            "dashboard_support",
+            |s| {
+                let supported = match &selection {
+                    Some(choice) => {
+                        s.select_dashboard_manufacturer(choice.generation, choice.manufacturer)
+                    }
+                    None => s.obd_pids(),
+                }?;
+                s.obd_signals(&supported)
+            },
+            |pids| json!({"signals": pids.map(Vec::len)}),
+        )?
         .into_iter()
         .map(|pid| ObdPid {
             id: pid.id,
@@ -122,7 +130,19 @@ pub async fn obd_read(
             wanted.extend(&trip.pids);
             wanted.extend(obd::TRIP_COUNTERS);
         }
-        let (values, _) = on_session(state, app, Job::ReadOnly, |s| s.obd_read(&wanted))?;
+        let (values, _) = logged_session(
+            state,
+            app,
+            Job::ReadOnly,
+            "sample",
+            |s| s.obd_read(&wanted),
+            |reading| {
+                json!({
+                    "requested": wanted,
+                    "returned": reading.map(|(values, _)| values.keys().collect::<Vec<_>>()),
+                })
+            },
+        )?;
         let generation = session(state)?.generation();
         let demo = state.adapter == SIMULATOR;
         let missing = pids

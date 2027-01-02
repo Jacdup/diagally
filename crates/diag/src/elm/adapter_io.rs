@@ -121,7 +121,11 @@ impl<T: Transport> Elm<T> {
         self.last_command = Instant::now();
         let roundtrip = started.elapsed();
         let reply = String::from_utf8_lossy(&reply).into_owned();
+        let before = self.activity.no_data;
         self.activity.record(command, &reply);
+        if self.activity.no_data > before {
+            self.activity.no_data_time += roundtrip;
+        }
         if let Some(file) = &mut self.macro_log {
             use std::io::Write;
             let _ = writeln!(file, "> {command}\n< {reply}");

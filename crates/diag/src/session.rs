@@ -47,6 +47,11 @@ pub(crate) const TRANSFERS: [u8; 4] = [0x34, 0x35, 0x36, 0x37];
 /// What a session needs from an adapter: `Elm` provides it; tests and a
 /// simulator can stand in.
 pub trait Adapter {
+    /// The transmit/receive pair alone selects a CAN target. Gateways and
+    /// simulations can use a logical address instead.
+    fn physical_can(&self) -> bool {
+        false
+    }
     /// Some(true) on the secondary CAN line, Some(false) on primary.
     /// None on adapters that cannot switch.
     fn can_line(&self) -> Option<bool> {
@@ -102,6 +107,10 @@ pub trait Adapter {
         None
     }
     fn start_session(&mut self, request: &[u8]) -> Result<Vec<u8>, elm::Error>;
+    /// Only for the initial scan handshake on a previously silent CAN route.
+    fn quick_scan_session(&mut self, request: &[u8]) -> Result<Vec<u8>, elm::Error> {
+        self.start_session(request)
+    }
     fn request(&mut self, payload: &[u8]) -> Result<Vec<u8>, elm::Error>;
     /// Sends a line to the adapter itself, such as an AT command, and returns
     /// its reply. Command macros do this; adapters without commands refuse.
@@ -134,6 +143,9 @@ pub trait Adapter {
 }
 
 impl<T: Transport> Adapter for Elm<T> {
+    fn physical_can(&self) -> bool {
+        true
+    }
     fn can_line(&self) -> Option<bool> {
         self.switchable_line()
     }
@@ -177,6 +189,10 @@ impl<T: Transport> Adapter for Elm<T> {
         result
     }
 
+    fn quick_scan_session(&mut self, request: &[u8]) -> Result<Vec<u8>, elm::Error> {
+        Elm::quick_scan_session(self, request)
+    }
+
     fn request(&mut self, payload: &[u8]) -> Result<Vec<u8>, elm::Error> {
         let result = Elm::request(self, payload);
         self.ensure_sync()?;
@@ -214,6 +230,9 @@ impl<T: Transport> Adapter for Elm<T> {
 
 /// So an app can pick the adapter at run time.
 impl<A: Adapter + ?Sized> Adapter for Box<A> {
+    fn physical_can(&self) -> bool {
+        (**self).physical_can()
+    }
     fn can_line(&self) -> Option<bool> {
         (**self).can_line()
     }
@@ -269,6 +288,10 @@ impl<A: Adapter + ?Sized> Adapter for Box<A> {
         (**self).start_session(request)
     }
 
+    fn quick_scan_session(&mut self, request: &[u8]) -> Result<Vec<u8>, elm::Error> {
+        (**self).quick_scan_session(request)
+    }
+
     fn request(&mut self, payload: &[u8]) -> Result<Vec<u8>, elm::Error> {
         (**self).request(payload)
     }
@@ -309,6 +332,7 @@ pub enum Error {
     Undecodable,
     Unsupported(String),
     NoEcuOpen,
+    CommunicationLost,
     /// Stopped on request.
     Cancelled,
 }
@@ -324,6 +348,7 @@ impl fmt::Display for Error {
             Self::Undecodable => f.write_str("the fault list couldn't be read"),
             Self::Unsupported(what) => write!(f, "{what} is not supported"),
             Self::NoEcuOpen => f.write_str("no ECU open"),
+            Self::CommunicationLost => f.write_str("vehicle stopped responding"),
             Self::Cancelled => f.write_str("cancelled"),
         }
     }
@@ -363,6 +388,32 @@ pub struct Found {
 pub struct CanRoute {
     pub tx: String,
     pub rx: String,
+}
+
+impl CanRoute {
+    fn key(&self) -> (String, String) {
+        (self.tx.to_ascii_uppercase(), self.rx.to_ascii_uppercase())
+    }
+}
+
+#[derive(Default)]
+struct CanScan {
+    previous_silence: BTreeSet<(String, String)>,
+    replies: BTreeMap<(String, String), AutoIdent>,
+    silent: BTreeSet<(String, String)>,
+}
+
+#[derive(PartialEq)]
+enum ScanStart {
+    Open,
+    Silent,
+    Other,
+}
+
+#[derive(Default)]
+struct Identification {
+    ident: Option<AutoIdent>,
+    silent: bool,
 }
 
 impl Found {
@@ -509,6 +560,8 @@ struct OpenEcu {
     session: Vec<u8>,
     state: SessionState,
     tester_present: Vec<u8>,
+    keep_alive_answered: bool,
+    keep_alive_failures: u8,
     /// The adapter is set up for this ECU: not once it was lent out
     /// (`run_on_adapter`), until the next request connects again.
     connected: bool,
@@ -684,17 +737,23 @@ impl<A: Adapter> Session<A> {
         self.connection.live_scan = false;
         let targets = scan_targets(db, project);
         let mut found = Vec::new();
+        let mut routes = CanScan {
+            previous_silence: std::mem::take(&mut self.connection.silent_routes),
+            ..Default::default()
+        };
         for (done, (bus, address)) in targets.iter().enumerate() {
             if cancel.load(Ordering::Relaxed) {
                 break;
             }
             let identified = match bus {
                 Protocol::Can => self
-                    .identify_on_can(db, address, project)?
+                    .identify_on_can(db, address, project, &mut routes)?
                     .map(|(ident, route)| (ident, Some(route))),
                 Protocol::Doip => {
                     let connected = self.adapter.connect_doip(address);
-                    self.identify(connected)?.map(|ident| (ident, None))
+                    self.identify(connected, false)?
+                        .ident
+                        .map(|ident| (ident, None))
                 }
                 _ => self
                     .identify_on_kline(address, *bus)?
@@ -714,6 +773,7 @@ impl<A: Adapter> Session<A> {
         }
         self.adapter.close_protocol();
         stop_if(cancel)?;
+        self.connection.silent_routes = routes.silent;
         self.connection.scanned = found.clone();
         self.connection.live_scan = true;
         Ok(found)
@@ -892,50 +952,83 @@ impl<A: Adapter> Session<A> {
         db: &Database<R>,
         address: &str,
         project: Option<&str>,
+        scan: &mut CanScan,
     ) -> Result<Option<(AutoIdent, CanRoute)>, Error> {
         let Some((tx, rx)) = db.scan_ids(project, address) else {
             return Ok(None);
         };
+        let route = CanRoute {
+            tx: tx.into(),
+            rx: rx.into(),
+        };
+        let key = route.key();
+        let physical = self.adapter.physical_can();
+        if physical {
+            if let Some(ident) = scan.replies.get(&key) {
+                return Ok(Some((ident.clone(), route)));
+            }
+            if scan.silent.contains(&key) {
+                return Ok(None);
+            }
+        }
+        // First establish that the bus is awake in this scan. Never learn
+        // silence from short timing, adapter errors or negative responses.
+        let quick = physical && !scan.replies.is_empty() && scan.previous_silence.remove(&key);
         let connected = self.adapter.connect_can(address, tx, rx, None);
         if connected.is_ok() {
             self.adapter.mark_target("SCAN", address);
         }
-        Ok(self.identify(connected)?.map(|ident| {
-            (
-                ident,
-                CanRoute {
-                    tx: tx.into(),
-                    rx: rx.into(),
-                },
-            )
-        }))
+        let result = self.identify(connected, quick)?;
+        if physical {
+            if let Some(ident) = &result.ident {
+                scan.replies.insert(key, ident.clone());
+            } else if result.silent && !quick {
+                scan.silent.insert(key);
+            }
+        }
+        Ok(result.ident.map(|ident| (ident, route)))
     }
 
     /// Once `connected` to a CAN or Ethernet ECU: UDS identification, else the
     /// KWP2000 identification record (ddt4all `identify_new`, `identify_old`,
     /// `_identify_doip_ecu`).
-    fn identify(&mut self, connected: Result<(), elm::Error>) -> Result<Option<AutoIdent>, Error> {
+    fn identify(
+        &mut self,
+        connected: Result<(), elm::Error>,
+        quick: bool,
+    ) -> Result<Identification, Error> {
         match connected {
             Err(e) if e.requires_reconnect() => {
                 return Err(Error::Adapter(e));
             }
-            Err(_) => return Ok(None),
+            Err(_) => return Ok(Identification::default()),
             Ok(()) => {}
         }
-        if self.opens_session(&[0x10, 0x03])? {
+        let extended = self.scan_start(&[0x10, 0x03], quick)?;
+        if extended == ScanStart::Open {
             let ident = self.read_uds_ident()?;
             // Back to the default session, so the ECU doesn't disturb later requests.
             self.probe(&[0x10, 0x01])?;
             if ident.is_some() {
-                return Ok(ident);
+                return Ok(Identification {
+                    ident,
+                    silent: false,
+                });
             }
         }
-        if !self.opens_session(&AFTER_SALES)? {
-            return Ok(None);
+        let legacy = self.scan_start(&AFTER_SALES, quick && extended == ScanStart::Silent)?;
+        if legacy != ScanStart::Open {
+            return Ok(Identification {
+                ident: None,
+                silent: extended == ScanStart::Silent && legacy == ScanStart::Silent,
+            });
         }
         let ident = self.probe(&[0x21, 0x80])?.as_deref().and_then(kwp_ident);
         self.probe(&[0x10, 0x81])?;
-        Ok(ident)
+        Ok(Identification {
+            ident,
+            silent: false,
+        })
     }
 
     /// Reject a missing diagnostic version before querying the other DIDs.
@@ -997,10 +1090,22 @@ impl<A: Adapter> Session<A> {
     }
 
     fn opens_session(&mut self, request: &[u8]) -> Result<bool, Error> {
-        match self.adapter.start_session(request) {
-            Ok(reply) => Ok(reply.first() == Some(&0x50) && elm::answers(request, &reply)),
+        Ok(self.scan_start(request, false)? == ScanStart::Open)
+    }
+
+    fn scan_start(&mut self, request: &[u8], quick: bool) -> Result<ScanStart, Error> {
+        let result = if quick {
+            self.adapter.quick_scan_session(request)
+        } else {
+            self.adapter.start_session(request)
+        };
+        match result {
+            Ok(reply) if reply.first() == Some(&0x50) && elm::answers(request, &reply) => {
+                Ok(ScanStart::Open)
+            }
+            Err(elm::Error::Adapter(note)) if note == "NO DATA" => Ok(ScanStart::Silent),
             Err(e) if e.requires_reconnect() => Err(Error::Adapter(e)),
-            Err(_) => Ok(false),
+            _ => Ok(ScanStart::Other),
         }
     }
 
@@ -1071,6 +1176,8 @@ impl<A: Adapter> Session<A> {
             session,
             state: SessionState::Unknown,
             tester_present,
+            keep_alive_answered: false,
+            keep_alive_failures: 0,
             connected: true,
         });
         self.enter_session(None)
@@ -1146,7 +1253,31 @@ impl<A: Adapter> Session<A> {
             return Ok(());
         }
         let request = ecu.tester_present.clone();
-        match self.send(&request) {
+        let result = self.send(&request);
+        // A silent ECU may deliberately suppress tester-present replies. Count
+        // silence only after an actual answer. A bus failure needs no such proof.
+        let ecu = self.open_ecu_mut()?;
+        let lost = match &result {
+            Ok(reply) => {
+                ecu.keep_alive_answered |= !reply.is_empty();
+                false
+            }
+            Err(Error::Adapter(elm::Error::Adapter(note))) => {
+                note.contains("CAN ERROR")
+                    || note.contains("BUS ERROR")
+                    || (note == "NO DATA" && ecu.keep_alive_answered)
+            }
+            Err(Error::Adapter(elm::Error::Frames(crate::proto::isotp::Error::NoReply))) => {
+                ecu.keep_alive_answered
+            }
+            _ => false,
+        };
+        ecu.keep_alive_failures = if lost { ecu.keep_alive_failures + 1 } else { 0 };
+        if ecu.keep_alive_failures >= 3 {
+            self.forget_vehicle();
+            return Err(Error::CommunicationLost);
+        }
+        match result {
             // A definition from another model can name a form this ECU refuses, such
             // as 3E 01 to a UDS ECU: the standard one keeps its session open instead.
             Err(Error::Refused(negative))

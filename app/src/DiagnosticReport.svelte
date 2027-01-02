@@ -64,7 +64,7 @@
       ? await api.systemEcus(system).catch(() => []) : [];
     if (stale) return;
     const participant = (card: Card) => participants.find((unit) =>
-      unit.address === card.address && unit.bus === card.bus);
+      unit.coverage_address === card.address && unit.bus === card.bus);
     const units = cards.map((card, index) => ({
       ...card, name: participant(card)?.name || labels.unnamedUnit(index + 1),
     }));
@@ -161,14 +161,16 @@
       </div>
     </header>
     {@render fields([
-      [s.utilities.vin, vin.conflicts.length ? labels.vinConflict : vin.value ?? labels.vinUnavailable,
+      [s.utilities.vin, vin.conflicts.length ? labels.vinConflict : vin.provisional
+        ? labels.provisionalVin(vin.provisional) : vin.value ?? labels.vinUnavailable,
         vin.conflicts.length ? "alert" : vin.value ? "" : "unavailable"],
       [labels.scanned, scanned],
       [labels.date, stamp],
     ])}
     {#if inspection}
       <InspectionSummary {data} {counters} unitName={units.name}
-        vinCount={reportVins(identification, data.ecus).length} conflict={!!vin.conflicts.length} />
+        vinCount={identification.provisional ? undefined : reportVins(identification, data.ecus).length}
+        conflict={!!vin.conflicts.length} />
     {/if}
     {#if vin.conflicts.length}
       <h2>{labels.reportedVins}</h2>
