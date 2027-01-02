@@ -2542,9 +2542,8 @@ mod tests {
         elm
     }
 
-    #[test]
-    fn sets_the_protocol_before_the_header_on_the_renolink_cable() {
-        let script = oks(&[
+    fn renolink_setup() -> Script {
+        oks(&[
             "AT WS",
             "AT E1",
             "AT S0",
@@ -2567,7 +2566,12 @@ mod tests {
             "AT AT 1",
             "AT CRA 765",
             "STPTO 1020",
-        ]);
+        ])
+    }
+
+    #[test]
+    fn sets_the_protocol_before_the_header_on_the_renolink_cable() {
+        let script = renolink_setup();
         let mut bad = script.clone();
         *bad.last_mut().unwrap() = says("STPTO 1020", &["?"]);
         let mut failed = renolink(bad, Bus::None);
@@ -2584,6 +2588,27 @@ mod tests {
         elm.connect_can("745", "765", Some(CanBitRate::Kbps500))
             .unwrap();
         elm.transport.assert_finished();
+    }
+
+    #[test]
+    fn a_garbled_renolink_filter_blocks_the_session_request() {
+        // A rejected filter or a lost prompt must stop the scan before the
+        // next ECU can be mistaken for a silent target.
+        for reply in ["?\r>", "OK\r"] {
+            let mut setup = renolink_setup();
+            setup.pop(); // Do not proceed to STPTO after a bad filter.
+            let (filter, response) = setup.last_mut().unwrap();
+            assert_eq!(filter, "AT CRA 765\r");
+            *response = reply.into();
+            let mut cable = renolink(setup, Bus::None);
+            let error = cable.connect_can("745", "765", None).unwrap_err();
+            assert!(error.requires_reconnect());
+            assert!(matches!(
+                cable.start_session(&[0x10, 0x03]),
+                Err(Error::NotConnected | Error::Desynchronized)
+            ));
+            cable.transport.assert_finished();
+        }
     }
 
     #[test]
