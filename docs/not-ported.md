@@ -231,7 +231,10 @@ Functional requests with multiple source IDs are still unsupported. The [standar
 values unique to other responders. A source with engine speed is preferred
 for shared PIDs. Faults can come from other addresses. Service 01 and
 UDS F4 identifiers are checked separately. Conventional services 03, 07 and 0A
-are reported individually. The read-only 19 02 0C fallback has no verified SAE
+are reported individually. When both current-data methods advertise a PID,
+a successful UDS fallback becomes the first choice for that PID on that ECU
+for this connection. If UDS stops answering, the same sample tries service 01
+again. No sensor value is carried over. The read-only 19 02 0C fallback has no verified SAE
 format, emissions filter or permanent status. It cannot authorize a clear.
 Only conventional service 04 is enabled for confirmed targets in Write Mode.
 
