@@ -966,12 +966,27 @@ impl<T: Transport> Elm<T> {
     /// A plain ELM waits up to a second per silent address. Allow 128 ms for
     /// discovery, then restore normal timing before any other operation.
     pub(crate) fn probe_can(&mut self, request: &[u8]) -> Result<Vec<u8>, Error> {
+        self.with_probe_timing(true, |elm| elm.request(request))
+    }
+
+    pub(crate) fn quick_scan_session(&mut self, request: &[u8]) -> Result<Vec<u8>, Error> {
+        let eligible = self.known_rate().is_some()
+            && self.can_timeout == command::NORMAL_REPLY_TIMEOUT
+            && matches!(self.bus, Bus::Can { .. });
+        self.with_probe_timing(eligible, |elm| elm.start_session(request))
+    }
+
+    fn with_probe_timing(
+        &mut self,
+        eligible: bool,
+        send: impl FnOnce(&mut Self) -> Result<Vec<u8>, Error>,
+    ) -> Result<Vec<u8>, Error> {
         self.ensure_sync()?;
-        let quick = !self.answered && self.uses_short_probe();
+        let quick = eligible && !self.answered && self.uses_short_probe();
         if quick {
             self.configure(command::PROBE_REPLY_TIMEOUT)?;
         }
-        let reply = self.request(request);
+        let reply = send(self);
         self.ensure_sync()?;
         if quick && self.bus != Bus::None {
             self.configure(&self.can_timeout.clone())?;
@@ -1529,6 +1544,40 @@ mod tests {
                 Err(Error::NotConnected)
             ));
         }
+    }
+
+    #[test]
+    fn short_scan_sessions_restore_normal_timing_even_after_silence() {
+        let mut adapter = elm(
+            vec![
+                ok("AT ST 20"),
+                says("021003", &["NO DATA"]),
+                ok("AT ST FF"),
+                ok("AT ST 20"),
+                says("0210C0", &["0250C0"]),
+                ok("AT ST FF"),
+                says("022180", &["03618001"]),
+            ],
+            at_the_cars_speed(),
+        );
+        adapter.confirm_rate(CanBitRate::Kbps500);
+        assert!(adapter.quick_scan_session(&[0x10, 3]).is_err());
+        assert_eq!(
+            adapter.quick_scan_session(&[0x10, 0xc0]).unwrap(),
+            [0x50, 0xc0]
+        );
+        assert_eq!(adapter.request(&[0x21, 0x80]).unwrap(), [0x61, 0x80, 1]);
+        adapter.transport.assert_finished();
+    }
+
+    #[test]
+    fn session_probes_respect_explicit_timing_and_unconfirmed_bus_speed() {
+        let mut adapter = elm(vec![says("021003", &["NO DATA"]); 2], at_the_cars_speed());
+        assert!(adapter.quick_scan_session(&[0x10, 3]).is_err());
+        adapter.confirm_rate(CanBitRate::Kbps500);
+        adapter.set_can_options(400, false).unwrap();
+        assert!(adapter.quick_scan_session(&[0x10, 3]).is_err());
+        adapter.transport.assert_finished();
     }
 
     #[test]

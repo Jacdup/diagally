@@ -2,12 +2,12 @@
 //! borrow covers discovery and the operation together, including on retries.
 use super::{Adapter, Error, Found, Session, allowed};
 use crate::{
-    db::Protocol,
+    db::{Match, Protocol},
     elm,
     identification::{self, VehicleInformation},
     obd,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -22,6 +22,7 @@ pub(super) struct Connection {
     generation: u64,
     pub(super) scanned: Vec<Found>,
     pub(super) live_scan: bool,
+    pub(super) silent_routes: BTreeSet<(String, String)>,
     pub(super) reads: Vec<super::verification::ReadUnit>,
     link: Option<obd::Link>,
     pub(super) pending: Option<Preview>,
@@ -33,6 +34,7 @@ impl Default for Connection {
             generation: NEXT.fetch_add(1, Ordering::Relaxed),
             scanned: vec![],
             live_scan: false,
+            silent_routes: BTreeSet::new(),
             reads: vec![],
             link: None,
             pending: None,
@@ -47,6 +49,50 @@ impl<A: Adapter> Session<A> {
     }
     pub fn discovered(&self) -> &[Found] {
         &self.connection.scanned
+    }
+
+    /// Indices excluded from automatic coverage only. The editor and saved
+    /// inventory keep every logical address, each with its own definition.
+    pub fn coverage_aliases(&self) -> BTreeSet<usize> {
+        let mut aliases = BTreeSet::new();
+        if !self.adapter.physical_can() {
+            return aliases;
+        }
+        let mut best = BTreeMap::new();
+        for (index, found) in self.discovered().iter().enumerate() {
+            let (Protocol::Can, Some(route)) = (found.bus, &found.can_route) else {
+                continue;
+            };
+            if route.tx.is_empty() || route.rx.is_empty() {
+                continue;
+            }
+            let quality = match found.definition {
+                Some((_, Match::Exact)) => 4,
+                Some((_, Match::Chosen)) => 3,
+                Some((_, Match::Tested { answered, reads })) if answered == reads => 2,
+                Some(_) => 1,
+                None => 0,
+            };
+            let previous = best.entry(route.key()).or_insert((quality, index));
+            if previous.1 == index {
+                continue;
+            }
+            if quality > previous.0 {
+                aliases.insert(previous.1);
+                *previous = (quality, index);
+            } else {
+                aliases.insert(index);
+            }
+        }
+        aliases
+    }
+
+    pub fn coverage(&self) -> impl Iterator<Item = &Found> {
+        let aliases = self.coverage_aliases();
+        self.discovered()
+            .iter()
+            .enumerate()
+            .filter_map(move |(i, ecu)| (!aliases.contains(&i)).then_some(ecu))
     }
 
     /// Saved cars and operator-selected definitions update the same inventory
@@ -146,7 +192,11 @@ impl<A: Adapter> Session<A> {
             self.adapter.connect_doip(address)?;
             information.gateway_vin = identification::uds_vin(&mut self.adapter, deadline)?;
         }
-        for found in &self.connection.scanned {
+        let aliases = self.coverage_aliases();
+        for (index, found) in self.connection.scanned.iter().enumerate() {
+            if aliases.contains(&index) {
+                continue;
+            }
             if Instant::now() >= deadline {
                 break;
             }

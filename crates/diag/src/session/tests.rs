@@ -13,6 +13,7 @@ use crate::elm::log::tests::Captured;
 #[derive(Default)]
 struct Fake {
     bus_error: bool,
+    physical: bool,
     fail_setup: bool,
     stale: Option<Vec<u8>>,
     replies: BTreeMap<(String, String), String>,
@@ -32,6 +33,9 @@ impl Fake {
 }
 
 impl Adapter for Fake {
+    fn physical_can(&self) -> bool {
+        self.physical
+    }
     fn can_line(&self) -> Option<bool> {
         Some(false)
     }
@@ -71,6 +75,11 @@ impl Adapter for Fake {
     }
 
     fn start_session(&mut self, request: &[u8]) -> Result<Vec<u8>, elm::Error> {
+        self.request(request)
+    }
+
+    fn quick_scan_session(&mut self, request: &[u8]) -> Result<Vec<u8>, elm::Error> {
+        self.log.push(format!("short {}", self.target));
         self.request(request)
     }
 
@@ -184,6 +193,107 @@ fn found(address: &str, bus: Protocol, href: &str, ident: [&str; 4]) -> Found {
 }
 
 #[test]
+fn only_shortens_the_next_probe_of_a_fully_silent_can_pair() {
+    let mut db = database();
+    db.ecus
+        .get_mut("ABS.json")
+        .unwrap()
+        .projects
+        .push("X84".into());
+    let mut adapter = vehicle();
+    adapter.physical = true;
+    adapter.replies.retain(|(target, _), _| target != "745");
+    let mut session = Session::new(adapter);
+    let scan = |session: &mut Session<Fake>| {
+        session.adapter.log.clear();
+        session.scan(&db, Some("X84"), |_, _, _| {}).unwrap();
+        session
+            .adapter
+            .log
+            .iter()
+            .filter(|line| line.starts_with("short"))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert!(scan(&mut session).is_empty());
+    let cancel = AtomicBool::new(true);
+    assert!(matches!(
+        session.scan_cancellable(&db, Some("X84"), &cancel, |_, _, _| {}),
+        Err(Error::Cancelled)
+    ));
+    assert!(scan(&mut session).is_empty());
+    // The first target is silent too, but no other CAN unit has answered yet.
+    assert_eq!(scan(&mut session), ["short 745", "short 745"]);
+    assert!(scan(&mut session).is_empty());
+    session
+        .adapter
+        .replies
+        .insert(("745".into(), "1003".into()), "7F1012".into());
+    assert_eq!(scan(&mut session), ["short 745"]);
+    assert!(scan(&mut session).is_empty());
+    session.adapter.replies.clear();
+    assert!(scan(&mut session).is_empty());
+    session.forget_vehicle();
+    session.adapter = vehicle();
+    session.adapter.physical = true;
+    assert!(scan(&mut session).is_empty());
+}
+
+#[test]
+fn one_physical_route_is_identified_once_but_keeps_both_editor_addresses() {
+    let mut db = database();
+    db.projects
+        .entry("X84".into())
+        .or_default()
+        .routes
+        .insert("04".into(), Some(("745".into(), "765".into())));
+    let mut adapter = vehicle();
+    adapter.physical = true;
+    let mut session = Session::new(adapter);
+    let found = session.scan(&db, Some("X84"), |_, _, _| {}).unwrap();
+    assert_eq!(found.len(), 3);
+    assert_eq!(found[0].ident, found[1].ident);
+    assert_eq!(
+        session
+            .adapter
+            .log
+            .iter()
+            .filter(|q| *q == "22F1A0")
+            .count(),
+        1
+    );
+    session.discovered_mut()[0].definition = None;
+    assert_eq!(
+        session
+            .coverage()
+            .map(|u| u.address.as_str())
+            .collect::<Vec<_>>(),
+        ["26", "7A"]
+    );
+    session.adapter.log.clear();
+    session
+        .vehicle_information(std::time::Instant::now() + crate::identification::READ_BUDGET)
+        .unwrap();
+    assert_eq!(
+        session
+            .adapter
+            .log
+            .iter()
+            .filter(|q| *q == "22F190")
+            .count(),
+        1
+    );
+    // A logical gateway may use the diagnostic address even with identical CAN IDs.
+    session.adapter.physical = false;
+    assert_eq!(session.coverage().count(), 3);
+    session.adapter.physical = true;
+    session.discovered_mut()[0].can_route.as_mut().unwrap().rx = "766".into();
+    assert_eq!(session.coverage().count(), 3);
+    session.discovered_mut()[0].can_route = None;
+    assert_eq!(session.coverage().count(), 3);
+}
+
+#[test]
 fn cancelling_discovery_discards_partial_results_and_allows_a_fresh_scan() {
     let mut session = Session::new(vehicle());
     let db = database();
@@ -228,7 +338,7 @@ fn closes_uds_and_tries_legacy_identification_after_a_refusal() {
         ],
     ));
     let (ident, _) = session
-        .identify_on_can(&database(), "26", Some("X84"))
+        .identify_on_can(&database(), "26", Some("X84"), &mut CanScan::default())
         .unwrap()
         .unwrap();
     assert_eq!(ident.supplier_code, "ABCD");
@@ -1412,6 +1522,53 @@ fn leaves_a_refused_session_unknown_without_repeating_it_on_reads() {
 }
 
 #[test]
+fn a_lost_bus_stops_keep_alives_and_retires_the_open_vehicle() {
+    let mut session = opened();
+    let generation = session.generation();
+    session.send_command(&[0x21, 1]).unwrap();
+    assert!(!session.connection.reads.is_empty());
+    session.adapter.bus_error = true;
+    for _ in 0..2 {
+        assert!(matches!(session.tester_present(), Err(Error::Adapter(_))));
+    }
+    session.adapter.bus_error = false;
+    session.tester_present().unwrap();
+    session.adapter.bus_error = true;
+    for _ in 0..2 {
+        assert!(matches!(session.tester_present(), Err(Error::Adapter(_))));
+    }
+    assert!(matches!(
+        session.tester_present(),
+        Err(Error::CommunicationLost)
+    ));
+    let requests = session.adapter.log.len();
+    assert!(matches!(session.tester_present(), Err(Error::NoEcuOpen)));
+    assert_eq!(session.adapter.log.len(), requests);
+    assert!(session.discovered().is_empty());
+    assert!(session.connection.reads.is_empty());
+    assert_ne!(session.generation(), generation);
+}
+
+#[test]
+fn a_silent_tester_present_only_signals_loss_after_it_has_answered() {
+    let mut session = opened();
+    let awake = std::mem::take(&mut session.adapter.replies);
+    for _ in 0..4 {
+        assert!(matches!(session.tester_present(), Err(Error::Adapter(_))));
+    }
+    session.adapter.replies = awake;
+    session.tester_present().unwrap();
+    session.adapter.replies.clear();
+    for _ in 0..2 {
+        assert!(matches!(session.tester_present(), Err(Error::Adapter(_))));
+    }
+    assert!(matches!(
+        session.tester_present(),
+        Err(Error::CommunicationLost)
+    ));
+}
+
+#[test]
 fn keeps_the_session_alive() {
     let mut session = opened();
     session.tester_present().unwrap();
@@ -1465,53 +1622,6 @@ fn found_ecus_read_back_as_saved() {
     };
     let saved = serde_json::to_string(&found).unwrap();
     assert_eq!(serde_json::from_str::<Found>(&saved).unwrap(), found);
-}
-
-#[test]
-fn a_lost_bus_stops_keep_alives_and_retires_the_open_vehicle() {
-    let mut session = opened();
-    let generation = session.generation();
-    session.send_command(&[0x21, 1]).unwrap();
-    assert!(!session.connection.reads.is_empty());
-    session.adapter.bus_error = true;
-    for _ in 0..2 {
-        assert!(matches!(session.tester_present(), Err(Error::Adapter(_))));
-    }
-    session.adapter.bus_error = false;
-    session.tester_present().unwrap();
-    session.adapter.bus_error = true;
-    for _ in 0..2 {
-        assert!(matches!(session.tester_present(), Err(Error::Adapter(_))));
-    }
-    assert!(matches!(
-        session.tester_present(),
-        Err(Error::CommunicationLost)
-    ));
-    let requests = session.adapter.log.len();
-    assert!(matches!(session.tester_present(), Err(Error::NoEcuOpen)));
-    assert_eq!(session.adapter.log.len(), requests);
-    assert!(session.discovered().is_empty());
-    assert!(session.connection.reads.is_empty());
-    assert_ne!(session.generation(), generation);
-}
-
-#[test]
-fn a_silent_tester_present_only_signals_loss_after_it_has_answered() {
-    let mut session = opened();
-    let awake = std::mem::take(&mut session.adapter.replies);
-    for _ in 0..4 {
-        assert!(matches!(session.tester_present(), Err(Error::Adapter(_))));
-    }
-    session.adapter.replies = awake;
-    session.tester_present().unwrap();
-    session.adapter.replies.clear();
-    for _ in 0..2 {
-        assert!(matches!(session.tester_present(), Err(Error::Adapter(_))));
-    }
-    assert!(matches!(
-        session.tester_present(),
-        Err(Error::CommunicationLost)
-    ));
 }
 
 #[test]

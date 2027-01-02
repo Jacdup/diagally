@@ -177,6 +177,7 @@ struct Cancel(AtomicBool);
 /// An ECU found by a scan, as the UI shows it.
 #[derive(Debug, Clone, Serialize)]
 struct Card {
+    alias: bool,
     address: String,
     /// `Can`, or `Kwp2000` for K-line: some addresses answer on both.
     bus: Protocol,
@@ -543,6 +544,19 @@ fn session(state: &mut State) -> Result<&mut DiagSession> {
         .ok_or_else(|| "Not connected".to_owned())
 }
 
+fn inventory_cards(db: &Database, session: &DiagSession) -> Vec<Card> {
+    let aliases = session.coverage_aliases();
+    session
+        .discovered()
+        .iter()
+        .enumerate()
+        .map(|(i, ecu)| Card {
+            alias: aliases.contains(&i),
+            ..card(db, ecu)
+        })
+        .collect()
+}
+
 fn card(db: &Database, ecu: &Found) -> Card {
     let names = Addressing::builtin().names.get(&ecu.address);
     let entry = ecu
@@ -557,6 +571,7 @@ fn card(db: &Database, ecu: &Found) -> Card {
         .or_else(|| entry.map(|e| e.group.clone()));
     let (matched, reads) = match_details(ecu);
     Card {
+        alias: false,
         address: ecu.address.clone(),
         bus: ecu.bus,
         name: name.unwrap_or_else(|| format!("ECU {}", ecu.address)),
@@ -804,7 +819,7 @@ async fn scan(app: AppHandle, vehicle: String, request: u32) -> Result<Option<Ve
             },
         );
         match scanned {
-            Ok(found) => Ok(Some(found.iter().map(|ecu| card(db, ecu)).collect())),
+            Ok(_) => Ok(Some(inventory_cards(db, session))),
             Err(Error::Cancelled) => Ok(None),
             Err(e) => Err(recover(state, app, e)),
         }
@@ -841,11 +856,7 @@ async fn find_closest(app: AppHandle, request: u32) -> Result<Vec<Card>> {
             let _ = app.emit("scan-progress", progress);
         });
         match searched {
-            Ok(()) | Err(Error::Cancelled) => Ok(session
-                .discovered()
-                .iter()
-                .map(|ecu| card(db, ecu))
-                .collect()),
+            Ok(()) | Err(Error::Cancelled) => Ok(inventory_cards(db, session)),
             Err(e) => Err(recover(state, app, e)),
         }
     })
@@ -928,15 +939,17 @@ async fn load_car(app: AppHandle, name: String) -> Result<Loaded> {
             .into_iter()
             .find(|car| car.details.name == name)
             .ok_or("That car is no longer saved")?;
-        let cards = if car.ecus.is_empty() {
-            Vec::new()
-        } else {
-            let db = state.db.as_ref().ok_or(NO_DATABASE)?;
-            car.ecus.iter().map(|ecu| card(db, ecu)).collect()
-        };
-        let session = session(state)?;
+        if !car.ecus.is_empty() && state.db.is_none() {
+            return Err(NO_DATABASE.into());
+        }
+        let session = state.session.as_mut().ok_or("Not connected")?;
         session.forget_vehicle();
         *session.discovered_mut() = car.ecus;
+        let cards = state
+            .db
+            .as_ref()
+            .map(|db| inventory_cards(db, session))
+            .unwrap_or_default();
         invalidate_vehicle(state, app, InventoryChange::CarLoaded);
         // A closest-match search goes by the car's vehicle, as after its scan.
         state.vehicle.clone_from(&car.vehicle);
@@ -1080,7 +1093,7 @@ async fn choose_definition(app: AppHandle, href: String) -> Result<Chosen> {
         let found = select_definition(session(state)?, href, address, bus);
         let ecu = open_found(state, app, &found)?;
         let db = state.db.as_ref().ok_or(NO_DATABASE)?;
-        let cards = state.found().iter().map(|ecu| card(db, ecu)).collect();
+        let cards = inventory_cards(db, state.session.as_ref().ok_or("Not connected")?);
         Ok(Chosen { ecu, cards })
     })
     .await

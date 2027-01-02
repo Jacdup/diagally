@@ -369,8 +369,10 @@ pub fn list_systems(app: AppHandle) -> Systems {
 pub async fn system_ecus(app: AppHandle, system: System) -> Result<Vec<Taking>> {
     work(app, move |state, _| {
         let db = state.db.as_ref().ok_or(NO_DATABASE)?;
-        let generation = state.session.as_ref().ok_or("Not connected")?.generation();
-        Ok(systems::participants(&system, &db.ecus, state.found())
+        let session = state.session.as_ref().ok_or("Not connected")?;
+        let generation = session.generation();
+        let units: Vec<_> = session.coverage().cloned().collect();
+        Ok(systems::participants(&system, &db.ecus, &units)
             .into_iter()
             .map(|participant| Taking {
                 generation,
@@ -407,8 +409,9 @@ pub async fn read_system_ecu(
         if session(state)?.generation() != generation {
             return Err("Connection changed. Scan again.".into());
         }
+        let units: Vec<_> = session(state)?.coverage().cloned().collect();
         let db = state.db.as_ref().ok_or(NO_DATABASE)?;
-        let participant = systems::participants(&system, &db.ecus, state.found())
+        let participant = systems::participants(&system, &db.ecus, &units)
             .into_iter()
             .find(|p| p.found.address == address && p.found.bus == bus)
             .ok_or("Scan again: that ECU is gone")?;

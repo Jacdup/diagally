@@ -33,6 +33,8 @@ export type Definition = {
   ident: Ident | null;
 };
 export type Card = {
+  /** Alternate logical address of a physical unit already counted. */
+  alias: boolean;
   address: string;
   /** Some addresses answer on both CAN and K-line. "DoIP": on the car's Ethernet. */
   bus: "CAN" | "KWP2000" | "ISO8" | "DoIP";

@@ -45,6 +45,7 @@
   let showCars = $state(false);
   const selected = $derived(carLabel(profile?.choice));
   let cards = $state<Card[]>([]);
+  const coverage = $derived(cards.filter(card => !card.alias));
   function replaceCards(next: Card[]) {
     scans.reset();
     cards = next;
@@ -329,13 +330,13 @@
       <Connect {onconnected} selectedCar={profile?.choice} />
     {:else if active === "overview"}
       {#key inventory}
-        <Overview {adapter} {cards} {inventory} hasDatabase={!!database} bind:profile
+        <Overview {adapter} cards={coverage} {inventory} hasDatabase={!!database} bind:profile
           ondiagnostics={(tab) => { diagnosticTab = tab; active = "diagnostics"; }} />
       {/key}
     {:else if active === "ecu"}
       <EcuEdit {profile} {inventory} bind:tab={ecuTab} bind:database bind:vehicles bind:vehicle bind:cards={() => cards, replaceCards} bind:searched bind:ecu {expert} />
     {:else if active === "diagnostics"}
-      <Diagnostics bind:tab={diagnosticTab} {cards} {expert} {inventory} {demo}>
+      <Diagnostics bind:tab={diagnosticTab} cards={coverage} {expert} {inventory} {demo}>
         <EcuEdit scanOnly {profile} {inventory} bind:database bind:vehicles bind:vehicle bind:cards={() => cards, replaceCards} bind:searched bind:ecu {expert} />
       </Diagnostics>
     {:else if active === "dashboards"}
