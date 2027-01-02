@@ -77,6 +77,11 @@ short alphanumeric project codes, match quality and CAN routes. Cancelled scans
 discard their inventory. These records describe worker outcomes, independently
 of the screen and saved report history.
 
+Identification includes the time to the first usable result (`first_result_ms`,
+null if none) and the time to finish (`total_ms`). Both include the wait for
+the worker. A keep-alive that ends the connection records `communication_lost`
+against the generation that lost contact.
+
 ELM counters include diagnostic requests, service 01 and UDS F4 attempts,
 negative responses, pending timeouts and adapter errors. The `no_data_ms`
 counter includes time spent waiting on silent discovery probes. These counts
@@ -239,8 +244,10 @@ It reads the odometer (A6), ignition counter (Mode 09, 08 or 0B) and paired dist
 The inspection compares independent A6 readings, counts warm-ups (30), uses total engine runtime (7F), and reads supply voltage, regeneration intervals, traction battery health, cell voltages and distance since programming (42, 8B, B2/BE, B9, C7). Mode 02 frame zero supplies operating conditions for its recorded code. Scanned units using service 22 can also supply manufacturing and programming dates (F18B and F199). Dates accept year-first ASCII or packed decimal with two-digit years interpreted as 1980–2079. Named readings and fault fields supplement the standard values. The report shows measured differences and leaves cause and severity to the inspector.
 Identification reads use ISO 15031-5 Mode 09 over CAN for VIN and calibration information,
 then ISO 14229 identifiers for ECU versions and other identification. The report compares
-live VINs from the ECUs and the connected Ethernet gateway. Identification has a limited
-read budget. The UDS protocol version uses DID FF00. OEM-specific
+live VINs from the ECUs and the connected Ethernet gateway. Identification starts
+reads for up to three seconds. If a reply is still pending after four seconds,
+the report uses the fields already received. A retry discards earlier results
+in case the vehicle changed. The UDS protocol version uses DID FF00. OEM-specific
 diagnostic versions from the DDT scan are outside this section.
 
 These screens extend the database-driven workflow. The diagnostic session owns

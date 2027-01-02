@@ -1,6 +1,6 @@
 import { operations } from "./operations";
 // The commands of src-tauri/src/main.rs, and the shapes they return.
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 export type Profile = {
@@ -449,7 +449,8 @@ export const api = {
   /** Local date and car, separated by a pipe. */
   history: () => invoke<Record<string, Day>>("history"),
   saveDiagnostics: (html: string) => invoke<boolean>("save_diagnostics", { html }),
-  vehicleInformation: () => invoke<VehicleInformation>("vehicle_information"),
+  vehicleInformation: (update?: (info: VehicleInformation | null) => void) =>
+    invoke<VehicleInformation>("vehicle_information", { progress: update && new Channel<VehicleInformation | null>(update) }),
   inspectionCounters: () => invoke<InspectionCounters>("inspection_counters"),
   obdReadiness: () => invoke<Readiness[]>("obd_readiness"),
   obdFaults: () => invoke<ObdFaults>("obd_faults"),

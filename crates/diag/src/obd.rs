@@ -465,6 +465,7 @@ pub(crate) fn vehicle_information<A: Adapter>(
     adapter: &mut A,
     link: &Link,
     deadline: Instant,
+    progress: &mut impl FnMut(&VehicleInformation),
 ) -> Result<(VehicleInformation, Vec<Ecu>), elm::Error> {
     let mut information = VehicleInformation::default();
     let mut responders = Vec::new();
@@ -497,26 +498,41 @@ pub(crate) fn vehicle_information<A: Adapter>(
         } else {
             None
         };
-        vins.push((ecu, conventional, obd_vin, uds_vin));
+        let obd = identification::ObdInformation {
+            ecu: ecu.request_id,
+            vin: obd_vin,
+            ..Default::default()
+        };
+        let uds = identification::UdsInformation {
+            ecu: ecu.request_id.into(),
+            bus: crate::db::Protocol::Can,
+            vin: uds_vin,
+            ..Default::default()
+        };
+        if obd.vin.is_some() {
+            information.update_obd(&obd);
+            progress(&information);
+        } else if uds.vin.is_some() {
+            information.update_uds(&uds);
+            progress(&information);
+        }
+        vins.push((ecu, conventional, obd, uds));
     }
-    for (ecu, conventional, obd_vin, uds_vin) in vins {
-        if Instant::now() < deadline {
-            reach(adapter, link.rate, ecu)?;
+    for (ecu, conventional, obd, uds) in vins {
+        if Instant::now() >= deadline {
+            break;
         }
-        if conventional
-            && let Some(row) = identification::obd(adapter, ecu.request_id, obd_vin, deadline)?
-        {
-            information.obd.push(row);
+        reach(adapter, link.rate, ecu)?;
+        if conventional {
+            identification::obd(adapter, obd, deadline, |row| {
+                information.update_obd(row);
+                progress(&information);
+            })?;
         }
-        if let Some(row) = identification::uds(
-            adapter,
-            ecu.request_id.into(),
-            crate::db::Protocol::Can,
-            uds_vin,
-            deadline,
-        )? {
-            information.uds.push(row);
-        }
+        identification::uds(adapter, uds, deadline, |row| {
+            information.update_uds(row);
+            progress(&information);
+        })?;
     }
     Ok((information, responders))
 }
@@ -1841,18 +1857,46 @@ mod tests {
                 ("0100", "410080000000"),
                 // This ECU answers VIN directly without a Mode 09 bitmap.
                 ("0902", "4902015A5A5A5445535430303030303030303031"),
+                ("0900", "490014400000"),
+                ("090A", "490A01414243442D546573742020202020202020202020"),
+                ("0904", "4904014142434445464748494A4B4C4D4E4F50"),
+                ("0906", "49060101020304"),
                 // A response echoing a different DID must not populate the software version.
                 ("22F189", "62F188313233"),
             ],
         );
         let link = connect(&mut car, None).unwrap();
         car.log.clear();
+        let mut updates = Vec::new();
         let (information, _) = vehicle_information(
             &mut car,
             &link,
             Instant::now() + identification::READ_BUDGET,
+            &mut |info| updates.push(info.clone()),
         )
         .unwrap();
+        assert_eq!(updates[0].uds[0].vin.as_deref(), Some("ZZZTEST0000000002"));
+        assert!(updates[0].obd.is_empty());
+        assert_eq!(updates[1].obd[0].vin.as_deref(), Some("ZZZTEST0000000001"));
+        assert_eq!(updates[1].uds[0].vin, updates[0].uds[0].vin);
+        let before_verification = updates
+            .iter()
+            .find(|update| {
+                update.obd.first().is_some_and(|row| {
+                    !row.calibration_ids.is_empty()
+                        && row.calibration_verification_numbers.is_empty()
+                })
+            })
+            .unwrap();
+        assert_eq!(
+            before_verification.obd[0].ecu_name.as_deref(),
+            Some("ABCD - Test")
+        );
+        assert_eq!(before_verification.uds[0].vin, updates[0].uds[0].vin);
+        assert_eq!(
+            information.obd[0].calibration_verification_numbers,
+            ["01020304"]
+        );
         assert_eq!(
             &car.log[..5],
             [
@@ -1878,7 +1922,9 @@ mod tests {
         assert!(!car.log.iter().any(|request| request == "22F1A0"));
 
         car.log.clear();
-        let (expired, _) = vehicle_information(&mut car, &link, Instant::now()).unwrap();
+        let (expired, _) =
+            vehicle_information(&mut car, &link, Instant::now(), &mut |_| panic!("expired"))
+                .unwrap();
         assert!(car.log.is_empty());
         assert!(expired.obd.is_empty() && expired.uds.is_empty());
     }

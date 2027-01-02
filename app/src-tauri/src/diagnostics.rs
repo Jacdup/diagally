@@ -53,18 +53,44 @@ fn folder(app: &AppHandle) -> Option<PathBuf> {
 }
 
 #[tauri::command]
-pub async fn vehicle_information(app: AppHandle) -> Result<VehicleInformation> {
-    let deadline = Instant::now() + READ_BUDGET;
+pub async fn vehicle_information(
+    app: AppHandle,
+    webview: tauri::Webview,
+    progress: Option<tauri::ipc::JavaScriptChannelId>,
+) -> Result<VehicleInformation> {
+    let progress = progress.map(|id| id.channel_on(webview));
+    let started = Instant::now();
+    let deadline = started + READ_BUDGET;
     work(app, move |state, app| {
+        let first = std::cell::Cell::new(None);
         logged_session(
             state,
             app,
             Job::ReadOnly,
             "identification",
-            |session| session.vehicle_information(deadline),
+            |session| {
+                first.set(None);
+                let result = session.vehicle_information_with_progress(deadline, |info| {
+                    if first.get().is_none() {
+                        first.set(Some(started.elapsed().as_millis()));
+                    }
+                    if let Some(channel) = &progress {
+                        let _ = channel.send(Some(info.clone()));
+                    }
+                });
+                if result.is_err()
+                    && let Some(channel) = &progress
+                {
+                    // Recovery may open a different car before this command retries.
+                    let _ = channel.send(None);
+                }
+                result
+            },
             |info| {
                 json!({
                     "result": info.map(scan_log::identification),
+                    "first_result_ms": first.get(),
+                    "total_ms": started.elapsed().as_millis(),
                     "budget_elapsed": Instant::now() >= deadline,
                 })
             },

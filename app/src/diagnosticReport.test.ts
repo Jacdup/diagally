@@ -125,6 +125,26 @@ test("a stalled identification read does not prevent a report", async () => {
   assert.equal(await identifyForReport(async () => info), info);
 });
 
+test("a slow optional read keeps the latest VIN snapshot for this report only", async () => {
+  const first = { obd: [], uds: [], gateway_vin: "ZZZTEST0000000001" };
+  const conflict = { ...first, obd: [{ ecu: "701", vin: "ZZZTEST0000000002" }] };
+  const fallback = await identifyForReport(progress => {
+    progress(first);
+    progress(conflict);
+    return new Promise(() => {});
+  }, 5);
+  assert.equal(reportVin(fallback).conflicts.length, 2);
+  assert.equal(await identifyForReport(async progress => {
+    progress(first);
+    return conflict;
+  }), conflict);
+  assert.equal(await identifyForReport(progress => {
+    progress(first);
+    progress(null);
+    return new Promise(() => {});
+  }, 5), undefined);
+});
+
 test("groups identification by control unit and supplies names without addresses", () => {
   const units = reportUnits({
     obd: [{ ecu: "7E0", ecu_name: "Engine", calibration_ids: [], calibration_verification_numbers: [] }],

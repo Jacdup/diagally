@@ -174,11 +174,21 @@ impl<A: Adapter> Session<A> {
     /// Read standard identifiers directly, using only addresses from discovery
     /// or the scan. No ECU definition or diagnostic session change is needed.
     pub fn vehicle_information(&mut self, deadline: Instant) -> Result<VehicleInformation, Error> {
+        self.vehicle_information_with_progress(deadline, |_| {})
+    }
+
+    /// Publish complete VIN replies before optional reads can hold up the report.
+    /// Each snapshot includes prior responders so disagreements remain visible.
+    pub fn vehicle_information_with_progress(
+        &mut self,
+        deadline: Instant,
+        mut progress: impl FnMut(&VehicleInformation),
+    ) -> Result<VehicleInformation, Error> {
         self.forget_target();
         // Use the link already discovered by the fault or readiness read.
         // Optional identification must never start a new emissions scan.
         let (mut information, responders) = if let Some(link) = &self.connection.link {
-            obd::vehicle_information(&mut self.adapter, link, deadline)?
+            obd::vehicle_information(&mut self.adapter, link, deadline, &mut progress)?
         } else {
             Default::default()
         };
@@ -191,6 +201,9 @@ impl<A: Adapter> Session<A> {
         {
             self.adapter.connect_doip(address)?;
             information.gateway_vin = identification::uds_vin(&mut self.adapter, deadline)?;
+            if information.gateway_vin.is_some() {
+                progress(&information);
+            }
         }
         let aliases = self.coverage_aliases();
         for (index, found) in self.connection.scanned.iter().enumerate() {
@@ -227,15 +240,20 @@ impl<A: Adapter> Session<A> {
             } else {
                 identification::uds_vin(&mut self.adapter, deadline)?
             };
-            if let Some(row) = identification::uds(
-                &mut self.adapter,
-                found.address.clone(),
-                found.bus,
+            let row = identification::UdsInformation {
+                ecu: found.address.clone(),
+                bus: found.bus,
                 vin,
-                deadline,
-            )? {
-                information.uds.push(row);
+                ..Default::default()
+            };
+            if row.vin.is_some() {
+                information.update_uds(&row);
+                progress(&information);
             }
+            identification::uds(&mut self.adapter, row, deadline, |row| {
+                information.update_uds(row);
+                progress(&information);
+            })?;
         }
         Ok(information)
     }
