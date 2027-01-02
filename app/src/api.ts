@@ -297,6 +297,8 @@ export type Readiness = {
 };
 
 export type VehicleInformation = {
+  /** The preview deadline expired before the worker finished checking the vehicle. */
+  provisional?: true;
   gateway_vin: string | null;
   obd: {
     ecu: string;

@@ -187,7 +187,8 @@
 
     <dl class="identity">
       <div><dt>{labels.vehicle}</dt><dd class:problem={!!vin?.conflicts.length} class:missing={!vin?.value && !vin?.conflicts.length}>
-        {vin?.conflicts.length ? labels.conflicting : vin?.value ?? labels.unknown}
+        {vin?.conflicts.length ? labels.conflicting : vin?.provisional
+          ? s.diagnosticReport.provisionalVin(vin.provisional) : vin?.value ?? labels.unknown}
       </dd></div>
       <div><dt>{labels.adapter}</dt><dd>{demo ? s.connect.modes.demo : s.connectedTo(adapter)}</dd></div>
       <div><dt>{voltage == null && supply != null ? labels.supply : labels.battery}</dt>

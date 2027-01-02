@@ -246,7 +246,9 @@ Identification reads use ISO 15031-5 Mode 09 over CAN for VIN and calibration in
 then ISO 14229 identifiers for ECU versions and other identification. The report compares
 live VINs from the ECUs and the connected Ethernet gateway. Identification starts
 reads for up to three seconds. If a reply is still pending after four seconds,
-the report uses the fields already received. A retry discards earlier results
+the report uses the fields already received. A VIN from this partial result
+is shown as unconfirmed and cannot select a saved vehicle or key scan history.
+A retry discards earlier results
 in case the vehicle changed. The UDS protocol version uses DID FF00. OEM-specific
 diagnostic versions from the DDT scan are outside this section.
 

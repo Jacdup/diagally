@@ -388,6 +388,8 @@ const en = {
     calibrationIds: "Calibration IDs",
     calibrationVerificationNumbers: "Calibration verification numbers",
     vinUnavailable: "VIN unavailable",
+    provisionalVin: (vin: string) => `${vin} (unconfirmed)`,
+    incompleteVinCheck: "VIN check incomplete",
     vinConflict: "Control units reported different VINs.",
     reportedVins: "Reported VINs",
     gateway: "Vehicle gateway",
