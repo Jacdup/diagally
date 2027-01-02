@@ -421,6 +421,7 @@ enum InventoryChange {
     CarLoaded,
     ProjectChanged,
     VehicleChanged,
+    CommunicationLost,
     Reconnected { identity: String },
     Disconnected,
 }
@@ -491,13 +492,18 @@ fn session_job<T>(
         kind,
         state.write_mode.is_some(),
         |state| {
-            job(
+            let result = job(
                 state
                     .session
                     .as_mut()
                     .ok_or(Error::Adapter(elm::Error::NotConnected))?,
                 &mut state.scan_log,
-            )
+            );
+            if matches!(result, Err(Error::CommunicationLost)) {
+                state.vehicle.clear();
+                invalidate_vehicle(state, app, InventoryChange::CommunicationLost);
+            }
+            result
         },
         |state, error| {
             let message = recover(state, app, error);

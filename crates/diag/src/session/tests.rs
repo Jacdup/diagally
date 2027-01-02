@@ -12,6 +12,7 @@ use crate::elm::log::tests::Captured;
 /// written "<session>:<request>" gets its reply only in that session.
 #[derive(Default)]
 struct Fake {
+    bus_error: bool,
     fail_setup: bool,
     stale: Option<Vec<u8>>,
     replies: BTreeMap<(String, String), String>,
@@ -76,6 +77,9 @@ impl Adapter for Fake {
     fn request(&mut self, payload: &[u8]) -> Result<Vec<u8>, elm::Error> {
         let request = hex::upper(payload);
         self.log.push(request.clone());
+        if self.bus_error {
+            return Err(elm::Error::Adapter("CAN ERROR".into()));
+        }
         if let Some(stale) = self.stale.take() {
             return Ok(stale);
         }
@@ -1461,6 +1465,53 @@ fn found_ecus_read_back_as_saved() {
     };
     let saved = serde_json::to_string(&found).unwrap();
     assert_eq!(serde_json::from_str::<Found>(&saved).unwrap(), found);
+}
+
+#[test]
+fn a_lost_bus_stops_keep_alives_and_retires_the_open_vehicle() {
+    let mut session = opened();
+    let generation = session.generation();
+    session.send_command(&[0x21, 1]).unwrap();
+    assert!(!session.connection.reads.is_empty());
+    session.adapter.bus_error = true;
+    for _ in 0..2 {
+        assert!(matches!(session.tester_present(), Err(Error::Adapter(_))));
+    }
+    session.adapter.bus_error = false;
+    session.tester_present().unwrap();
+    session.adapter.bus_error = true;
+    for _ in 0..2 {
+        assert!(matches!(session.tester_present(), Err(Error::Adapter(_))));
+    }
+    assert!(matches!(
+        session.tester_present(),
+        Err(Error::CommunicationLost)
+    ));
+    let requests = session.adapter.log.len();
+    assert!(matches!(session.tester_present(), Err(Error::NoEcuOpen)));
+    assert_eq!(session.adapter.log.len(), requests);
+    assert!(session.discovered().is_empty());
+    assert!(session.connection.reads.is_empty());
+    assert_ne!(session.generation(), generation);
+}
+
+#[test]
+fn a_silent_tester_present_only_signals_loss_after_it_has_answered() {
+    let mut session = opened();
+    let awake = std::mem::take(&mut session.adapter.replies);
+    for _ in 0..4 {
+        assert!(matches!(session.tester_present(), Err(Error::Adapter(_))));
+    }
+    session.adapter.replies = awake;
+    session.tester_present().unwrap();
+    session.adapter.replies.clear();
+    for _ in 0..2 {
+        assert!(matches!(session.tester_present(), Err(Error::Adapter(_))));
+    }
+    assert!(matches!(
+        session.tester_present(),
+        Err(Error::CommunicationLost)
+    ));
 }
 
 #[test]

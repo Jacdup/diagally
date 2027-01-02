@@ -309,6 +309,7 @@ pub enum Error {
     Undecodable,
     Unsupported(String),
     NoEcuOpen,
+    CommunicationLost,
     /// Stopped on request.
     Cancelled,
 }
@@ -324,6 +325,7 @@ impl fmt::Display for Error {
             Self::Undecodable => f.write_str("the fault list couldn't be read"),
             Self::Unsupported(what) => write!(f, "{what} is not supported"),
             Self::NoEcuOpen => f.write_str("no ECU open"),
+            Self::CommunicationLost => f.write_str("vehicle stopped responding"),
             Self::Cancelled => f.write_str("cancelled"),
         }
     }
@@ -509,6 +511,8 @@ struct OpenEcu {
     session: Vec<u8>,
     state: SessionState,
     tester_present: Vec<u8>,
+    keep_alive_answered: bool,
+    keep_alive_failures: u8,
     /// The adapter is set up for this ECU: not once it was lent out
     /// (`run_on_adapter`), until the next request connects again.
     connected: bool,
@@ -1071,6 +1075,8 @@ impl<A: Adapter> Session<A> {
             session,
             state: SessionState::Unknown,
             tester_present,
+            keep_alive_answered: false,
+            keep_alive_failures: 0,
             connected: true,
         });
         self.enter_session(None)
@@ -1146,7 +1152,31 @@ impl<A: Adapter> Session<A> {
             return Ok(());
         }
         let request = ecu.tester_present.clone();
-        match self.send(&request) {
+        let result = self.send(&request);
+        // A silent ECU may deliberately suppress tester-present replies. Count
+        // silence only after an actual answer. A bus failure needs no such proof.
+        let ecu = self.open_ecu_mut()?;
+        let lost = match &result {
+            Ok(reply) => {
+                ecu.keep_alive_answered |= !reply.is_empty();
+                false
+            }
+            Err(Error::Adapter(elm::Error::Adapter(note))) => {
+                note.contains("CAN ERROR")
+                    || note.contains("BUS ERROR")
+                    || (note == "NO DATA" && ecu.keep_alive_answered)
+            }
+            Err(Error::Adapter(elm::Error::Frames(crate::proto::isotp::Error::NoReply))) => {
+                ecu.keep_alive_answered
+            }
+            _ => false,
+        };
+        ecu.keep_alive_failures = if lost { ecu.keep_alive_failures + 1 } else { 0 };
+        if ecu.keep_alive_failures >= 3 {
+            self.forget_vehicle();
+            return Err(Error::CommunicationLost);
+        }
+        match result {
             // A definition from another model can name a form this ECU refuses, such
             // as 3E 01 to a UDS ECU: the standard one keeps its session open instead.
             Err(Error::Refused(negative))

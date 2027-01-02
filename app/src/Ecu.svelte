@@ -19,7 +19,19 @@
   // does, every 1.5 s as in ddt4all.
   $effect(() => {
     if (tab === "live") return;
-    const timer = setInterval(() => api.testerPresent().catch(() => {}), 1500);
+    // A slow adapter must not accumulate requests behind the current one.
+    let pending = false;
+    const timer = setInterval(async () => {
+      if (pending) return;
+      pending = true;
+      try {
+        await api.testerPresent();
+      } catch {
+        // The worker closes the vehicle and warns on persistent loss.
+      } finally {
+        pending = false;
+      }
+    }, 1500);
     return () => clearInterval(timer);
   });
 </script>

@@ -322,6 +322,7 @@ const today = () => new Date().toLocaleDateString("sv");
 type InventoryChange =
   | { kind: "DatabaseOpened" | "ProjectChanged" | "CarLoaded" }
   | { kind: "VehicleChanged" }
+  | { kind: "CommunicationLost" }
   | { kind: "Reconnected"; identity: string }
   | { kind: "Disconnected" };
 

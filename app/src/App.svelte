@@ -164,7 +164,10 @@
         profile = undefined;
         vehicle = "";
       }
-      if (change.kind === "Disconnected") {
+      if (change.kind === "CommunicationLost") {
+        trip = undefined;
+        report(s.vehicleLost);
+      } else if (change.kind === "Disconnected") {
         report(s.lost);
         trip = undefined;
         adapter = "";

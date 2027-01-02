@@ -76,6 +76,7 @@ fn outcome(error: Option<&Error>) -> &'static str {
     match error {
         None => "ok",
         Some(Error::Cancelled) => "cancelled",
+        Some(Error::CommunicationLost) => "communication_lost",
         Some(Error::Missing(_)) => "missing_definition_data",
         Some(Error::Undecodable) => "undecodable",
         Some(Error::Refused(_)) => "refused",
@@ -136,6 +137,7 @@ impl Log {
             return job(session);
         }
         let before = session.activity().map(Counts::from);
+        let generation = session.generation();
         let start = Instant::now();
         let result = job(session);
         let elapsed = start.elapsed();
@@ -146,7 +148,7 @@ impl Log {
         self.write(
             operation,
             json!({
-                "generation": session.generation(),
+                "generation": generation,
                 "elapsed_ms": elapsed.as_millis(),
                 "outcome": outcome(result.as_ref().err()),
                 "adapter": counters,

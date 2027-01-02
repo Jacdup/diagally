@@ -19,6 +19,7 @@ const en = {
   disconnect: "Disconnect",
   disconnected: "No adapter connected",
   lost: "Connection lost. Check the adapter and ignition, then connect again.",
+  vehicleLost: "The vehicle stopped responding. Check the adapter and ignition, then scan again.",
   reconnected: "Adapter reconnected. Check the result before repeating the last action.",
   connectionChanged: "Connection changed. Reopen this window.",
   connectedTo: (adapter: string) => `Connected to ${adapter}`,
