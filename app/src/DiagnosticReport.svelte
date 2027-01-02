@@ -64,7 +64,7 @@
       ? await api.systemEcus(system).catch(() => []) : [];
     if (stale) return;
     const participant = (card: Card) => participants.find((unit) =>
-      unit.address === card.address && unit.bus === card.bus);
+      unit.coverage_address === card.address && unit.bus === card.bus);
     const units = cards.map((card, index) => ({
       ...card, name: participant(card)?.name || labels.unnamedUnit(index + 1),
     }));

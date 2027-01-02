@@ -118,6 +118,7 @@ export type Systems = {
 /** One of the car's ECUs taking part in a system. */
 export type Taking = { generation: number;
   address: string;
+  coverage_address: string;
   bus: Card["bus"];
   name: string;
   /** Its role's name; without one, it is read only for its VIN and faults. */

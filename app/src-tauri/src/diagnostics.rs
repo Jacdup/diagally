@@ -41,6 +41,7 @@ pub struct Systems {
 pub struct Taking {
     generation: u64,
     address: String,
+    coverage_address: String,
     bus: Protocol,
     name: String,
     /// The name of its role, e.g. "Climate unit"; without one, it is read only
@@ -397,12 +398,12 @@ pub async fn system_ecus(app: AppHandle, system: System) -> Result<Vec<Taking>> 
         let db = state.db.as_ref().ok_or(NO_DATABASE)?;
         let session = state.session.as_ref().ok_or("Not connected")?;
         let generation = session.generation();
-        let units: Vec<_> = session.coverage().cloned().collect();
-        Ok(systems::participants(&system, &db.ecus, &units)
+        Ok(systems::session_participants(&system, &db.ecus, session)
             .into_iter()
             .map(|participant| Taking {
                 generation,
                 address: participant.found.address.clone(),
+                coverage_address: participant.representative.address.clone(),
                 bus: participant.found.bus,
                 name: if system.inspection {
                     Addressing::builtin()
@@ -432,12 +433,12 @@ pub async fn read_system_ecu(
     previous: Option<Reading>,
 ) -> Result<Reading> {
     work(app, move |state, app| {
-        if session(state)?.generation() != generation {
+        let session = state.session.as_ref().ok_or("Not connected")?;
+        if session.generation() != generation {
             return Err("Connection changed. Scan again.".into());
         }
-        let units: Vec<_> = session(state)?.coverage().cloned().collect();
         let db = state.db.as_ref().ok_or(NO_DATABASE)?;
-        let participant = systems::participants(&system, &db.ecus, &units)
+        let participant = systems::session_participants(&system, &db.ecus, session)
             .into_iter()
             .find(|p| p.found.address == address && p.found.bus == bus)
             .ok_or("Scan again: that ECU is gone")?;

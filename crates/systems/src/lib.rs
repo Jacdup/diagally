@@ -21,7 +21,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 pub use inspection::Inspection;
-pub use read::{Part, Participant, Reading, participants, read};
+pub use read::{Part, Participant, Reading, participants, read, session_participants};
 pub use report::{Finding, Kind, Level, Outcome, Report, State, Verdict, evaluate};
 
 /// The systems in data/, one JSON file each.

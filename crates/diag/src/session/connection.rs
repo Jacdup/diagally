@@ -51,48 +51,51 @@ impl<A: Adapter> Session<A> {
         &self.connection.scanned
     }
 
-    /// Indices excluded from automatic coverage only. The editor and saved
-    /// inventory keep every logical address, each with its own definition.
-    pub fn coverage_aliases(&self) -> BTreeSet<usize> {
-        let mut aliases = BTreeSet::new();
-        if !self.adapter.physical_can() {
-            return aliases;
-        }
-        let mut best = BTreeMap::new();
+    /// Discovery indices grouped by physical route. The first member is the
+    /// general report's representative. A system can need a different member.
+    pub fn coverage_groups(&self) -> Vec<Vec<usize>> {
+        let mut groups: Vec<Vec<usize>> = Vec::new();
+        let mut routes = BTreeMap::new();
         for (index, found) in self.discovered().iter().enumerate() {
-            let (Protocol::Can, Some(route)) = (found.bus, &found.can_route) else {
-                continue;
-            };
-            if route.tx.is_empty() || route.rx.is_empty() {
-                continue;
+            let mut group = groups.len();
+            if self.adapter.physical_can()
+                && let (Protocol::Can, Some(route)) = (found.bus, &found.can_route)
+                && !route.tx.is_empty()
+                && !route.rx.is_empty()
+            {
+                group = *routes.entry(route.key()).or_insert(group);
             }
-            let quality = match found.definition {
-                Some((_, Match::Exact)) => 4,
-                Some((_, Match::Chosen)) => 3,
-                Some((_, Match::Tested { answered, reads })) if answered == reads => 2,
-                Some(_) => 1,
-                None => 0,
-            };
-            let previous = best.entry(route.key()).or_insert((quality, index));
-            if previous.1 == index {
-                continue;
-            }
-            if quality > previous.0 {
-                aliases.insert(previous.1);
-                *previous = (quality, index);
+            if group == groups.len() {
+                groups.push(vec![index]);
             } else {
-                aliases.insert(index);
+                groups[group].push(index);
             }
         }
-        aliases
+        for group in &mut groups {
+            group.sort_by_key(|&i| match self.discovered()[i].definition {
+                Some((_, Match::Exact)) => 0,
+                Some((_, Match::Chosen)) => 1,
+                Some((_, Match::Tested { answered, reads })) if answered == reads => 2,
+                Some(_) => 3,
+                None => 4,
+            });
+        }
+        groups.sort_by_key(|group| group[0]);
+        groups
+    }
+
+    /// The editor and saved inventory keep every address and definition.
+    pub fn coverage_aliases(&self) -> BTreeSet<usize> {
+        self.coverage_groups()
+            .into_iter()
+            .flat_map(|group| group.into_iter().skip(1))
+            .collect()
     }
 
     pub fn coverage(&self) -> impl Iterator<Item = &Found> {
-        let aliases = self.coverage_aliases();
-        self.discovered()
-            .iter()
-            .enumerate()
-            .filter_map(move |(i, ecu)| (!aliases.contains(&i)).then_some(ecu))
+        self.coverage_groups()
+            .into_iter()
+            .map(|group| &self.discovered()[group[0]])
     }
 
     /// Saved cars and operator-selected definitions update the same inventory
