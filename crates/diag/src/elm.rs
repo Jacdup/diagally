@@ -927,6 +927,17 @@ impl<T: Transport> Elm<T> {
                 .and_then(|reply| self.await_pending(&payload, reply)),
         };
         let outcome = outcome.and_then(|reply| validate(&payload, reply));
+        self.activity.requests += 1;
+        match payload.as_slice() {
+            [0x01, ..] => self.activity.mode_01 += 1,
+            [0x22, 0xf4, ..] => self.activity.uds_f4 += 1,
+            _ => {}
+        }
+        match &outcome {
+            Ok(reply) if NegativeResponse::parse(reply).is_some() => self.activity.negative += 1,
+            Err(Error::PendingTimeout) => self.activity.pending_timeouts += 1,
+            _ => {}
+        }
         if matches!(outcome, Err(Error::Frames(ref e)) if !matches!(e, isotp::Error::NoReply)) {
             self.activity.frames += 1;
         }
@@ -2001,6 +2012,7 @@ mod tests {
             adapter.request(&[0x21, 1]),
             Err(Error::PendingTimeout)
         ));
+        assert_eq!(adapter.activity.pending_timeouts, 1);
         adapter.transport.assert_finished();
     }
 
@@ -2323,6 +2335,24 @@ mod tests {
     }
 
     #[test]
+    fn counts_current_data_attempts_separately_from_identification() {
+        let mut elm = elm(
+            vec![
+                says("02010D", &["NO DATA"]),
+                says("0322F40D", &["0462F40D20"]),
+                says("0322F194", &["037F2231"]),
+            ],
+            can(),
+        );
+        elm.request(&[1, 13]).unwrap_err();
+        elm.request(&[0x22, 0xf4, 13]).unwrap();
+        elm.request(&[0x22, 0xf1, 0x94]).unwrap();
+        assert_eq!(elm.activity.mode_01, 1);
+        assert_eq!(elm.activity.uds_f4, 1);
+        elm.transport.assert_finished();
+    }
+
+    #[test]
     fn logs_the_session_like_ddt4all() {
         let script = vec![
             says("03222001", &["037F2231"]),
@@ -2336,6 +2366,9 @@ mod tests {
         elm.log = Some(SessionLog::new(exchanges.clone(), requests.clone()));
         elm.request(&[0x22, 0x20, 0x01]).unwrap();
         elm.request(&[0x21, 0xA0]).unwrap_err();
+        assert_eq!(elm.activity.requests, 2);
+        assert_eq!(elm.activity.negative, 1);
+        assert_eq!(elm.activity.no_data, 1);
 
         let exchanges = exchanges.text();
         assert!(

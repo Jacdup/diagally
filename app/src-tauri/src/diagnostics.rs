@@ -17,10 +17,14 @@ use diag::identification::{READ_BUDGET, VehicleInformation};
 use diag::obd;
 use diag::session::{Error, Found, Session};
 use serde::Serialize;
+use serde_json::json;
 use systems::{Part, Reading, Report, System};
 use tauri::{AppHandle, Manager};
 
-use crate::{Job, NO_DATABASE, Result, card, on_session, recover, session, text, work};
+use crate::{
+    Job, NO_DATABASE, Result, card, logged_session, on_session, recover, scan_log, session, text,
+    work,
+};
 
 /// The systems to choose from, and where more can be added.
 #[derive(Debug, Serialize)]
@@ -52,9 +56,19 @@ fn folder(app: &AppHandle) -> Option<PathBuf> {
 pub async fn vehicle_information(app: AppHandle) -> Result<VehicleInformation> {
     let deadline = Instant::now() + READ_BUDGET;
     work(app, move |state, app| {
-        on_session(state, app, Job::ReadOnly, |session| {
-            session.vehicle_information(deadline)
-        })
+        logged_session(
+            state,
+            app,
+            Job::ReadOnly,
+            "identification",
+            |session| session.vehicle_information(deadline),
+            |info| {
+                json!({
+                    "result": info.map(scan_log::identification),
+                    "budget_elapsed": Instant::now() >= deadline,
+                })
+            },
+        )
     })
     .await
 }
@@ -62,7 +76,14 @@ pub async fn vehicle_information(app: AppHandle) -> Result<VehicleInformation> {
 #[tauri::command]
 pub async fn inspection_counters(app: AppHandle) -> Result<obd::InspectionCounters> {
     work(app, |state, app| {
-        on_session(state, app, Job::ReadOnly, Session::inspection_counters)
+        logged_session(
+            state,
+            app,
+            Job::ReadOnly,
+            "inspection",
+            Session::inspection_counters,
+            |result| json!(result.map(scan_log::inspection)),
+        )
     })
     .await
 }
@@ -70,7 +91,14 @@ pub async fn inspection_counters(app: AppHandle) -> Result<obd::InspectionCounte
 #[tauri::command]
 pub async fn obd_faults(app: AppHandle) -> Result<obd::Faults> {
     work(app, |state, app| {
-        on_session(state, app, Job::ReadOnly, Session::obd_faults)
+        logged_session(
+            state,
+            app,
+            Job::ReadOnly,
+            "obd_faults",
+            Session::obd_faults,
+            |report| json!(report.map(scan_log::faults)),
+        )
     })
     .await
 }
@@ -78,7 +106,19 @@ pub async fn obd_faults(app: AppHandle) -> Result<obd::Faults> {
 #[tauri::command]
 pub async fn obd_readiness(app: AppHandle) -> Result<Vec<obd::Readiness>> {
     work(app, |state, app| {
-        on_session(state, app, Job::ReadOnly, Session::readiness)
+        logged_session(
+            state,
+            app,
+            Job::ReadOnly,
+            "readiness",
+            Session::readiness,
+            |rows| {
+                json!(rows.map(|rows| json!({
+                    "units": rows.len(),
+                    "with_lamp": rows.iter().filter(|r| r.lamp.is_some()).count(),
+                })))
+            },
+        )
     })
     .await
 }
@@ -238,13 +278,26 @@ pub async fn read_ecu_faults(app: AppHandle, address: String, bus: Protocol) -> 
     work(app, move |state, app| {
         state.fault_clears.forget(&address, bus);
         let (file, target) = resolve(state, &address, bus)?;
-        let (list, history_key) = on_session(state, app, Job::Definition, |session| {
-            session.aside(|session| {
-                session.open(file.clone())?;
-                let list = session.read_fault_list()?;
-                Ok((list, session.fault_history_key(&address, bus, &file)))
-            })
-        })?;
+        let (list, history_key) = logged_session(
+            state,
+            app,
+            Job::Definition,
+            "ecu_faults",
+            |session| {
+                session.aside(|session| {
+                    session.open(file.clone())?;
+                    let list = session.read_fault_list()?;
+                    Ok((list, session.fault_history_key(&address, bus, &file)))
+                })
+            },
+            |result| {
+                json!({
+                    "address": address, "bus": bus,
+                    "codes": result.map(|(list, _)| list.faults.len()),
+                    "complete": result.map(|(list, _)| list.complete),
+                })
+            },
+        )?;
         Ok(state.fault_clears.preview(list, target, history_key))
     })
     .await

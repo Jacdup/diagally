@@ -60,6 +60,41 @@ the cable, and can't reach an ECU through it:
 - Ethernet accepts a gateway address and optional port in addition to discovery. The timeout covers connection, activation and ordinary replies. The gateway check asks for entity status and diagnostic power over UDP.
 - The Command tab shows the last 100 adapter exchanges and error counters. CAN scan markers and named ECU opens are recorded in the session log. Write Mode allows individual adapter status queries. Free-form changes to framing and raw bus traffic remain excluded from this input.
 
+### Development logs
+
+Diagally adds `scan-events.jsonl` beside the unchanged ddt4all traces on real
+connections. Each line is a local JSON object. Schema 1 records the UTC finish
+time, connection ID and operation. Connection events include the package version
+and the Git revision when built with `GITHUB_SHA`. Group reads by connection and
+generation. A reconnect can mean a different vehicle. The ID never identifies
+a vehicle across connections.
+
+Measured reads include elapsed milliseconds, outcome and selected results.
+An `ok` outcome means the worker returned a result. Check individual service
+statuses, fault list completeness, identification counts, inspection coverage
+and requested versus returned signal IDs for gaps. Discovery records progress,
+short alphanumeric project codes, match quality and CAN routes. Cancelled scans
+discard their inventory. These records describe worker outcomes, independently
+of the screen and saved report history.
+
+ELM counters include diagnostic requests, service 01 and UDS F4 attempts,
+negative responses, pending timeouts and adapter errors. The `no_data_ms`
+counter includes time spent waiting on silent discovery probes. These counts
+can include intermediate failures that were recovered. Ethernet has no ELM
+counters. To compare recent sample timings on Windows, run this in the log folder.
+
+```powershell
+Get-Content -LiteralPath scan-events.jsonl -Tail 500 |
+    ConvertFrom-Json |
+    Where-Object operation -eq sample |
+    Select-Object utc, connection, generation, elapsed_ms, outcome -ExpandProperty adapter
+```
+
+The new file omits VIN values, part numbers, fault text, sensor values and raw
+traffic. The original traces can contain identifying data. At the next connection
+after 20 MiB, the event log rolls over to `scan-events.previous.jsonl`, keeping
+one previous file. A log failure does not interrupt diagnostics.
+
 ## Adapter omissions
 
 - The custom USB-CAN device and J2534 backends. The Derlek preset configures a serial connection only.
